@@ -48,19 +48,20 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
 
     public function testReadReceivesAllMessagesAcrossPartitionsWithCorrectStream(): void
     {
-        $this->assertNotNull($this->connection);
-
         $this->superStreamName = 'test-ssc-read-' . uniqid();
         $this->createSuperStreamWithPartitions($this->superStreamName);
 
-        $producer = $this->connection->createSuperStreamProducer($this->superStreamName);
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer = $connection->createSuperStreamProducer($this->superStreamName);
         for ($i = 0; $i < 60; $i++) {
             $producer->send("message-{$i}", "key-{$i}");
         }
         $producer->waitForConfirms(timeout: 5.0);
         $producer->close();
 
-        $consumer = $this->connection->createSuperStreamConsumer($this->superStreamName, OffsetSpec::first());
+        $consumer = $connection->createSuperStreamConsumer($this->superStreamName, OffsetSpec::first());
 
         $received = [];
         $deadline = time() + 10;
@@ -80,12 +81,13 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
 
     public function testSingleActiveConsumerAcrossPartitions(): void
     {
-        $this->assertNotNull($this->connection);
-
         $this->superStreamName = 'test-ssc-sac-' . uniqid();
         $partitions = $this->createSuperStreamWithPartitions($this->superStreamName);
 
-        $producer = $this->connection->createSuperStreamProducer($this->superStreamName);
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer = $connection->createSuperStreamProducer($this->superStreamName);
         $expectedBodies = [];
         for ($i = 0; $i < 60; $i++) {
             $body = "message-{$i}";
@@ -98,7 +100,7 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
         $connectionB = $this->createConnection();
         $consumerName = 'ssc-sac-' . uniqid();
 
-        $consumerA = $this->connection->createSuperStreamConsumer(
+        $consumerA = $connection->createSuperStreamConsumer(
             $this->superStreamName,
             OffsetSpec::first(),
             name: $consumerName,

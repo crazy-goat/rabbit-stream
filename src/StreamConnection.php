@@ -1643,6 +1643,8 @@ class StreamConnection
                         $parked = $this->takePendingResponse($expectedCorrelationId);
                         // A reply parked by a nested request() is already here; only an
                         // id whose reply is still on the way needs to be abandoned.
+                        // False positive: close() sets connected=false before a throwing handler reaches this catch.
+                        // @phpstan-ignore booleanAnd.rightAlwaysTrue
                         if ($parked === null && $this->connected) {
                             $this->abandonCorrelation($expectedCorrelationId);
                         }
@@ -1818,6 +1820,8 @@ class StreamConnection
         $deadline = $timeout !== null ? microtime(true) + $timeout : null;
 
         try {
+            // False positive: a callback can call stop() inside the loop and set running=false.
+            // @phpstan-ignore booleanAnd.leftAlwaysTrue
             while ($this->running && $this->connected) {
                 $this->maintainHeartbeat();
 
@@ -1921,6 +1925,8 @@ class StreamConnection
             // A nested loop must not stop its caller, but an explicit stop() must
             // remain visible to every active loop. This also restores state if a
             // callback or the loop itself throws.
+            // False positive: stop() from a callback inside the loop can set running=false.
+            // @phpstan-ignore booleanAnd.rightAlwaysTrue
             $this->running = $wasRunning && $this->running;
         }
     }

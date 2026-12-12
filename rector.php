@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Rector\Config\RectorConfig;
+use Rector\DeadCode\Rector\ClassMethod\RemoveEmptyClassMethodRector;
 use Rector\Set\ValueObject\LevelSetList;
 use Rector\Set\ValueObject\SetList;
 
@@ -20,5 +21,11 @@ return RectorConfig::configure()
         SetList::CODE_QUALITY,
         SetList::TYPE_DECLARATION,
         SetList::PRIVATIZATION,
-        SetList::EARLY_RETURN,
+    ])
+    // The empty missingMethod() in this test is intentional: the guard test
+    // builds a ReflectionMethod for it, so removing it breaks the test.
+    ->withSkip([
+        RemoveEmptyClassMethodRector::class => [
+            __DIR__ . '/tests/Contract/InterfaceImplementationTest.php',
+        ],
     ]);

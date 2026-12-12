@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 - **Docs: replace StreamConnection pseudo-code fences with accurate prose (#1020)**
+- **Chore: PHPStan bumped to 2.4.0 and Rector to 2.9.4 (#1087)** — Rector 2.7.0 fatals against PHPStan 2.4.0, so both tools move together and Dependabot now groups `phpstan/phpstan` with `rector/rector`. PHPStan 2.4.0 reported 19 findings; the E2E tests now narrow the nullable connection with a local variable, a dead check in `StreamConnectionTest` is removed, and three conditions in `StreamConnection` that a callback can change through `stop()` or `close()` carry targeted `@phpstan-ignore` comments. Rector 2.9.4 removed `SetList::EARLY_RETURN` (its rules now run via `CODE_QUALITY`) and its refactorings are applied; one rule is skipped for a test whose empty method is an intentional fixture. No runtime behaviour or public API changes.
 
 ## [1.15.0] - 2026-11-06
 

@@ -2864,12 +2864,10 @@ class StreamConnectionTest extends TestCase
             posix_setrlimit(POSIX_RLIMIT_NOFILE, $originalSoftLimit, $hardLimitForSetter);
         }
 
-        if (!$probeFailed || $selectedStream === null) {
-            foreach ($streams as $stream) {
-                if (is_resource($stream)) {
-                    fclose($stream);
-                }
-            }
+        // The finally block already closed every probed stream and set
+        // $streams to [] when no descriptor was selected; $selectedStream
+        // is set only together with $probeFailed.
+        if (!$probeFailed) {
             $this->markTestSkipped('Could not create a descriptor beyond this PHP build\'s select fd_set limit');
         }
 

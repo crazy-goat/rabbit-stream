@@ -277,12 +277,12 @@ foreach ($sourceFiles as $sourceFile) {
 foreach ($classes as $className => $class) {
     if (class_exists($className)) {
         $constructor = (new ReflectionClass($className))->getConstructor();
-        $classes[$className]['parameters'] = $constructor === null
-            ? []
-            : array_map(
+        $classes[$className]['parameters'] = $constructor instanceof \ReflectionMethod
+            ? array_map(
                 static fn (ReflectionParameter $parameter): string => $parameter->getName(),
                 $constructor->getParameters()
-            );
+            )
+            : [];
         continue;
     }
 
