@@ -44,21 +44,23 @@ class MultiplePublishersTest extends E2ETestCase
 
     public function testTwoPublishersOnDifferentStreamsGetIndependentConfirmations(): void
     {
-        $this->assertNotNull($this->connection);
         $stream1 = $this->createStream();
         $stream2 = $this->createStream();
 
         $confirmed1 = [];
         $confirmed2 = [];
 
-        $producer1 = $this->connection->createProducer(
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer1 = $connection->createProducer(
             $stream1,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed1): void {
                 $confirmed1[] = $status;
             }
         );
 
-        $producer2 = $this->connection->createProducer(
+        $producer2 = $connection->createProducer(
             $stream2,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed2): void {
                 $confirmed2[] = $status;
@@ -87,21 +89,23 @@ class MultiplePublishersTest extends E2ETestCase
 
     public function testClosingOnePublisherDoesNotAffectTheOther(): void
     {
-        $this->assertNotNull($this->connection);
         $stream1 = $this->createStream();
         $stream2 = $this->createStream();
 
         $confirmed1 = [];
         $confirmed2 = [];
 
-        $producer1 = $this->connection->createProducer(
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer1 = $connection->createProducer(
             $stream1,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed1): void {
                 $confirmed1[] = $status;
             }
         );
 
-        $producer2 = $this->connection->createProducer(
+        $producer2 = $connection->createProducer(
             $stream2,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed2): void {
                 $confirmed2[] = $status;
@@ -134,20 +138,22 @@ class MultiplePublishersTest extends E2ETestCase
 
     public function testMultiplePublishersOnSameStreamHaveIndependentPublishingIds(): void
     {
-        $this->assertNotNull($this->connection);
         $stream = $this->createStream();
 
         $confirmed1 = [];
         $confirmed2 = [];
 
-        $producer1 = $this->connection->createProducer(
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer1 = $connection->createProducer(
             $stream,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed1): void {
                 $confirmed1[] = $status;
             }
         );
 
-        $producer2 = $this->connection->createProducer(
+        $producer2 = $connection->createProducer(
             $stream,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed2): void {
                 $confirmed2[] = $status;
@@ -174,21 +180,23 @@ class MultiplePublishersTest extends E2ETestCase
 
     public function testPublishingIdsAreIndependentAcrossProducers(): void
     {
-        $this->assertNotNull($this->connection);
         $stream1 = $this->createStream();
         $stream2 = $this->createStream();
 
         $confirmed1 = [];
         $confirmed2 = [];
 
-        $producer1 = $this->connection->createProducer(
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer1 = $connection->createProducer(
             $stream1,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed1): void {
                 $confirmed1[] = $status;
             }
         );
 
-        $producer2 = $this->connection->createProducer(
+        $producer2 = $connection->createProducer(
             $stream2,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed2): void {
                 $confirmed2[] = $status;
@@ -226,21 +234,23 @@ class MultiplePublishersTest extends E2ETestCase
 
     public function testSequentialSendAndWaitPerProducerMaintainsIsolation(): void
     {
-        $this->assertNotNull($this->connection);
         $stream1 = $this->createStream();
         $stream2 = $this->createStream();
 
         $confirmed1 = [];
         $confirmed2 = [];
 
-        $producer1 = $this->connection->createProducer(
+        $connection = $this->connection;
+        $this->assertNotNull($connection);
+
+        $producer1 = $connection->createProducer(
             $stream1,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed1): void {
                 $confirmed1[] = $status;
             }
         );
 
-        $producer2 = $this->connection->createProducer(
+        $producer2 = $connection->createProducer(
             $stream2,
             onConfirm: function (ConfirmationStatus $status) use (&$confirmed2): void {
                 $confirmed2[] = $status;

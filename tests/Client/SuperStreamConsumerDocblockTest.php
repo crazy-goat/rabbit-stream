@@ -164,7 +164,7 @@ class SuperStreamConsumerDocblockTest extends TestCase
             // No declared return type, or a union/intersection type: there is no
             // single `void` to exempt, so a tag is expected whenever a type was
             // declared at all.
-            return $returnType !== null;
+            return $returnType instanceof \ReflectionType;
         }
 
         return $returnType->getName() !== 'void';
