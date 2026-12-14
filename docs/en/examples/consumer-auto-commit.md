@@ -1,6 +1,6 @@
 # Consumer Auto-Commit Example
 
-This example demonstrates automatic offset management using the auto-commit feature. Auto-commit stores offsets at regular intervals, reducing the need for manual `storeOffset()` calls. It does not choose the initial subscription offset: query the stored offset and pass it to `OffsetSpec::offset()` when creating the consumer to resume after a restart.
+This example demonstrates automatic offset management using the auto-commit feature. Auto-commit stores offsets at regular intervals, reducing the need for manual `storeOffset()` calls. It does not choose the initial subscription offset: query the stored offset and pass `$stored + 1` to `OffsetSpec::offset()` when creating the consumer to resume after a restart.
 
 ## Overview
 
@@ -106,17 +106,17 @@ class ConsumerAutoCommitExample
             name: $this->consumerName
         );
 
-        $lastOffset = $tempConsumer->queryOffset();
+        $storedOffset = $tempConsumer->queryOffset();
 
-        if ($lastOffset === null) {
+        if ($storedOffset === null) {
             echo "  ℹ No stored offset found (first run)\n\n";
         } else {
-            echo "  ✓ Found stored offset {$lastOffset}; will resume from this offset\n\n";
+            echo "  ✓ Found stored offset {$storedOffset}; will resume at " . ($storedOffset + 1) . "\n\n";
         }
 
         $tempConsumer->close();
 
-        return $lastOffset;
+        return $storedOffset;
     }
 
     private function createConsumer(?int $startOffset): \CrazyGoat\RabbitStream\Client\Consumer
@@ -128,7 +128,7 @@ class ConsumerAutoCommitExample
             stream: 'example-stream',
             offset: $startOffset === null
                 ? OffsetSpec::first()
-                : OffsetSpec::offset($startOffset),
+                : OffsetSpec::offset($startOffset + 1),
             name: $this->consumerName,
             autoCommit: 10,  // Store offset every 10 messages
             initialCredit: 20
@@ -311,7 +311,7 @@ $consumer = $connection->createConsumer(
 
 ### Recovery After Restart
 
-A consumer can resume from the last stored offset by querying it and passing it to `OffsetSpec::offset()` (as shown here). Auto-commit stores offsets but does not select the initial subscription offset on the first Subscribe; query the stored offset and pass it explicitly when creating the consumer.
+A consumer can resume from the last stored offset by querying it and passing `$stored + 1` to `OffsetSpec::offset()` (as shown here), because the stored value is the last processed offset and `OffsetSpec::offset()` is inclusive. Auto-commit stores offsets but does not select the initial subscription offset on the first Subscribe; query the stored offset and pass the resume position explicitly when creating the consumer.
 
 ```php
 // Check for existing offset
@@ -322,13 +322,13 @@ $tempConsumer = $connection->createConsumer(
 );
 
 $startOffset = OffsetSpec::first();
-$lastOffset = $tempConsumer->queryOffset();
+$storedOffset = $tempConsumer->queryOffset();
 
-if ($lastOffset === null) {
+if ($storedOffset === null) {
     echo "Starting from beginning\n";
 } else {
-    $startOffset = OffsetSpec::offset($lastOffset);
-    echo "Resuming from offset: {$lastOffset}\n";
+    $startOffset = OffsetSpec::offset($storedOffset + 1);
+    echo "Resuming at offset " . ($storedOffset + 1) . "\n";
 }
 
 $tempConsumer->close();
@@ -379,7 +379,7 @@ php examples/consumer_auto_commit_full.php
 
 **First Run:**
 
-The output below is illustrative; it assumes six messages are available. With fewer than ten messages, no periodic auto-commit occurs, but the consumer stores the final next offset on `close()`.
+The output below is illustrative; it assumes six messages are available. With fewer than ten messages, no periodic auto-commit occurs, but the consumer stores the last processed offset on `close()`.
 
 ```
 === Consumer Auto-Commit Example ===
@@ -423,7 +423,7 @@ Run this example again to see resume behavior!
 
 **Second Run (Resume):**
 
-The output below is illustrative: it assumes the first run processed 50 messages and that more messages are available (publish more than 50 first). The stored offset is already the next offset to consume, so it is used directly for the initial Subscribe.
+The output below is illustrative: it assumes the first run processed 50 messages (offsets 0 to 49, so the last processed offset is 49) and that more messages are available (publish more than 50 first). The resume position is `$stored + 1`, so the second run starts at offset 50.
 
 ```
 === Consumer Auto-Commit Example ===
@@ -435,7 +435,7 @@ Step 2: Creating stream 'example-stream'...
   ℹ Stream may already exist: Stream already exists
 
 Step 3: Checking for existing offset...
-  ✓ Found stored offset 50; will resume from this offset
+  ✓ Found stored offset 49; will resume at 50
 
 Step 4: Creating consumer with auto-commit...
   ✓ Consumer created

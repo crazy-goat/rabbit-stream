@@ -93,17 +93,17 @@ class ConsumerAutoCommitExample
             name: $this->consumerName
         );
 
-        $lastOffset = $tempConsumer->queryOffset();
+        $storedOffset = $tempConsumer->queryOffset();
 
-        if ($lastOffset === null) {
+        if ($storedOffset === null) {
             echo "  ℹ No stored offset found (first run)\n\n";
         } else {
-            echo "  ✓ Found stored offset {$lastOffset}; will resume from this offset\n\n";
+            echo "  ✓ Found stored offset {$storedOffset}; will resume at " . ($storedOffset + 1) . "\n\n";
         }
 
         $tempConsumer->close();
 
-        return $lastOffset;
+        return $storedOffset;
     }
 
     private function createConsumer(?int $startOffset): ConsumerInterface
@@ -115,7 +115,7 @@ class ConsumerAutoCommitExample
             stream: 'example-stream',
             offset: $startOffset === null
                 ? OffsetSpec::first()
-                : OffsetSpec::offset($startOffset),
+                : OffsetSpec::offset($startOffset + 1),
             name: $this->consumerName,
             autoCommit: 10,  // Store offset every 10 messages
             initialCredit: 20

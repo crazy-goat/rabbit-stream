@@ -7,7 +7,6 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Producer;
-use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;
 use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
@@ -63,36 +62,93 @@ class ReferenceLimitTest extends TestCase
         $this->assertSame([], $frames);
     }
 
-    public function testSuperStreamProducerRejectsDerivedPartitionNameOverLimitAtCreation(): void
+    public function testSuperStreamProducerRejectsNameOverLimitAtCreation(): void
+    {
+        $frames = [];
+        $wire = $this->createConnectionWithMock($this->recordingMock($frames, 'orders-0'));
+
+        try {
+            $wire->createSuperStreamProducer('orders', name: str_repeat('n', self::LIMIT + 1));
+            $this->fail('Expected InvalidArgumentException was not thrown');
+        } catch (InvalidArgumentException $e) {
+            $this->assertStringContainsString('producer name is 256 bytes long', $e->getMessage());
+        }
+
+        $this->assertSame([], $frames);
+    }
+
+    public function testSuperStreamProducerAcceptsNameAtLimitAndDeclaresItPerPartition(): void
     {
         $partition = 'orders-0';
-        // Derived name is "<name>-<partition>": the name alone is one byte short of the limit.
-        $name = str_repeat('n', self::LIMIT + 1 - strlen($partition) - 1);
+        $name = str_repeat('n', self::LIMIT);
 
         $frames = [];
         $wire = $this->createConnectionWithMock($this->recordingMock($frames, $partition));
 
-        try {
-            $wire->createSuperStreamProducer('orders', name: $name);
-            $this->fail('Expected InvalidArgumentException was not thrown');
-        } catch (InvalidArgumentException $e) {
-            $this->assertStringContainsString('partition producer name is 256 bytes long', $e->getMessage());
+        $producer = $wire->createSuperStreamProducer('orders', name: $name);
+        $producer->send('message', 'routing-key');
+
+        $declared = [];
+        foreach ($frames as $frame) {
+            if ($frame instanceof DeclarePublisherRequestV1) {
+                $declared[] = $frame->toArray()['publisherReference'];
+            }
         }
 
-        $this->assertNotContains(DeclarePublisherRequestV1::class, array_map(get_class(...), $frames));
+        $this->assertSame([$name], $declared);
     }
 
-    public function testSuperStreamProducerAcceptsDerivedPartitionNameAtLimit(): void
+    public function testSuperStreamProducerQueriesTheLegacyDerivedNameWhenItFits(): void
     {
         $partition = 'orders-0';
+
+        $frames = [];
+        $wire = $this->createConnectionWithMock($this->recordingMock($frames, $partition));
+
+        $producer = $wire->createSuperStreamProducer('orders', name: 'order-service');
+        $producer->send('message', 'routing-key');
+
+        $this->assertSame(
+            ['order-service-orders-0', 'order-service'],
+            $this->sequenceReferences($frames),
+            'A name short enough for the old derived name is read once for the 1.x migration'
+        );
+    }
+
+    public function testSuperStreamProducerQueriesTheLegacyNameAtExactlyTheLimit(): void
+    {
+        $partition = 'orders-0';
+        // "<name>-<partition>" is exactly 255 bytes, so it is still a reference
+        // the broker could have stored.
         $name = str_repeat('n', self::LIMIT - strlen($partition) - 1);
 
         $frames = [];
         $wire = $this->createConnectionWithMock($this->recordingMock($frames, $partition));
 
-        $this->assertInstanceOf(
-            SuperStreamProducerInterface::class,
-            $wire->createSuperStreamProducer('orders', name: $name)
+        $producer = $wire->createSuperStreamProducer('orders', name: $name);
+        $producer->send('message', 'routing-key');
+
+        $this->assertSame(
+            ["{$name}-{$partition}", $name],
+            $this->sequenceReferences($frames)
+        );
+    }
+
+    public function testSuperStreamProducerSkipsTheLegacyNameWhenItWouldExceedTheLimit(): void
+    {
+        $partition = 'orders-0';
+        $name = str_repeat('n', self::LIMIT);
+
+        $frames = [];
+        $wire = $this->createConnectionWithMock($this->recordingMock($frames, $partition));
+
+        $producer = $wire->createSuperStreamProducer('orders', name: $name);
+        $producer->send('message', 'routing-key');
+
+        $this->assertSame(
+            [$name],
+            $this->sequenceReferences($frames),
+            'The 1.x derived name cannot be sent when it is over the broker limit'
         );
     }
 
@@ -416,6 +472,22 @@ class ReferenceLimitTest extends TestCase
             $this->assertNotInstanceOf(StoreOffsetRequestV1::class, $frame);
             $this->assertNotInstanceOf(QueryOffsetRequestV1::class, $frame);
         }
+    }
+
+    /**
+     * @param array<int, object> $frames
+     * @return list<string>
+     */
+    private function sequenceReferences(array $frames): array
+    {
+        $references = [];
+        foreach ($frames as $frame) {
+            if ($frame instanceof QueryPublisherSequenceRequestV1) {
+                $references[] = $frame->toArray()['reference'];
+            }
+        }
+
+        return $references;
     }
 
     /**

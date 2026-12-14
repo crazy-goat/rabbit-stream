@@ -111,8 +111,14 @@ class StreamConnection
             // Build the exception before the state change: it names a server close only when already closed.
             $exception = $this->notConnectedException('Cannot use socket: socket is not connected');
             if ($this->connected) {
-                $this->connected = false;
-                $this->notifyConnectionLost('Connection stream is not available');
+                $failure = $this->markDisconnected('Connection stream is not available');
+                if ($failure instanceof Throwable) {
+                    // The exception built above is the plain variant: while the
+                    // connection was still open it is never described as a
+                    // server close. Rebuild it so the handler exception is its
+                    // `previous` instead of replacing it (GitHub #979).
+                    $exception = new ConnectionException($exception->getMessage(), 0, $failure);
+                }
             }
             throw $exception;
         }
@@ -776,6 +782,11 @@ class StreamConnection
      * so no fatal error state can be detected here. A dead peer is
      * surfaced by the next read/write instead (GitHub #391).
      *
+     * When the stream resource is gone, the connection-lost handlers run before
+     * this returns. A throwing handler is logged at error level and does not
+     * escape: a query method must answer the question it was asked, and the
+     * caller's next read or write reports the failure (GitHub #979).
+     *
      * @return bool True if the underlying stream resource is still valid
      */
     public function isConnected(): bool
@@ -785,8 +796,8 @@ class StreamConnection
         }
 
         if ($this->stream === null || !is_resource($this->stream)) {
-            $this->connected = false;
-            $this->notifyConnectionLost('Connection stream is no longer available');
+            // notifyConnectionLost() logs a throwing handler at error level.
+            $this->markDisconnected('Connection stream is no longer available');
             return false;
         }
 
@@ -1104,8 +1115,10 @@ class StreamConnection
      *
      * @param int $handlerId Unique handler id, typically a publisher id
      * @param callable(string): void $handler Receives the reason the connection was lost.
-     *                                        A throw does not stop the other handlers; the
-     *                                        first exception is rethrown after all ran.
+     *                                        A throw does not stop the other handlers. close()
+     *                                        rethrows the first exception; a transport failure
+     *                                        logs it and puts it in the `previous` of the
+     *                                        ConnectionException it raises instead (GitHub #979).
      */
     public function registerConnectionLostHandler(int $handlerId, callable $handler): void
     {
@@ -1146,6 +1159,54 @@ class StreamConnection
         if ($failure instanceof Throwable) {
             throw $failure;
         }
+    }
+
+    /**
+     * Mark the connection dead, then run the connection-lost handlers.
+     *
+     * Transport failures use this instead of assigning `$connected = false` and
+     * calling notifyConnectionLost() directly. A handler is application code (a
+     * producer's lost-publish callback) and may throw. That exception must not
+     * replace the ConnectionException that tells the caller to reconnect
+     * (GitHub #979), so it is logged at error level by notifyConnectionLost()
+     * and returned here for use as the new exception's `previous`. Every
+     * handler still runs first (GitHub #919).
+     *
+     * @return Throwable|null The first handler exception, when one threw.
+     */
+    private function markDisconnected(string $reason): ?Throwable
+    {
+        $this->connected = false;
+        try {
+            $this->notifyConnectionLost($reason);
+        } catch (Throwable $exception) {
+            return $exception;
+        }
+
+        return null;
+    }
+
+    /**
+     * Close the connection from a transport failure path.
+     *
+     * Public close() deliberately rethrows a handler exception: the application
+     * asked for the close, so there is no transport failure it could hide. When
+     * a transport failure closes the socket, the ConnectionException built next
+     * is the failure to act on, so a throwing handler is returned here for use
+     * as its `previous` instead (GitHub #979). notifyConnectionLost() already
+     * logged the exception at error level.
+     *
+     * @return Throwable|null The first handler exception, when one threw.
+     */
+    private function closeAfterFailure(): ?Throwable
+    {
+        try {
+            $this->close();
+        } catch (Throwable $exception) {
+            return $exception;
+        }
+
+        return null;
     }
 
     /**
@@ -1329,10 +1390,13 @@ class StreamConnection
 
                 if ($ready === false) {
                     if (!$this->selectWasInterrupted()) {
-                        $this->connected = false;
-                        $this->notifyConnectionLost('stream_select failed while waiting for write readiness');
+                        $failure = $this->markDisconnected(
+                            'stream_select failed while waiting for write readiness'
+                        );
                         throw new ConnectionException(
-                            $this->selectFailureMessage('stream_select failed while waiting for write readiness')
+                            $this->selectFailureMessage('stream_select failed while waiting for write readiness'),
+                            0,
+                            $failure
                         );
                     }
 
@@ -1396,9 +1460,12 @@ class StreamConnection
                 if ($this->selectWasInterrupted()) {
                     continue;
                 }
-                $this->connected = false;
-                $this->notifyConnectionLost('stream_select failed while writing');
-                throw new ConnectionException($this->selectFailureMessage('stream_select failed while writing'));
+                $failure = $this->markDisconnected('stream_select failed while writing');
+                throw new ConnectionException(
+                    $this->selectFailureMessage('stream_select failed while writing'),
+                    0,
+                    $failure
+                );
             }
             if ($ready === 0) {
                 $this->writeTimeout($sent, $total);
@@ -1409,12 +1476,14 @@ class StreamConnection
             $written = @fwrite($stream, $sent === 0 ? $frame : substr($frame, $sent));
 
             if ($written === false || $written === 0) {
-                $this->close();
+                $failure = $this->closeAfterFailure();
                 throw new ConnectionException(
                     'Failed to write to socket: peer closed the connection or write error. ' .
                     'On an ssl:// transport a false/0 fwrite() can also indicate a temporary ' .
                     'TLS would-block or renegotiation state that select() already reported as ' .
-                    'writable — check stream_get_meta_data() for the current state'
+                    'writable — check stream_get_meta_data() for the current state',
+                    0,
+                    $failure
                 );
             }
 
@@ -1438,14 +1507,14 @@ class StreamConnection
                 $total
             ));
         }
-        $this->close();
+        $failure = $this->closeAfterFailure();
         throw new ConnectionException(sprintf(
             'Write timed out after %.1fs with a partial frame on the wire (%d of %d bytes); ' .
             'connection closed because the broker cannot resynchronise mid-frame',
             $this->socketTimeout,
             $sent,
             $total
-        ));
+        ), 0, $failure);
     }
 
     /**
@@ -1553,12 +1622,12 @@ class StreamConnection
         // read path updates $lastReadAt once it consumes them, so the peer is
         // not treated as silent while they are pending.
         if ($now - $this->lastReadAt >= 2 * $this->heartbeatInterval && !$this->hasUnreadInbound()) {
-            $this->close();
+            $failure = $this->closeAfterFailure();
             throw new ConnectionException(sprintf(
                 'Connection closed after missing inbound frames for %.1f seconds (heartbeat interval: %d seconds)',
                 $now - $this->lastReadAt,
                 $this->heartbeatInterval
-            ));
+            ), 0, $failure);
         }
 
         if ($now - $this->lastWriteAt >= $this->heartbeatInterval) {
@@ -1798,7 +1867,9 @@ class StreamConnection
      * {@see selectWasInterrupted()} for why the bound is needed at all.
      *
      * An exception thrown by a user callback or handler reaches the caller after
-     * every callback of that frame ran.
+     * every callback of that frame ran. The one exception is a connection-lost
+     * handler run by a server-initiated Close: it is only logged, because the
+     * next operation reports the server close (#979).
      *
      * @param int|null   $maxFrames Maximum number of frames to process (null = unlimited)
      * @param float|null $timeout   Maximum wall-clock time in seconds (null = unlimited)
@@ -1876,9 +1947,12 @@ class StreamConnection
 
                         continue;
                     }
-                    $this->connected = false;
-                    $this->notifyConnectionLost('stream_select failed in readLoop');
-                    throw new ConnectionException($this->selectFailureMessage('stream_select failed in readLoop'));
+                    $failure = $this->markDisconnected('stream_select failed in readLoop');
+                    throw new ConnectionException(
+                        $this->selectFailureMessage('stream_select failed in readLoop'),
+                        0,
+                        $failure
+                    );
                 }
 
                 // The select itself completed (with data or on timeout), so any
@@ -2095,7 +2169,10 @@ class StreamConnection
             ->addUInt16(0x0001); // responseCode OK
         $content = $response->getContents();
         $this->sendFrame($this->wrapFrame($content));
-        $this->close();
+        // A handler exception is logged by closeAfterFailure(), not surfaced as
+        // the result of processing the server's Close: the next operation on the
+        // closed connection reports the server close itself (GitHub #979).
+        $this->closeAfterFailure();
     }
 
     private function handleMetadataUpdate(ReadBuffer $frame): void
@@ -2323,10 +2400,11 @@ class StreamConnection
 
             if ($ready === false) {
                 if (!$this->selectWasInterrupted()) {
-                    $this->connected = false;
-                    $this->notifyConnectionLost('stream_select failed while waiting for frame data');
+                    $failure = $this->markDisconnected('stream_select failed while waiting for frame data');
                     throw new ConnectionException(
-                        $this->selectFailureMessage('stream_select failed while waiting for frame data')
+                        $this->selectFailureMessage('stream_select failed while waiting for frame data'),
+                        0,
+                        $failure
                     );
                 }
 
@@ -2386,8 +2464,8 @@ class StreamConnection
         if ($size < 2) {
             // The body bytes of this frame are still in the socket, so the byte
             // stream cannot be resynchronised. Close, as the cap branch does.
-            $this->close();
-            throw new DeserializationException("Frame size {$size} is too small to contain a key");
+            $failure = $this->closeAfterFailure();
+            throw new DeserializationException("Frame size {$size} is too small to contain a key", 0, $failure);
         }
 
         // Fast path: a frame that fits under BOTH caps is read in one piece, no
@@ -2416,9 +2494,11 @@ class StreamConnection
             $cap = $key === KeyEnum::DELIVER->value ? $this->maxDeliverFrameSize : $this->maxFrameSize;
 
             if ($cap > 0 && $size > $cap) {
-                $this->close();
+                $failure = $this->closeAfterFailure();
                 throw new ConnectionException(
-                    "Frame size {$size} exceeds maximum allowed {$cap}"
+                    "Frame size {$size} exceeds maximum allowed {$cap}",
+                    0,
+                    $failure
                 );
             }
 
@@ -2548,7 +2628,9 @@ class StreamConnection
                     // The heartbeat write timed out, so the peer is not reading. The
                     // consumed bytes cannot be pushed back, so close as for a read timeout
                     // (GitHub #390). A TimeoutException would tell the caller to retry.
-                    $this->close();
+                    // The TimeoutException stays the `previous`; a throwing
+                    // connection-lost handler is only logged (GitHub #979).
+                    $this->closeAfterFailure();
                     throw new ConnectionException(
                         sprintf(
                             'Heartbeat write timed out during an incomplete frame (%d of %d bytes read); ' .
@@ -2584,9 +2666,12 @@ class StreamConnection
                 if ($this->selectWasInterrupted()) {
                     continue;
                 }
-                $this->connected = false;
-                $this->notifyConnectionLost('stream_select failed while reading');
-                throw new ConnectionException($this->selectFailureMessage('stream_select failed while reading'));
+                $failure = $this->markDisconnected('stream_select failed while reading');
+                throw new ConnectionException(
+                    $this->selectFailureMessage('stream_select failed while reading'),
+                    0,
+                    $failure
+                );
             }
             if ($ready === 0) {
                 if (!$midFrame) {
@@ -2613,18 +2698,18 @@ class StreamConnection
                 // The alert text is in the fread() warning, and possibly in the OpenSSL queue (GitHub #957).
                 $rejection = $this->tlsRejectionReason($warnings);
                 if ($rejection !== null) {
-                    $this->close();
-                    // close() shuts the TLS session down, which may queue one more OpenSSL error.
+                    $failure = $this->closeAfterFailure();
+                    // Closing shuts the TLS session down, which may queue one more OpenSSL error.
                     if (function_exists('openssl_error_string')) {
                         while (openssl_error_string() !== false) {
                             // Discard each queued error.
                         }
                     }
-                    throw new ConnectionException("TLS peer rejected the connection: {$rejection}");
+                    throw new ConnectionException("TLS peer rejected the connection: {$rejection}", 0, $failure);
                 }
                 if ($meta['eof']) {
-                    $this->close();
-                    throw new ConnectionException("Failed to read from socket: connection closed by peer");
+                    $failure = $this->closeAfterFailure();
+                    throw new ConnectionException("Failed to read from socket: connection closed by peer", 0, $failure);
                 }
 
                 continue;
@@ -2731,13 +2816,13 @@ class StreamConnection
         if (!$mustComplete && $data === '') {
             return true;
         }
-        $this->close();
+        $failure = $this->closeAfterFailure();
         throw new ConnectionException(sprintf(
             'Read timed out after %.1fs with an incomplete frame (%d of %d bytes); ' .
             'connection closed because the byte stream can no longer be resynchronised',
             $this->socketTimeout,
             strlen($data),
             $length
-        ));
+        ), 0, $failure);
     }
 }

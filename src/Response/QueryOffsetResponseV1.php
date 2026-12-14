@@ -90,8 +90,11 @@ class QueryOffsetResponseV1 implements
     }
 
     /**
-     * The stored next offset to consume, or null when no offset has been stored
-     * for this reference/stream pair (the broker answered NO_OFFSET).
+     * The stored offset of the last processed message, or null when no offset has
+     * been stored for this reference/stream pair (the broker answered NO_OFFSET).
+     *
+     * Values written by this library up to 1.x are next offsets; from 2.0 on
+     * the high-level consumers store the last processed offset.
      */
     public function getOffset(): ?int
     {

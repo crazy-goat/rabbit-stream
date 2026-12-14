@@ -64,13 +64,19 @@ class ProducerConsumerOffsetResumeTest extends E2ETestCase
         $this->assertCount(5, $received1, 'First consumer should receive exactly 5 messages');
         $consumer1->close();
 
-        $targetOffset = $received1[4]->getOffset() + 1;
+        $lastProcessedOffset = $received1[4]->getOffset();
         $queriedOffset = $this->connection->queryOffset($consumerName, $this->streamName);
-        $this->assertSame($targetOffset, $queriedOffset, 'Auto-commit stores the next offset to consume');
+        $this->assertNotNull($queriedOffset);
+        $this->assertSame(
+            $lastProcessedOffset,
+            $queriedOffset,
+            'Auto-commit stores the last processed offset (#930)'
+        );
 
+        $resumeAt = $queriedOffset + 1;
         $consumer2 = $this->connection->createConsumer(
             $this->streamName,
-            OffsetSpec::offset($queriedOffset),
+            OffsetSpec::offset($resumeAt),
             name: $consumerName,
         );
 
@@ -86,9 +92,9 @@ class ProducerConsumerOffsetResumeTest extends E2ETestCase
 
         $this->assertCount(5, $received2, 'Second consumer should receive exactly 5 messages');
         $this->assertSame(
-            $targetOffset,
+            $resumeAt,
             $received2[0]->getOffset(),
-            'Restarted consumer must not redeliver any message below the committed next offset'
+            'Restarted consumer resumes one past the stored last processed offset'
         );
 
         $allReceived = array_merge($received1, $received2);

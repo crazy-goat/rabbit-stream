@@ -60,7 +60,7 @@ try {
     $messages = $consumer->read(timeout: 5.0);
     foreach ($messages as $message) {
         echo $message->getOffset(), "\n";
-        $consumer->storeOffset($message->getOffset() + 1);
+        $consumer->storeOffset($message->getOffset());
     }
 } finally {
     $consumer->close();

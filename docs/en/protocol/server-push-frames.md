@@ -289,7 +289,8 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 $connection->registerConsumerUpdateHandler(
     1,
     function ($update) use (&$lastProcessedOffset): ?OffsetSpec {
-        return OffsetSpec::offset($lastProcessedOffset);
+        // Reserve at the next message; OffsetSpec::offset() is inclusive.
+        return OffsetSpec::offset($lastProcessedOffset + 1);
     }
 );
 

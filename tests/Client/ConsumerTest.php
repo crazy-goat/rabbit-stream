@@ -1765,11 +1765,11 @@ class ConsumerTest extends TestCase
 
 
     // ---------------------------------------------------------------------
-    // A stored offset is the NEXT offset to consume, not the last consumed
-    // one — otherwise every resume redelivers one message (#396).
+    // A stored offset is the LAST PROCESSED offset, the same convention as the
+    // Java, Go and .NET clients. A resume subscribes at stored + 1 (#930).
     // ---------------------------------------------------------------------
 
-    public function testAutoCommitStoresTheNextOffsetToConsume(): void
+    public function testAutoCommitStoresTheLastProcessedOffset(): void
     {
         [$connection, $stored] = $this->connectionCapturingStoredOffsets();
 
@@ -1781,17 +1781,17 @@ class ConsumerTest extends TestCase
             name: 'my-consumer',
             autoCommit: 1,
         );
-        $this->setBuffer($consumer, [new Message(41, 0, 'payload')]);
+        $this->setBuffer($consumer, [new Message(6, 0, 'payload')]);
         $consumer->read(0.0);
 
         $this->assertSame(
-            [42],
+            [6],
             $this->storedOffsetValues($stored),
-            'Offset 41 was processed, so the resume point is 42'
+            'Offset 6 was processed, so the stored last processed offset is 6'
         );
     }
 
-    public function testAutoCommitOnReadOneStoresTheNextOffsetToConsume(): void
+    public function testAutoCommitOnReadOneStoresTheLastProcessedOffset(): void
     {
         [$connection, $stored] = $this->connectionCapturingStoredOffsets();
 
@@ -1806,10 +1806,10 @@ class ConsumerTest extends TestCase
         $this->setBuffer($consumer, [new Message(7, 0, 'payload')]);
         $consumer->readOne(0.0);
 
-        $this->assertSame([8], $this->storedOffsetValues($stored));
+        $this->assertSame([7], $this->storedOffsetValues($stored));
     }
 
-    public function testCloseStoresTheNextOffsetToConsume(): void
+    public function testCloseStoresTheLastProcessedOffset(): void
     {
         [$connection, $stored] = $this->connectionCapturingStoredOffsets();
 
@@ -1831,7 +1831,7 @@ class ConsumerTest extends TestCase
 
         $consumer->close();
 
-        $this->assertSame([101], $this->storedOffsetValues($stored));
+        $this->assertSame([100], $this->storedOffsetValues($stored));
     }
 
     public function testSingleActiveConsumerResumesAtInitialOffsetWhenNoOffsetStored(): void
@@ -1894,7 +1894,7 @@ class ConsumerTest extends TestCase
         );
         $resume = $this->invokeConsumerUpdate($consumer, true);
         $this->assertInstanceOf(OffsetSpec::class, $resume);
-        $this->assertSame(105, $resume->getValue());
+        $this->assertSame(106, $resume->getValue());
         $this->assertIsCallable($deliverCallback);
 
         $deliverCallback($this->deliverOf($this->buildChunk(
@@ -1902,13 +1902,13 @@ class ConsumerTest extends TestCase
             100
         )));
 
-        $this->assertSame([105, 106], array_map(
+        $this->assertSame([106], array_map(
             static fn(Message $message): int => $message->getOffset(),
             $consumer->read(timeout: 0.0)
         ));
     }
 
-    public function testSingleActiveConsumerResumesAtTheStoredOffsetWithoutSkipping(): void
+    public function testSingleActiveConsumerResumesOnePastTheStoredOffset(): void
     {
         $requests = new CapturedObjects();
         $connection = $this->createMock(StreamConnection::class);
@@ -1936,11 +1936,10 @@ class ConsumerTest extends TestCase
 
         $resume = $this->invokeConsumerUpdate($consumer, true);
 
-        // The stored 42 IS the next offset: adding 1 to it (the old behaviour,
-        // which paired with storing the last consumed offset) would skip a
-        // message now that auto-commit stores lastOffset + 1.
+        // The stored 42 is the last processed offset, so the resume point is 43.
+        // Subscribing at 42 would redeliver the last processed message (#930).
         $this->assertInstanceOf(OffsetSpec::class, $resume);
-        $this->assertSame(42, $resume->getValue());
+        $this->assertSame(43, $resume->getValue());
     }
 
     private function setActive(Consumer $consumer, bool $active): void
@@ -1998,7 +1997,7 @@ class ConsumerTest extends TestCase
 
         $this->invokeConsumerUpdate($consumer, false);
 
-        $this->assertSame([42], $this->storedOffsetValues($stored));
+        $this->assertSame([41], $this->storedOffsetValues($stored));
     }
 
     public function testDeactivationStoresPositionWhenNothingIsStored(): void
@@ -2007,7 +2006,7 @@ class ConsumerTest extends TestCase
 
         $this->invokeConsumerUpdate($consumer, false);
 
-        $this->assertSame([42], $this->storedOffsetValues($stored));
+        $this->assertSame([41], $this->storedOffsetValues($stored));
     }
 
     public function testDeactivationDoesNotStoreOlderPosition(): void
@@ -2025,7 +2024,7 @@ class ConsumerTest extends TestCase
 
     public function testDeactivationDoesNotStoreEqualPosition(): void
     {
-        [$consumer, $stored] = $this->consumerReadingOneMessageThenDemoted(storedOffset: 42, readOffset: 41);
+        [$consumer, $stored] = $this->consumerReadingOneMessageThenDemoted(storedOffset: 41, readOffset: 41);
 
         $this->invokeConsumerUpdate($consumer, false);
 
@@ -2132,7 +2131,7 @@ class ConsumerTest extends TestCase
 
         $this->invokeConsumerUpdate($consumer, false);
 
-        $this->assertSame([42], $this->storedOffsetValues($stored));
+        $this->assertSame([41], $this->storedOffsetValues($stored));
     }
 
     public function testReadOneReturnsNoMessageWhileInactive(): void

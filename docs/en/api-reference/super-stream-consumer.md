@@ -129,7 +129,7 @@ public function read(float $timeout = 5.0): array
 ```php
 foreach ($consumer->read(timeout: 5.0) as $message) {
     echo "[{$message->getStream()}] offset={$message->getOffset()} {$message->getBody()}\n";
-    $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+    $consumer->storeOffset($message->getStream(), $message->getOffset());
 }
 ```
 
@@ -165,7 +165,7 @@ public function readOne(float $timeout = 5.0): ?Message
 ```php
 while (($message = $consumer->readOne(timeout: 1.0)) !== null) {
     process($message);
-    $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+    $consumer->storeOffset($message->getStream(), $message->getOffset());
 }
 ```
 
@@ -191,7 +191,7 @@ public function storeOffset(string $partition, int $offset): void
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `$partition` | `string` | Yes | Partition (physical stream) name — from `Message::getStream()` or `getPartitions()` |
-| `$offset` | `int` | Yes | The **next** offset to consume, i.e. `lastProcessedOffset + 1` — the same convention auto-commit and the Java/Go/.NET clients use, so the value can be passed straight to `OffsetSpec::offset()` when resuming |
+| `$offset` | `int` | Yes | The offset of the last processed message in that partition — the same convention auto-commit and the Java/Go/.NET clients use. Resume with `OffsetSpec::offset($stored + 1)`; values written by this library up to 1.x are next offsets (see the [upgrade notes](../guide/upgrade-notes.md)) |
 
 #### Exceptions
 
@@ -203,7 +203,7 @@ public function storeOffset(string $partition, int $offset): void
 #### Example
 
 ```php
-$consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+$consumer->storeOffset($message->getStream(), $message->getOffset());
 ```
 
 ---
@@ -224,8 +224,11 @@ public function queryOffset(string $partition): ?int
 
 #### Return Value
 
-`int|null` - the last stored offset for this consumer's `$name` on that
-partition, or `null` when nothing has been stored yet for it (`NO_OFFSET`).
+`int|null` - the offset of the last processed message stored for this
+consumer's `$name` on that partition, or `null` when nothing has been stored
+yet for it (`NO_OFFSET`). Resume at `$stored + 1`. Values written by this
+library up to 1.x are next offsets; resume from them at the stored value
+itself (see the [upgrade notes](../guide/upgrade-notes.md)).
 
 #### Exceptions
 
@@ -240,8 +243,10 @@ partition, or `null` when nothing has been stored yet for it (`NO_OFFSET`).
 
 ```php
 foreach ($consumer->getPartitions() as $partition) {
-    $offset = $consumer->queryOffset($partition);
-    echo "{$partition}: " . ($offset ?? 'no stored offset') . "\n";
+    $storedOffset = $consumer->queryOffset($partition);
+    echo "{$partition}: "
+        . ($storedOffset === null ? 'no stored offset' : 'resume at ' . ($storedOffset + 1))
+        . "\n";
 }
 ```
 
@@ -354,7 +359,7 @@ try {
     while (true) {
         foreach ($consumer->read(timeout: 5.0) as $message) {
             processOrder($message->getBody());
-            $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+            $consumer->storeOffset($message->getStream(), $message->getOffset());
         }
     }
 } finally {
@@ -386,7 +391,7 @@ while (true) {
     }
     foreach ($consumer->read(timeout: 1.0) as $message) {
         processOrder($message->getBody());
-        $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+        $consumer->storeOffset($message->getStream(), $message->getOffset());
     }
 }
 ```

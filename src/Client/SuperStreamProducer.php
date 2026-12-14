@@ -18,6 +18,11 @@ use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
  * dependency on StreamConnection or on how publisher IDs/names are minted,
  * it only knows "give me a Producer for this partition stream name".
  *
+ * A named producer gets the same plain name on every partition, because
+ * Connection passes it to each partition's Producer unchanged; the broker
+ * stores the publishing sequence per stream and reference, so resume stays
+ * per-partition (GitHub #931).
+ *
  * Recovery after MetadataUpdate: each partition {@see Producer} re-declares
  * itself on the next publish (see its class docblock). On top of that,
  * {@see Connection::createSuperStreamProducer()} registers a per-partition
