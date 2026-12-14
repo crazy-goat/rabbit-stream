@@ -89,7 +89,9 @@ interface ProducerInterface
      *
      * For a named producer the constructor queries the broker's last confirmed
      * sequence and resumes from sequence + 1, so this can be non-null before the
-     * first send().
+     * first send(). A super-stream partition producer can resume higher: it also
+     * applies the 1.x migration floor and resumes at
+     * max(sequence, floor) + 1.
      *
      * @return int|null Last publishing id used, or null when nothing has been
      *                  published yet (anonymous producer before its first send()).

@@ -149,6 +149,13 @@ class Producer implements ProducerInterface
      * @param float $closeConfirmDrainTimeout Seconds close() waits for in-flight
      *                          publish confirms before abandoning them; defaults
      *                          to DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
+     * @param int|null $sequenceFloor Lowest broker sequence to continue above, or
+     *                          null for none. Connection::createSuperStreamProducer()
+     *                          passes the sequence a 1.x client stored under the old
+     *                          derived partition name, so publishing ids continue above
+     *                          both it and the plain-name sequence (GitHub #931). The
+     *                          producer resumes at max(querySequence(), $sequenceFloor)
+     *                          + 1, on construction and after every re-declare.
      * @throws InvalidArgumentException If $redeclareTimeout or
      *                          $closeConfirmDrainTimeout is negative, or $name is longer
      *                          than 255 bytes.
@@ -175,6 +182,7 @@ class Producer implements ProducerInterface
         ?callable $onClose = null,
         ?LoggerInterface $logger = null,
         private readonly float $closeConfirmDrainTimeout = self::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        private readonly ?int $sequenceFloor = null,
     ) {
         if ($this->redeclareTimeout < 0) {
             throw new InvalidArgumentException('redeclareTimeout must be >= 0');
@@ -385,7 +393,9 @@ class Producer implements ProducerInterface
         $this->staleCode = null;
         $this->redeclareCount++;
         // A recreated stream starts its dedup sequence from scratch; a leader
-        // move keeps it. Either way the broker knows best.
+        // move keeps it. Either way the broker knows best, except for the
+        // migration floor of a super-stream partition producer, which only
+        // ever raises the ids (#931).
         $this->initializePublishingId();
     }
 
@@ -393,6 +403,11 @@ class Producer implements ProducerInterface
     {
         if ($this->name !== null && $this->name !== '') {
             $sequence = $this->querySequence();
+            // A super-stream partition producer may have a 1.x sequence stored
+            // under a different reference; continue above both (#931).
+            if ($this->sequenceFloor !== null && $this->sequenceFloor > $sequence) {
+                $sequence = $this->sequenceFloor;
+            }
             $this->publishingId = $sequence + 1;
         }
     }

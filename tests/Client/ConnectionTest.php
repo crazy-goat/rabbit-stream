@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Producer;
+use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
@@ -18,7 +19,9 @@ use CrazyGoat\RabbitStream\Request\DeletePublisherRequestV1;
 use CrazyGoat\RabbitStream\Request\DeleteStreamRequestV1;
 use CrazyGoat\RabbitStream\Request\MetadataRequestV1;
 use CrazyGoat\RabbitStream\Request\OpenRequestV1;
+use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
+use CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1;
 use CrazyGoat\RabbitStream\Request\StoreOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
@@ -33,6 +36,7 @@ use CrazyGoat\RabbitStream\Response\OpenResponseV1;
 use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
 use CrazyGoat\RabbitStream\Response\PeerPropertiesResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
+use CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
@@ -890,6 +894,130 @@ class ConnectionTest extends TestCase
         $this->assertSame(0.75, $timeout->getValue($this->producersOf($connection)[0]));
     }
 
+    public function testCreateSuperStreamProducerUsesThePlainNameOnEveryPartition(): void
+    {
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock($requests, ['orders-0']);
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $producer = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $producer->send('message', 'routing-key');
+
+        $partitionProducer = $this->producersOf($connection)[0];
+        $this->assertSame(
+            'order-service',
+            (new \ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer)
+        );
+        $this->assertSame(
+            ['order-service-orders-0', 'order-service'],
+            $this->sequenceReferences($requests),
+            'The legacy derived name is read once for the migration, then the plain name (#931)'
+        );
+    }
+
+    public function testCreateSuperStreamProducerReadsTheLegacyNameOnEveryPartition(): void
+    {
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock($requests, ['orders-0', 'orders-1']);
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $secondPartitionStrategy = new class implements RoutingStrategy {
+            /**
+             * @param list<string> $partitions
+             * @return list<string>
+             */
+            public function route(string $routingKey, array $partitions): array
+            {
+                return array_slice($partitions, -1);
+            }
+
+            public function reset(): void
+            {
+            }
+        };
+
+        $producer = $connection->createSuperStreamProducer(
+            'orders',
+            $secondPartitionStrategy,
+            name: 'order-service',
+        );
+        $producer->send('message', 'routing-key');
+
+        $this->assertSame(
+            ['order-service-orders-1', 'order-service'],
+            $this->sequenceReferences($requests),
+            'A later partition reads its own derived name, not the first partition\'s'
+        );
+    }
+
+    public function testCreateSuperStreamProducerResumesAboveTheHigherLegacySequence(): void
+    {
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock(
+            $requests,
+            ['orders-0'],
+            plainSequence: 3,
+            legacySequence: 41,
+        );
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $producer = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $producer->send('message', 'routing-key');
+
+        $partitionProducer = $this->producersOf($connection)[0];
+        $this->assertSame(
+            ['order-service-orders-0', 'order-service'],
+            $this->sequenceReferences($requests)
+        );
+        $this->assertSame(42, $partitionProducer->getLastPublishingId());
+    }
+
+    public function testCreateSuperStreamProducerResumesAboveTheHigherPlainSequence(): void
+    {
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock(
+            $requests,
+            ['orders-0'],
+            plainSequence: 50,
+            legacySequence: 10,
+        );
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $producer = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $producer->send('message', 'routing-key');
+
+        $partitionProducer = $this->producersOf($connection)[0];
+        $this->assertSame(51, $partitionProducer->getLastPublishingId());
+    }
+
+    public function testCreateSuperStreamProducerWithoutNameUsesAnonymousPartitionProducers(): void
+    {
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock($requests, ['orders-0']);
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $producer = $connection->createSuperStreamProducer('orders');
+        $producer->send('message', 'routing-key');
+
+        $partitionProducer = $this->producersOf($connection)[0];
+        $this->assertNull((new \ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer));
+        $this->assertSame([], $this->sequenceReferences($requests));
+    }
+
+    public function testCreateSuperStreamProducerTreatsAnEmptyNameAsAnonymous(): void
+    {
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock($requests, ['orders-0']);
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $producer = $connection->createSuperStreamProducer('orders', name: '');
+        $producer->send('message', 'routing-key');
+
+        $partitionProducer = $this->producersOf($connection)[0];
+        $this->assertSame('', (new \ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer));
+        $this->assertSame([], $this->sequenceReferences($requests));
+    }
+
     public function testCreateProducerStoresProducerInArray(): void
     {
         $streamConnection = $this->createMockStreamConnection();
@@ -1305,6 +1433,66 @@ class ConnectionTest extends TestCase
         $streamConnection->method('close');
 
         return $streamConnection;
+    }
+
+    /**
+     * A StreamConnection mock that answers request() by type and records every
+     * request. A QueryPublisherSequence request for $producerName returns
+     * $plainSequence; any other reference (the 1.x derived name) returns
+     * $legacySequence.
+     *
+     * @param array<int, object> $requests
+     * @param list<string> $partitions
+     */
+    private function createSuperStreamMock(
+        array &$requests,
+        array $partitions,
+        int $plainSequence = 0,
+        int $legacySequence = 0,
+        string $producerName = 'order-service',
+    ): StreamConnection {
+        $mock = $this->createMock(StreamConnection::class);
+        $mock->method('request')->willReturnCallback(
+            function (object $request) use (
+                &$requests,
+                $partitions,
+                $plainSequence,
+                $legacySequence,
+                $producerName
+            ): object {
+                $requests[] = $request;
+                if ($request instanceof PartitionsRequestV1) {
+                    return new PartitionsResponseV1($partitions);
+                }
+                if ($request instanceof QueryPublisherSequenceRequestV1) {
+                    $reference = $request->toArray()['reference'];
+                    return QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 0,
+                        'sequence' => $reference === $producerName ? $plainSequence : $legacySequence,
+                    ]);
+                }
+                return new CloseResponseV1();
+            }
+        );
+        $mock->method('sendMessage');
+
+        return $mock;
+    }
+
+    /**
+     * @param array<int, object> $requests
+     * @return list<string>
+     */
+    private function sequenceReferences(array $requests): array
+    {
+        $references = [];
+        foreach ($requests as $request) {
+            if ($request instanceof QueryPublisherSequenceRequestV1) {
+                $references[] = $request->toArray()['reference'];
+            }
+        }
+
+        return $references;
     }
 
     /** @return array<int, Producer> */

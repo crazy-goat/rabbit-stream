@@ -18,6 +18,7 @@ Check the requirements of the new version before you upgrade. The library needs 
 
 | Release | Change | Action |
 |---|---|---|
+| 2.0.0 | A named super-stream producer uses the plain producer name on every partition instead of the derived `"{$name}-{$partition}"`. Publishing sequences move to the plain name, and `name: ''` now means an anonymous producer. (#931) | Nothing to change for a non-empty `name:`: every partition-producer creation reads the 1.x derived sequence and continues above the higher of the two; stop 1.x producers before starting 2.0.0 ones. For `name: ''`, expect an anonymous producer with no sequence. See [Super-Stream Producer Names Changed in 2.0.0](#super-stream-producer-names-changed-in-200). |
 | 2.0.0 | `Consumer` auto-commit, `close()` and single-active-consumer deactivation store the offset of the last processed message, not `lastProcessedOffset + 1`. Resume at `stored + 1`. (#930) | Resume new values with `OffsetSpec::offset($stored + 1)`. For a value written by 1.x, subscribe at the stored value itself once (do not add 1), because no version marker exists. See [Offset Semantics Changed in 2.0.0](#offset-semantics-changed-in-200). |
 | 1.14.0 | A name or offset reference over 255 bytes throws `InvalidArgumentException` before the client sends a frame. (#932) | Shorten the name to 255 bytes or less, or catch `InvalidArgumentException`. |
 | 1.14.0 | `CreditRequestV1` throws an exception for a credit outside 0 to 32767. A larger credit was sent as a negative value. (#923) | Send a credit from 0 to 32767. |
@@ -98,6 +99,39 @@ The failure modes are one-time and bounded:
   resumes are correct.
 
 The upgrade cannot detect the old convention, and does not try.
+
+## Super-Stream Producer Names Changed in 2.0.0
+
+A named super-stream producer used to give each partition's producer the
+derived name `"{$name}-{$partition}"`. It now uses `$name` unchanged on every
+partition, as the Java, .NET and Node clients do. The broker stores the
+publishing sequence per stream and producer name, so each partition still has
+its own sequence, and a producer of the same name in another language now
+shares it.
+
+No code change is needed for `createSuperStreamProducer(..., name: 'x')`.
+Migration rule:
+
+1. Every time a partition's producer is created — on the first start after
+   the upgrade and on every later start — it reads the sequence the 1.x client
+   stored under `"x-<partition>"` as well as the plain-name sequence, and
+   continues above the higher of the two. Publishing IDs are therefore not
+   reused, and the repeated read only ever raises them.
+2. The old name is never written. A 1.x write that happens after a given
+   producer is created is not seen by that producer, but the next start
+   re-reads the old sequence and sees it.
+3. Stop 1.x producers of the same super stream before starting 2.0.0
+   producers, so the two references do not advance independently. No message
+   is lost either way, because deduplication is per reference, but the
+   publishing IDs of the two references can overlap.
+4. The read is skipped when `"x-<partition>"` would exceed 255 bytes. That is
+   safe: the broker rejects a longer reference, so 1.x cannot have stored a
+   sequence under it. `$name` itself may be up to 255 bytes, because the
+   derived name is no longer sent; the old "partition producer name is longer
+   than 255 bytes" error is gone.
+5. `name: ''` now means an anonymous producer, as in `createProducer()`: no
+   name is sent and no sequence is read. 1.x used the literal name
+   `"-<partition>"` with its own sequence.
 
 ## Release Lines
 

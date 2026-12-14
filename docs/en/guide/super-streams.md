@@ -304,14 +304,36 @@ library's `RabbitStreamException`), exposing `getRoutingKey()` and
 
 ### Named producers
 
-Passing `name:` gives each **partition's** underlying `Producer` a derived
-name `"{$name}-{$partition}"`, so per-partition sequence dedup
-(`Producer::querySequence()`) still works correctly per partition:
+Passing `name:` gives every **partition's** underlying `Producer` the same
+plain name, exactly as the Java, .NET and Node clients do:
 
 ```php
 $producer = $connection->createSuperStreamProducer('orders', name: 'order-service');
-// Partition 'orders-0' gets producer name 'order-service-orders-0', etc.
+// Partitions 'orders-0' and 'orders-1' both get producer name 'order-service'.
 ```
+
+The broker stores a publishing sequence per stream and producer name, so the
+same name on each partition keeps resume (`Producer::querySequence()`) and
+deduplication working per partition. A producer of the same logical name in
+another client language now sees the same sequence, so give one logical
+producer one name rather than one name per language.
+
+**Upgrading from 1.x.** 1.x gave each partition the derived name
+`"{$name}-{$partition}"`. Every time a partition's `Producer` is created — on
+the first start after the upgrade and on every later start — it reads the
+sequence stored under that old name as well as the plain-name sequence, and
+continues above the higher of the two. The old name is never written. The read
+only ever raises publishing IDs, so repeating it is safe: a 1.x write that
+happens after a given `Producer` is created is not seen by that `Producer`,
+but a later start re-reads the old sequence and sees it. Stop the 1.x producers
+before starting 2.0.0 producers so the two references do not advance
+independently. The read is skipped when the derived name would exceed 255
+bytes: the broker rejects such a reference, so 1.x cannot have stored a
+sequence there. Because the derived name is no longer sent, `$name` may be up
+to 255 bytes like any other producer name.
+
+`name: ''` means an anonymous producer, as in `createProducer()`. 1.x used the
+literal derived name `"-{$partition}"`, so its sequence is not read.
 
 ### SuperStreamProducer API
 

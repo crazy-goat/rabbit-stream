@@ -406,11 +406,20 @@ interface ConnectionInterface
      * MetadataUpdate on any partition makes the next publish re-resolve the
      * topology.
      *
+     * A named producer uses $name unchanged on every partition, like the Java,
+     * .NET and Node clients: the broker stores a publishing sequence per stream
+     * and reference, so the same name still resumes per partition. Every time a
+     * partition's Producer is created — on the first start after an upgrade from
+     * 1.x and on every later start — it also reads the sequence stored under the
+     * old derived name "<name>-<partition>" and continues above the higher of
+     * the two (GitHub #931). The read only ever raises ids and is skipped when
+     * that derived name would exceed 255 bytes. An empty $name means an
+     * anonymous producer, as in createProducer().
+     *
      * @param string $superStream Super stream to publish to.
      * @param RoutingStrategy|null $strategy Routing strategy; defaults to HashRoutingStrategy.
-     * @param string|null $name Optional base producer name; each partition's
-     *                                 Producer is named "{$name}-{$partition}" so per-partition
-     *                                 deduplication still works.
+     * @param string|null $name Optional producer name, used unchanged for every
+     *                                 partition's Producer.
      * @param callable|null $onConfirm Optional confirmation callback, passed through
      *                                 to every partition's Producer.
      * @param int $maxPendingConfirms Back-pressure cap, passed through to every
@@ -424,10 +433,11 @@ interface ConnectionInterface
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
      *                                 or a response has an unexpected command or version.
      * @throws UnexpectedResponseException If a partitions() response has an unexpected type.
-     * @throws InvalidArgumentException If $closeConfirmDrainTimeout is negative, a derived
-     *                                 partition producer name ("<name>-<partition>") is longer
-     *                                 than 255 bytes, or a partitions() request exceeds the
-     *                                 negotiated outgoing frame size.
+     * @throws InvalidArgumentException If $name is longer than 255 bytes or a
+     *                                 partitions() request exceeds the negotiated outgoing
+     *                                 frame size. A negative $closeConfirmDrainTimeout is
+     *                                 reported by a partition's Producer when it is created
+     *                                 (the first publish to that partition), not here.
      * @throws ConnectionException If the socket is not connected or a write or read fails.
      * @throws DeserializationException If a response frame cannot be deserialized.
      * @throws TimeoutException If a response does not arrive in time.

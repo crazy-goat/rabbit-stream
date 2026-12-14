@@ -1012,7 +1012,7 @@ public function createSuperStreamProducer(
 |-----------|------|----------|-------------|
 | `$superStream` | `string` | Yes | Name of the super stream to publish to |
 | `$strategy` | `?RoutingStrategy` | No | Routing strategy. Default: `HashRoutingStrategy` — MurmurHash3 x86_32, seed `104729`, matching the Java/.NET clients exactly, so a routing key lands on the same partition regardless of which client language published it. See `KeyRoutingStrategy` for broker-resolved (exchange binding) routing instead. |
-| `$name` | `?string` | No | Base producer name. Each partition's underlying `Producer` gets the derived name `"{$name}-{$partition}"`, so per-partition sequence dedup still works. The derived name has a maximum of 255 bytes. A longer derived name throws `InvalidArgumentException` when the producer is created. |
+| `$name` | `?string` | No | Producer name, used unchanged for every partition's underlying `Producer` (the same convention as the Java, .NET and Node clients). The broker stores a sequence per stream and name, so per-partition resume and deduplication still work, and a PHP producer shares the sequence with a producer of the same name in another language. Maximum 255 bytes; a longer name throws `InvalidArgumentException` before any frame is sent. `''` means an anonymous producer, as in `createProducer()`. Every time a partition's `Producer` is created, it also reads the sequence stored under the old 1.x derived name `"{$name}-{$partition}"` and continues above the higher of the two; the read only ever raises IDs, and it is skipped when that derived name would exceed 255 bytes (1.x cannot have stored a sequence there). |
 | `$onConfirm` | `?callable` | No | Confirmation callback, passed through to every partition's `Producer`. |
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap, passed through to every partition's `Producer`. Default: `Producer::DEFAULT_MAX_PENDING_CONFIRMS`. |
 | `$redeclareTimeout` | `float` | No | Re-declare timeout after a `MetadataUpdate`, passed through to every partition's `Producer`. Default: `Producer::DEFAULT_REDECLARE_TIMEOUT` (5.0 s). |
@@ -1027,8 +1027,8 @@ public function createSuperStreamProducer(
 - `ProtocolException` - If the super stream does not exist, it has zero partitions, or a response has an unexpected command or version
 - `UnexpectedResponseException` - If a `partitions()` response has an unexpected type
 - `InvalidArgumentException` - If one of these cases occurs:
-  - `$closeConfirmDrainTimeout` is negative
-  - a derived partition producer name (`<name>-<partition>`) is longer than 255 bytes
+  - `$closeConfirmDrainTimeout` is negative (reported lazily, when a partition's `Producer` is first created, not by `createSuperStreamProducer()` itself)
+  - `$name` is longer than 255 bytes
   - a `partitions()` request exceeds the negotiated outgoing frame size
 - `ConnectionException` - If the socket is not connected, or a write or read fails
 - `DeserializationException` - If a response frame cannot be deserialized

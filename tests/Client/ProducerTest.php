@@ -1118,6 +1118,57 @@ class ProducerTest extends TestCase
         $this->assertSame(1, $published);
     }
 
+    public function testRedeclareAppliesTheMigrationSequenceFloor(): void
+    {
+        $metadataHandlers = new CapturedClosures();
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('registerConnectionLostHandler');
+        $connection->expects($this->any())
+            ->method('registerMetadataUpdateHandler')
+            ->willReturnCallback(
+                function (string $stream, string $id, \Closure $handler) use ($metadataHandlers): void {
+                    $metadataHandlers->add($handler);
+                }
+            );
+        $connection->expects($this->any())
+            ->method('request')
+            ->willReturnCallback(function (object $request): object {
+                if ($request instanceof QueryPublisherSequenceRequestV1) {
+                    return QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 1,
+                        'sequence' => 0,
+                    ]);
+                }
+                return new \stdClass();
+            });
+        $connection->expects($this->any())->method('sendMessage');
+
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            'partition-producer',
+            sequenceFloor: 41,
+        );
+        $producer->send('before');
+        $this->assertSame(42, $producer->getLastPublishingId(), 'The constructor applies the floor');
+
+        $metadataHandlers->at()(
+            new MetadataUpdateResponseV1(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, 'test-stream')
+        );
+        // The mock answers the plain-name query with 0 again, so only the floor
+        // can keep the next id above it.
+        $producer->send('after');
+
+        $this->assertSame(1, $producer->getRedeclareCount());
+        $this->assertSame(
+            42,
+            $producer->getLastPublishingId(),
+            'The re-declare path applies the floor again when the plain sequence is 0'
+        );
+    }
+
     public function testMetadataUpdateReportsUnconfirmedMessagesAsFailed(): void
     {
         [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();

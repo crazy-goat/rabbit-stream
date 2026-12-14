@@ -32,6 +32,7 @@ use CrazyGoat\RabbitStream\Request\OpenRequestV1;
 use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Request\PeerPropertiesRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
+use CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1;
 use CrazyGoat\RabbitStream\Request\RouteRequestV1;
 use CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1;
 use CrazyGoat\RabbitStream\Request\SaslHandshakeRequestV1;
@@ -49,6 +50,7 @@ use CrazyGoat\RabbitStream\Response\OpenResponseV1;
 use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
 use CrazyGoat\RabbitStream\Response\PeerPropertiesResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
+use CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1;
 use CrazyGoat\RabbitStream\Response\RouteResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
@@ -976,6 +978,9 @@ class Connection implements ConnectionInterface
      * Allocate a publisher id, build the Producer and keep it in $producers
      * until it is closed (which frees both the id and the reference).
      *
+     * @param int|null $sequenceFloor Migration floor for a super-stream partition
+     *                    producer: the sequence a 1.x client stored under the old
+     *                    derived name (see legacyPartitionSequence()).
      * @throws ConnectionException If all publisher ids are in use
      */
     private function newProducer(
@@ -985,6 +990,7 @@ class Connection implements ConnectionInterface
         int $maxPendingConfirms,
         float $redeclareTimeout,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $sequenceFloor = null,
     ): Producer {
         $publisherId = $this->allocateId(
             $this->publisherIdCursor,
@@ -1005,9 +1011,54 @@ class Connection implements ConnectionInterface
             },
             logger: $this->logger,
             closeConfirmDrainTimeout: $closeConfirmDrainTimeout,
+            sequenceFloor: $sequenceFloor,
         );
         $this->producers[$publisherId] = $producer;
         return $producer;
+    }
+
+    /**
+     * Highest publishing sequence a 1.x super-stream producer stored for this
+     * partition under the derived name "{$name}-{$partition}", or null when the
+     * derived name cannot have a sequence.
+     *
+     * 2.0.0 names every partition's Producer with the plain $name, so the
+     * broker's per-(stream, reference) sequence moves to the plain name. Reading
+     * the old sequence when the partition's Producer is created — every
+     * creation, not only the first start after the upgrade — lets that Producer
+     * continue above both sequences, so publishing ids are not reused across
+     * the upgrade (GitHub #931). The old name is never written. A 1.x write
+     * that happens after a given creation is not seen by that Producer, but the
+     * next creation re-reads the old sequence and sees it, which only raises
+     * ids.
+     *
+     * @param string $name      Plain producer name used on every partition.
+     * @param string $partition Partition stream the producer will publish to.
+     * @return int|null The stored sequence, or null when the derived name is
+     *                  longer than the broker accepts (no sequence can exist).
+     * @throws ConnectionException If the socket is not connected or the read or write fails.
+     * @throws DeserializationException If the response frame cannot be deserialized.
+     * @throws ProtocolException If the broker answers with a non-OK response code.
+     * @throws TimeoutException If the response does not arrive in time.
+     * @throws UnexpectedResponseException If the reply is not a
+     *                  QueryPublisherSequenceResponseV1.
+     */
+    private function legacyPartitionSequence(string $name, string $partition): ?int
+    {
+        $legacyName = "{$name}-{$partition}";
+        if (strlen($legacyName) > ReferenceLength::MAX_BYTES) {
+            // The broker rejects a longer reference, so 1.x cannot have stored
+            // a sequence under it (and #932 stopped 1.14+ clients from sending it).
+            return null;
+        }
+        $response = $this->streamConnection->request(
+            new QueryPublisherSequenceRequestV1($legacyName, $partition)
+        );
+        if (!$response instanceof QueryPublisherSequenceResponseV1) {
+            throw UnexpectedResponseException::create(QueryPublisherSequenceResponseV1::class, $response);
+        }
+
+        return $response->getSequence();
     }
 
     /**
@@ -1153,12 +1204,23 @@ class Connection implements ConnectionInterface
      * MetadataUpdate on any partition makes the next publish re-resolve the
      * topology.
      *
+     * A named producer uses $name unchanged on every partition, like the Java,
+     * .NET and Node clients. The broker stores a publishing sequence per stream
+     * and reference, so the same name still resumes and deduplicates per
+     * partition, and it shares that state with producers in other languages.
+     * Every time a partition's Producer is created — on the first start after
+     * an upgrade from 1.x and on every later start — it also reads the sequence
+     * the old client stored under "{$name}-{$partition}" and continues above the
+     * higher of the two, so publishing ids are not reused (GitHub #931). The
+     * read only ever raises ids, and it is skipped when that derived name would
+     * exceed 255 bytes (1.x cannot have stored a sequence there). An empty
+     * $name means an anonymous producer, as in createProducer().
+     *
      * @param string $superStream Super stream to publish to.
      * @param RoutingStrategy|null $strategy Routing strategy; defaults to
      *                                 HashRoutingStrategy.
-     * @param string|null $name Optional base producer name; each partition's
-     *                                 Producer is named "{$name}-{$partition}" so per-partition
-     *                                 deduplication still works.
+     * @param string|null $name Optional producer name, used unchanged for every
+     *                                 partition's Producer.
      * @param callable|null $onConfirm Optional confirmation callback, passed through
      *                                 to every partition's Producer.
      * @param int $maxPendingConfirms Back-pressure cap, passed through to every
@@ -1172,10 +1234,11 @@ class Connection implements ConnectionInterface
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
      *                                 or a response has an unexpected command or version.
      * @throws UnexpectedResponseException If a partitions() response has an unexpected type.
-     * @throws InvalidArgumentException If $closeConfirmDrainTimeout is negative, a derived
-     *                                 partition producer name ("{$name}-{$partition}") is longer
-     *                                 than 255 bytes, or a partitions() request exceeds the
-     *                                 negotiated outgoing frame size.
+     * @throws InvalidArgumentException If $name is longer than 255 bytes or a
+     *                                 partitions() request exceeds the negotiated outgoing
+     *                                 frame size. A negative $closeConfirmDrainTimeout is
+     *                                 reported by a partition's Producer when it is created
+     *                                 (the first publish to that partition), not here.
      * @throws ConnectionException If the socket is not connected or a write or read fails.
      * @throws DeserializationException If a response frame cannot be deserialized.
      * @throws TimeoutException If a response does not arrive in time.
@@ -1189,13 +1252,13 @@ class Connection implements ConnectionInterface
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
     ): SuperStreamProducerInterface {
-        $partitions = $this->partitions($superStream);
-        if ($name !== null) {
-            // Each partition producer is opened lazily on send(); check every derived name now.
-            foreach ($partitions as $partition) {
-                ReferenceLength::assertValid("{$name}-{$partition}", 'partition producer name');
-            }
+        if ($name !== null && $name !== '') {
+            // Partition producers are opened lazily on send(); check the name now,
+            // before any frame goes out. An empty name means an anonymous producer,
+            // as in createProducer().
+            ReferenceLength::assertValid($name, 'producer name');
         }
+        $partitions = $this->partitions($superStream);
         $strategy ??= new HashRoutingStrategy();
 
         $factory = function (string $partition) use (
@@ -1205,16 +1268,21 @@ class Connection implements ConnectionInterface
             $redeclareTimeout,
             $closeConfirmDrainTimeout
         ): ProducerInterface {
-            // Per-partition publisher name so name-based dedup/sequence-query
-            // (Producer::querySequence()) still works per partition.
-            $partitionName = $name !== null ? "{$name}-{$partition}" : null;
+            // The plain name on every partition: the broker stores the sequence
+            // per stream and reference, so this keeps per-partition resume and
+            // matches the Java, .NET and Node clients (#931).
+            $sequenceFloor = $name !== null && $name !== ''
+                ? $this->legacyPartitionSequence($name, $partition)
+                : null;
+
             return $this->newProducer(
                 $partition,
-                $partitionName,
+                $name,
                 $onConfirm,
                 $maxPendingConfirms,
                 $redeclareTimeout,
-                $closeConfirmDrainTimeout
+                $closeConfirmDrainTimeout,
+                sequenceFloor: $sequenceFloor,
             );
         };
 
