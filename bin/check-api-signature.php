@@ -15,12 +15,16 @@
  *   C|Class::CONST          public constant: final, value
  *   E|Class::Case           enum case: backing value
  *
+ * Types under src/Internal/ are outside the public API freeze (#917) and are
+ * not dumped.
+ *
  * Exit codes: 0 no unallowed break, 1 unallowed break, 2 usage, git or tag error.
  */
 
 declare(strict_types=1);
 
 const API_NAMESPACE_PREFIX = 'CrazyGoat\\RabbitStream\\';
+const API_INTERNAL_DIRECTORY = 'Internal/';
 const API_ALLOW_LIST = 'api-breaks.txt';
 
 exit(runApiSignatureCheck($argv ?? []));
@@ -381,6 +385,9 @@ function classNamesIn(string $srcDir): array
             continue;
         }
         $relative = substr($file->getPathname(), strlen($srcDir) + 1, -strlen('.php'));
+        if (str_starts_with($relative, API_INTERNAL_DIRECTORY)) {
+            continue;
+        }
         $names[] = API_NAMESPACE_PREFIX . str_replace('/', '\\', $relative);
     }
     sort($names);

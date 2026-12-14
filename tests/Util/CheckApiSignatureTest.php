@@ -11,7 +11,8 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 
 /**
- * Verification for bin/check-api-signature.php (#918).
+ * Verification for bin/check-api-signature.php (#918), including the Internal
+ * namespace exclusion from #917.
  *
  * Each test builds a temporary git repository. The `src/` tree of the first
  * commit is tagged `v1.0.0`. The working tree then holds the "current" `src/`.
@@ -71,6 +72,38 @@ class CheckApiSignatureTest extends TestCase
         class Base
         {
             protected function helper(int $a): void
+            {
+            }
+        }
+        PHP;
+
+    private const INTERNAL_HELPER_V1 = <<<'PHP'
+        <?php
+
+        namespace CrazyGoat\RabbitStream\Internal;
+
+        /**
+         * @internal
+         */
+        final class Helper
+        {
+            public function run(int $value): void
+            {
+            }
+        }
+        PHP;
+
+    private const TAGGED_CLIENT_V1 = <<<'PHP'
+        <?php
+
+        namespace CrazyGoat\RabbitStream\Api;
+
+        /**
+         * @internal
+         */
+        class TaggedClient
+        {
+            public function run(int $value): void
             {
             }
         }
@@ -215,6 +248,53 @@ class CheckApiSignatureTest extends TestCase
         $this->assertStringContainsString('ALLOWED removed M|CrazyGoat\RabbitStream\Api\Client::close', $stdout);
         $this->assertStringContainsString('1 allowed.', $stdout);
         $this->assertStringNotContainsString('BREAK', $stderr);
+    }
+
+    public function testPassesWhenATypeUnderInternalNamespaceChanges(): void
+    {
+        $changed = str_replace('run(int $value)', 'run(string $value)', self::INTERNAL_HELPER_V1);
+        $this->assertStringContainsString('run(string $value)', $changed);
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1, 'Internal/Helper.php' => self::INTERNAL_HELPER_V1],
+            ['Api/Client.php' => self::CLIENT_V1, 'Internal/Helper.php' => $changed],
+        );
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringContainsString('0 break(s), 0 allowed.', $stdout);
+        $this->assertStringNotContainsString('BREAK', $stderr);
+    }
+
+    public function testPassesWhenATypeUnderInternalNamespaceIsRemoved(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1, 'Internal/Helper.php' => self::INTERNAL_HELPER_V1],
+            ['Api/Client.php' => self::CLIENT_V1],
+        );
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringContainsString('0 break(s), 0 allowed.', $stdout);
+        $this->assertStringNotContainsString('BREAK', $stderr);
+    }
+
+    public function testStillFailsWhenATypeOutsideInternalDirectoryIsTaggedInternal(): void
+    {
+        $changed = str_replace('run(int $value)', 'run(string $value)', self::TAGGED_CLIENT_V1);
+        $root = $this->makeRepository(
+            ['Api/TaggedClient.php' => self::TAGGED_CLIENT_V1],
+            ['Api/TaggedClient.php' => $changed],
+        );
+
+        [$exit, , $stderr] = $this->runCheck($root);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString(
+            'BREAK changed M|CrazyGoat\RabbitStream\Api\TaggedClient::run',
+            $stderr
+        );
     }
 
     public function testWarnsOnAStaleAllowListEntryWithoutFailing(): void

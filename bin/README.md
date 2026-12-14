@@ -220,6 +220,9 @@ The script reads the newest `vX.Y.Z` tag that `HEAD` reaches. It exports the `sr
 that tag with `git archive`. It dumps the public members of both trees with reflection. It runs
 each dump in a child process, because both trees use the same class names.
 
+Types under `src/Internal/` (`CrazyGoat\RabbitStream\Internal\`) are outside the public API
+freeze (#917). The script does not dump them, so their additions, changes and removals pass.
+
 The script fails on these changes:
 
 - A removed or changed public member: method, property, constant, enum case, type, or an
@@ -235,7 +238,8 @@ and a class that implements a new interface.
 
 Known limits:
 
-- The script treats an `@internal` type as API. It does not read the annotation.
+- The script treats an `@internal` type outside `src/Internal/` as API. It does not read the
+  annotation.
 - The script passes an added enum case. Code that matches every case can break, and the
   script does not detect it.
 - The script checks signatures only. It does not detect a change in behaviour.

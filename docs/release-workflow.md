@@ -32,9 +32,10 @@ already holds the planned version. Change the milestone title if the plan change
 ### Intended API breaks
 
 The CI step `api-signature` (`bin/check-api-signature.php`) compares `src/` with the newest
-`vX.Y.Z` tag. It fails when a public member is removed or changed. It fails when a new abstract
-or interface method is added to a type that exists in the tag. It also checks protected members
-of non-final classes, because subclasses use them.
+`vX.Y.Z` tag. Types under `src/Internal/` (`CrazyGoat\RabbitStream\Internal\`) are outside the
+API freeze (#917), so the check skips them. It fails when a public member is removed or changed.
+It fails when a new abstract or interface method is added to a type that exists in the tag. It
+also checks protected members of non-final classes, because subclasses use them.
 
 A constructor is an exception. The check passes when a constructor gains optional parameters at
 the end. Each new parameter must have a default value. The check fails when a constructor
