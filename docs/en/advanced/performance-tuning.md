@@ -911,7 +911,7 @@ try {
 }
 ```
 
-### 5. Use Named Producers for Deduplication
+### 5. Use Named Producers for Resume
 
 ```php
 // Good: a named producer resumes from the broker's stored sequence after a
