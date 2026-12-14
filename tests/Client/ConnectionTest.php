@@ -14,6 +14,7 @@ use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\HandshakeNegotiation;
 use CrazyGoat\RabbitStream\Request\CloseRequestV1;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;
@@ -1724,7 +1725,7 @@ class ConnectionTest extends TestCase
 
     private function invokeNegotiatedMaxValue(int $clientValue, int $serverValue): int
     {
-        $method = new \ReflectionMethod(Connection::class, 'negotiatedMaxValue');
+        $method = new \ReflectionMethod(HandshakeNegotiation::class, 'negotiatedMaxValue');
         $result = $method->invoke(null, $clientValue, $serverValue);
         if (!is_int($result)) {
             throw new \RuntimeException('Expected int from negotiatedMaxValue');

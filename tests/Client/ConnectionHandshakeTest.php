@@ -16,6 +16,7 @@ use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\HandshakeNegotiation;
 use CrazyGoat\RabbitStream\Request\ExchangeCommandVersionsRequestV1;
 use CrazyGoat\RabbitStream\Request\OpenRequestV1;
 use CrazyGoat\RabbitStream\Request\PeerPropertiesRequestV1;
@@ -1299,7 +1300,7 @@ class ConnectionHandshakeTest extends TestCase
      */
     public function testClientCommandVersionsAdvertisesOnlyImplementedMultiVersionCommands(): void
     {
-        $method = new \ReflectionMethod(Connection::class, 'clientCommandVersions');
+        $method = new \ReflectionMethod(HandshakeNegotiation::class, 'clientCommandVersions');
         /** @var list<CommandVersion> $ranges */
         $ranges = $method->invoke(null);
 
