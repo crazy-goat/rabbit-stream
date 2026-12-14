@@ -1,0 +1,250 @@
+<?php
+
+declare(strict_types=1);
+
+namespace CrazyGoat\RabbitStream\Tests\Client;
+
+use CrazyGoat\RabbitStream\Client\Consumer;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\ProtocolException;
+use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
+use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
+use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
+use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use CrazyGoat\RabbitStream\VO\Statistic;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * How a consumer picks its resume offset after a MetadataUpdate dropped the
+ * subscription (#933).
+ *
+ * A leader move keeps the stream's data, so the consumer resumes right after
+ * the last processed message. A deleted and recreated stream starts its offsets
+ * over, and a new stream that is longer than what was consumed used to pass the
+ * committed-offset check: the consumer resumed at lastOffset + 1 and silently
+ * skipped the first messages of the new stream. The MetadataUpdate probe (see
+ * Consumer::detectStreamRecreated()) is what tells the two apart.
+ */
+class ConsumerRecreatedStreamTest extends TestCase
+{
+    public function testResumeOffsetRestartsFromOriginalSpecWhenMetadataUpdateFindsTheStreamDeleted(): void
+    {
+        // The recreated stream is longer than what was consumed (committed_offset
+        // 109 > lastOffset 104), so the committed_offset check alone would resume
+        // at 105 and skip the first messages of the new stream.
+        $this->assertResumeOffsetWithProbe(
+            104,
+            static function (): object {
+                throw new ProtocolException('gone', responseCode: ResponseCodeEnum::STREAM_NOT_EXIST);
+            },
+            109,
+            OffsetSpec::first()
+        );
+    }
+
+    public function testResumeOffsetRestartsFromOriginalSpecWhenMetadataUpdateFindsTheRecreatedStreamEmpty(): void
+    {
+        // A stream this consumer has read from cannot be empty after a leader
+        // move, so committed_offset -1 means it was deleted and created again.
+        $this->assertResumeOffsetWithProbe(
+            104,
+            static fn(): object => new StreamStatsResponseV1([new Statistic('committed_offset', -1)]),
+            109,
+            OffsetSpec::first()
+        );
+    }
+
+    public function testResumeOffsetKeepsThePositionWhenMetadataUpdateFindsTheStreamAfterALeaderMove(): void
+    {
+        $this->assertResumeOffsetWithProbe(
+            104,
+            static fn(): object => new StreamStatsResponseV1([new Statistic('committed_offset', 109)]),
+            109,
+            OffsetSpec::offset(105)
+        );
+    }
+
+    public function testResumeOffsetFallsBackToTheCommittedOffsetWhenTheProbeIsInconclusive(): void
+    {
+        $this->assertResumeOffsetWithProbe(
+            104,
+            static fn(): object => new \stdClass(),
+            109,
+            OffsetSpec::offset(105)
+        );
+    }
+
+    public function testResumeOffsetFallsBackToTheCommittedOffsetWhenTheProbeIsRejected(): void
+    {
+        $this->assertResumeOffsetWithProbe(
+            104,
+            static function (): object {
+                throw new ProtocolException('nope', responseCode: ResponseCodeEnum::ACCESS_REFUSED);
+            },
+            109,
+            OffsetSpec::offset(105)
+        );
+    }
+
+    public function testResubscribeThatFailsWithStreamNotExistRestartsFromOriginalSpecOnTheNextAttempt(): void
+    {
+        $metadataHandler = null;
+        $subscribes = [];
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())->method('registerSubscriber');
+        $connection->expects($this->any())
+            ->method('registerMetadataUpdateHandler')
+            ->willReturnCallback(
+                function (string $stream, string $handlerId, callable $handler) use (&$metadataHandler): void {
+                    $metadataHandler = $handler;
+                }
+            );
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')
+            ->willReturnCallback(function (object $request) use (&$subscribes): object {
+                if ($request instanceof SubscribeRequestV1) {
+                    $subscribes[] = $request;
+                    // The first re-subscribe races the delete: the stream is gone.
+                    if (count($subscribes) === 2) {
+                        throw new ProtocolException('gone', responseCode: ResponseCodeEnum::STREAM_NOT_EXIST);
+                    }
+                    return new \stdClass();
+                }
+                if ($request instanceof StreamStatsRequestV1) {
+                    // The probe sees the stream before the delete reaches it, so the
+                    // only evidence of the recreate is the STREAM_NOT_EXIST answer.
+                    return new StreamStatsResponseV1([new Statistic('committed_offset', 109)]);
+                }
+                return new \stdClass();
+            });
+
+        $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
+        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        $this->assertIsCallable($metadataHandler);
+        $metadataHandler();
+
+        $this->assertFalse($consumer->resubscribeIfLost(), 'The re-subscribe must be retried after STREAM_NOT_EXIST');
+        (new \ReflectionProperty($consumer, 'nextResubscribeAt'))->setValue($consumer, 0.0);
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertCount(3, $subscribes);
+        $firstAttempt = (new \ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
+        $this->assertInstanceOf(OffsetSpec::class, $firstAttempt);
+        $this->assertSame(OffsetSpec::TYPE_OFFSET, $firstAttempt->getType());
+        $this->assertSame(105, $firstAttempt->getValue());
+
+        $secondAttempt = (new \ReflectionProperty($subscribes[2], 'offsetSpec'))->getValue($subscribes[2]);
+        $this->assertInstanceOf(OffsetSpec::class, $secondAttempt);
+        $this->assertSame(OffsetSpec::TYPE_FIRST, $secondAttempt->getType());
+    }
+
+    public function testASecondMetadataUpdateForAnAlreadyLostSubscriptionDoesNotProbeAgain(): void
+    {
+        $metadataHandler = null;
+        $statsRequests = 0;
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())->method('registerSubscriber');
+        $connection->expects($this->any())
+            ->method('registerMetadataUpdateHandler')
+            ->willReturnCallback(
+                function (string $stream, string $handlerId, callable $handler) use (&$metadataHandler): void {
+                    $metadataHandler = $handler;
+                }
+            );
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')
+            ->willReturnCallback(function (object $request) use (&$statsRequests): object {
+                if ($request instanceof StreamStatsRequestV1) {
+                    $statsRequests++;
+                    // Inconclusive: the stream is unavailable but not (yet) known gone.
+                    throw new ProtocolException(
+                        'unavailable',
+                        responseCode: ResponseCodeEnum::STREAM_NOT_AVAILABLE
+                    );
+                }
+                return new \stdClass();
+            });
+
+        $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
+        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        $this->assertIsCallable($metadataHandler);
+
+        // The second frame is dispatched while the subscription is already lost
+        // (in production it arrives during the first probe's frame reads).
+        $metadataHandler();
+        $metadataHandler();
+
+        $this->assertSame(
+            1,
+            $statsRequests,
+            'A repeated MetadataUpdate is the same loss event and must not probe again'
+        );
+    }
+
+    /**
+     * Drive a lost subscription whose MetadataUpdate probe returns $probeReply
+     * and assert the OffsetSpec of the re-subscribe.
+     *
+     * @param callable(): object $probeReply Reply (or exception) of the StreamStats
+     *                                      probe that runs while the subscription is lost.
+     */
+    private function assertResumeOffsetWithProbe(
+        int $lastOffset,
+        callable $probeReply,
+        int $committedOffset,
+        OffsetSpec $expected
+    ): void {
+        $metadataHandler = null;
+        $subscribes = [];
+        $probeAnswered = false;
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())->method('registerSubscriber');
+        $connection->expects($this->any())
+            ->method('registerMetadataUpdateHandler')
+            ->willReturnCallback(
+                function (string $stream, string $handlerId, callable $handler) use (&$metadataHandler): void {
+                    $metadataHandler = $handler;
+                }
+            );
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')
+            ->willReturnCallback(
+                function (object $request) use (
+                    &$subscribes,
+                    &$probeAnswered,
+                    $probeReply,
+                    $committedOffset
+                ): object {
+                    if ($request instanceof SubscribeRequestV1) {
+                        $subscribes[] = $request;
+                        return new \stdClass();
+                    }
+                    if ($request instanceof StreamStatsRequestV1) {
+                        if (!$probeAnswered) {
+                            $probeAnswered = true;
+                            return $probeReply();
+                        }
+                        return new StreamStatsResponseV1([new Statistic('committed_offset', $committedOffset)]);
+                    }
+                    return new \stdClass();
+                }
+            );
+
+        $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
+        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
+        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+
+        $this->assertIsCallable($metadataHandler);
+        $metadataHandler();
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertCount(2, $subscribes);
+        $resumedSpec = (new \ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
+        $this->assertInstanceOf(OffsetSpec::class, $resumedSpec);
+        $this->assertSame($expected->getType(), $resumedSpec->getType());
+        $this->assertSame($expected->getValue(), $resumedSpec->getValue());
+    }
+}

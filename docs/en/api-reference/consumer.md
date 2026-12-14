@@ -539,8 +539,17 @@ than `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` are thrown as a
 `ProtocolException`.
 
 The resume position is chosen automatically: right after the last processed
-message, or the consumer's initial `OffsetSpec` when the stream's committed
-offset shows it was recreated from scratch.
+message after a leader move, or the consumer's initial `OffsetSpec` when the
+stream was deleted and created again. When the client services the
+`MetadataUpdate`, a `StreamStats` probe runs: `STREAM_NOT_EXIST` or an empty
+stream (`committed_offset` -1) proves the recreate, and a recreated stream that
+is shorter than what was consumed is caught by its committed offset. The probe
+is one synchronous round trip with a 5 s timeout, so the call that services the
+frame can overrun its own timeout by up to that value. A recreate that is
+already repopulated when the frame is serviced looks like a healthy stream and
+is not detected. The `-1` answer was verified on RabbitMQ 4.4; on a broker that
+reports it differently (RabbitMQ 3.9 or higher is supported) the previous
+committed-offset check applies.
 
 See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
 

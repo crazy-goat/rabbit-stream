@@ -680,11 +680,31 @@ recovers on its own:
 - `read()`/`readOne()` notice the lost subscription and re-`Subscribe`,
   retrying with exponential back-off (50 ms up to 1 s) while the stream is
   missing — usually because it is being recreated.
-- After a brief unavailability the consumer resumes right after the last
-  message it processed. If the stream was deleted and recreated its offsets
-  start over, so resuming at the old offset would silently wait forever; the
-  consumer detects this (the stream's committed offset is below what it already
-  consumed) and falls back to the initial `OffsetSpec` instead.
+- After a brief unavailability (a leader move) the consumer resumes right
+  after the last message it processed.
+- If the stream was deleted and recreated its offsets start over. When the
+  client services the `MetadataUpdate` (on the next `read()`/`readOne()`), the
+  consumer asks the broker for the stream's statistics: `STREAM_NOT_EXIST`, or
+  a still empty stream (`committed_offset` -1), means the stream it read from is
+  gone, so it restarts from the initial `OffsetSpec` instead of skipping the
+  first messages of the new stream. A recreated stream that is shorter than what
+  was consumed is still caught by the committed-offset check.
+  **Limit:** a recreate that is complete *and already repopulated* past the
+  consumer's last offset before the client services the `MetadataUpdate` (the
+  application simply does not read for a while) is invisible to this check: the
+  stream looks healthy, the consumer resumes at `lastOffset + 1` and can still
+  skip the first messages of the new stream. `StreamStats` has no field that
+  survives a recreate — a new stream starts again at chunk id 0 and offset 0 —
+  so the client cannot detect that case. Check the stream out of band when an
+  application deletes and recreates streams it also consumes.
+- The probe is one synchronous `StreamStats` round trip with a 5 s timeout. It
+  runs while the `MetadataUpdate` is dispatched by a library call, so a
+  `read()`/`readOne($timeout)` that services the frame can run past its own
+  timeout by up to that probe.
+- The `committed_offset` -1 answer for an empty stream was verified on RabbitMQ
+  4.4. On a broker that reports the key differently (the library supports
+  RabbitMQ 3.9 or higher) the answer is inconclusive and the previous
+  committed-offset check applies, exactly as before this probe existed.
 - The adaptive credit window is granted again after the re-subscribe, so
   throughput returns to where it was.
 

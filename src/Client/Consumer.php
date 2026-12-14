@@ -132,12 +132,32 @@ class Consumer implements ConsumerInterface
      * while the stream is being recreated) before waiting for messages.
      */
     private bool $subscriptionLost = false;
+
+    /**
+     * Set once the stream was seen to be gone while the subscription was lost:
+     * it was deleted (STREAM_NOT_EXIST) or recreated and still empty. Both mean
+     * the offsets this consumer processed no longer describe the stream, so the
+     * next resume restarts from the original OffsetSpec. A leader move keeps
+     * the stream's data and leaves this false.
+     */
+    private bool $streamRecreated = false;
+
     private float $nextResubscribeAt = 0.0;
     private float $resubscribeBackoff = self::RESUBSCRIBE_INITIAL_BACKOFF;
     private int $resubscribeCount = 0;
 
     private const RESUBSCRIBE_INITIAL_BACKOFF = 0.05;
     private const RESUBSCRIBE_MAX_BACKOFF = 1.0;
+
+    /**
+     * Timeout of the StreamStats probe that runs inside the MetadataUpdate
+     * dispatch (see detectStreamRecreated()). A deleted stream answers at
+     * once and a leader move answers from the new leader; a timeout only makes
+     * the probe inconclusive, so it must not stall the read loop for long.
+     * The probe runs while read()/readOne() service the frame, so a caller
+     * timeout can be overrun by up to this value.
+     */
+    private const STREAM_IDENTITY_PROBE_TIMEOUT = 5.0;
 
     /** Called with the subscription id once close() has run, so the owning Connection can reclaim it (#388). */
     private readonly ?\Closure $onClose;
@@ -341,7 +361,19 @@ class Consumer implements ConsumerInterface
 
     private function onStreamUnavailable(): void
     {
+        // The probe below reads frames, so it can dispatch another MetadataUpdate
+        // for the same stream before it returns. Probe only on the transition to
+        // lost: a repeated frame is the same loss event and must not nest another
+        // probe (each level could wait for the whole probe timeout).
+        $wasLost = $this->subscriptionLost;
         $this->subscriptionLost = true;
+        // Probe before anything else can consume the news: the broker answers a
+        // stats request for a deleted stream with STREAM_NOT_EXIST, and a leader
+        // move still reports the stream. Only an unanswered question keeps the
+        // old heuristics (see detectStreamRecreated()).
+        if (!$wasLost && !$this->streamRecreated && $this->detectStreamRecreated()) {
+            $this->streamRecreated = true;
+        }
         // A credit error may have arrived for the dropped subscription before
         // its MetadataUpdate; it must not poison the replacement subscription.
         $this->creditError = null;
@@ -400,12 +432,20 @@ class Consumer implements ConsumerInterface
             if (!$retryable) {
                 throw $e;
             }
+            if ($e->getResponseCode() === ResponseCodeEnum::STREAM_NOT_EXIST) {
+                // The stream was deleted while we were trying to re-subscribe,
+                // so whatever is created next starts its offsets over.
+                $this->streamRecreated = true;
+            }
             $this->nextResubscribeAt = microtime(true) + $this->resubscribeBackoff;
             $this->resubscribeBackoff = min($this->resubscribeBackoff * 2, self::RESUBSCRIBE_MAX_BACKOFF);
             return false;
         }
 
         $this->subscriptionLost = false;
+        // The position now refers to the stream that answered the Subscribe;
+        // a later loss is judged on its own evidence.
+        $this->streamRecreated = false;
         $this->resubscribeCount++;
         // Grow back to the adaptive target the previous subscription had reached.
         if ($this->creditTarget > $this->initialCredit) {
@@ -418,12 +458,32 @@ class Consumer implements ConsumerInterface
     /**
      * Where to resume after the broker dropped the subscription.
      *
-     * If the stream was merely unavailable for a moment (leader move) we
-     * continue right after the last message we processed. If it was deleted
-     * and recreated its offsets start over: continuing at our old offset would
-     * silently wait until the new stream grows past it, so we fall back to the
-     * initial OffsetSpec. StreamStats' `committed_offset` is the last committed
-     * message offset and distinguishes a recreated stream from a leader move.
+     * A leader move keeps the stream's data, so continuing right after the last
+     * processed message is correct. A deleted and recreated stream starts its
+     * offsets over: continuing at the old offset would skip the first messages
+     * of the new stream (or wait forever until it grew past that offset), so
+     * the consumer restarts from its original OffsetSpec.
+     *
+     * StreamStats has no field that identifies a stream across a recreate: a
+     * new stream starts again at `first_chunk_id` 0, `last_chunk_id` 0,
+     * `committed_chunk_id` 0 and `committed_offset` 0, exactly like one that
+     * never changed (RabbitMQ 4.4). The identity used here is therefore the
+     * stream's content, sampled while the subscription is down
+     * (see detectStreamRecreated()): a stream this consumer read from cannot
+     * report an empty stream after a leader move, and STREAM_NOT_EXIST means it
+     * was deleted. Such a recreate sets `$streamRecreated` and short-circuits
+     * this method.
+     *
+     * Without that evidence the `committed_offset` check below still catches a
+     * recreated stream that is shorter than what was consumed, and keeps a
+     * leader move resuming after the last processed message.
+     *
+     * The probe runs when the client services the MetadataUpdate, not when the
+     * broker sends it. A recreate that is complete (and repopulated past
+     * lastOffset) before that moment looks like a healthy stream and still
+     * resumes at lastOffset + 1, so it can skip messages: StreamStats has no
+     * field that survives a recreate to detect it.
+     *
      * `committed_chunk_id` is only the first message offset in the last committed
      * chunk, so it can be lower than lastOffset during normal consumption and
      * must not be used for this comparison.
@@ -431,6 +491,9 @@ class Consumer implements ConsumerInterface
     private function resumeOffset(): OffsetSpec
     {
         if (!$this->hasProcessedMessage) {
+            return $this->offset;
+        }
+        if ($this->streamRecreated) {
             return $this->offset;
         }
         $response = $this->connection->request(new StreamStatsRequestV1($this->stream));
@@ -445,6 +508,52 @@ class Consumer implements ConsumerInterface
             }
         }
         return OffsetSpec::offset($this->lastOffset + 1);
+    }
+
+    /**
+     * Whether the stream this consumer read from is gone.
+     *
+     * Runs while the subscription is lost. The broker answers a stats request
+     * for a stream that no longer exists with STREAM_NOT_EXIST; a stream that
+     * was recreated but has received no message yet reports
+     * `committed_offset` -1. A stream this consumer has already read from
+     * keeps its data through a leader move, so neither answer can come from a
+     * move. Every other outcome (a timeout, a leader that is not elected yet,
+     * an unexpected reply) is inconclusive and leaves the resume heuristics in
+     * resumeOffset() in charge; the caller keeps retrying the re-subscribe and
+     * a STREAM_NOT_EXIST answer there also marks the stream as recreated.
+     *
+     * The `committed_offset` -1 answer for an empty stream and the four
+     * StreamStats keys were verified on RabbitMQ 4.4. A broker that reports the
+     * key differently (the library supports RabbitMQ 3.9+) leaves the answer
+     * inconclusive, so the committed-offset check in resumeOffset() still
+     * applies; that is the behaviour before this probe existed, not a
+     * regression.
+     */
+    private function detectStreamRecreated(): bool
+    {
+        if (!$this->hasProcessedMessage) {
+            return false;
+        }
+        try {
+            $response = $this->connection->request(
+                new StreamStatsRequestV1($this->stream),
+                self::STREAM_IDENTITY_PROBE_TIMEOUT
+            );
+        } catch (ProtocolException $exception) {
+            return $exception->getResponseCode() === ResponseCodeEnum::STREAM_NOT_EXIST;
+        } catch (Throwable) {
+            return false;
+        }
+        if (!$response instanceof StreamStatsResponseV1) {
+            return false;
+        }
+        foreach ($response->getStats() as $stat) {
+            if ($stat->getKey() === 'committed_offset') {
+                return $stat->getValue() < 0;
+            }
+        }
+        return false;
     }
 
     /** @return array<string, string> */
