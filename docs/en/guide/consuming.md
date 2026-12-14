@@ -982,6 +982,12 @@ try {
 
 ### Consumer Recovery Pattern
 
+The loop below is the manual recovery pattern for the default connection.
+With [opt-in automatic reconnect](reconnect.md#automatic-reconnect-opt-in)
+(`Connection::create(reconnect: ...)`) a `read()` that meets a lost socket
+redials and re-subscribes within its own timeout, so the consumer object is
+reused and this outer loop is only needed when reconnect is disabled.
+
 ```php
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;

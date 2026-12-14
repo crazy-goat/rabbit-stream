@@ -517,6 +517,25 @@ unavailable (a `MetadataUpdate` frame: the stream was deleted, or its leader
 moved) and it has not been re-established yet. `read()`/`readOne()` keep
 trying to re-subscribe while this is `true`.
 
+### onConnectionReestablished()
+
+```php
+public function onConnectionReestablished(): void
+```
+
+Internal callback of the opt-in automatic reconnect
+([`ReconnectSettings`](value-objects.md#reconnectsettings)). The owning
+`Connection` calls it after it has redialled and replayed the handshake. The
+subscription is marked lost and unread chunks and credit accounting are
+dropped, exactly as after a `MetadataUpdate`, so the next `read()`/`readOne()`
+re-subscribes from the last processed offset through `resubscribeIfLost()`.
+Because the stream itself did not move during a broker restart, the consumer
+does not treat it as recreated and keeps its resume position.
+
+Not part of the public API; do not call it from application code.
+
+---
+
 ### getResubscribeCount()
 
 ```php
@@ -574,6 +593,17 @@ Close the consumer and unsubscribe from the stream.
 ```php
 public function close(): void
 ```
+
+`close()` never redials. A subscription the broker already dropped is released
+locally without an `Unsubscribe`, and with automatic reconnect enabled a
+transport already known to be lost is not reopened just to say goodbye **or to
+persist the final auto-commit offset**. Skipping that store means the last
+partial auto-commit batch is not persisted, so a resume redelivers from the last
+stored offset — at-least-once, the same model as the rest of the consumer. The
+subscription id is released in every case, also when a store or the
+`Unsubscribe` fails. A connection without automatic reconnect keeps the
+previous behaviour of attempting the store and the `Unsubscribe` and reporting
+their failure.
 
 #### Parameters
 
@@ -898,6 +928,13 @@ try {
 ```
 
 ### Consumer Recovery
+
+With automatic reconnect enabled
+([`Connection::create(reconnect: ...)`](connection.md#automatic-reconnect)),
+a `read()`/`readOne()` that meets a lost socket redials and re-subscribes
+within its own timeout, so the loop below is only needed for the default,
+non-reconnecting connection. The manual pattern is also the place to add
+back-off and a retry limit when reconnect is disabled.
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;

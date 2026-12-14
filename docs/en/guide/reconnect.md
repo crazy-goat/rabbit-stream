@@ -1,6 +1,188 @@
 # Reconnect
 
-This guide shows how to recover a producer and a consumer after the connection to the broker is lost. The library does not reconnect by itself. The application opens a new connection and creates the producers and consumers again.
+This guide shows how to recover a producer and a consumer after the connection to the broker is lost. The default is unchanged: the library does not reconnect by itself, and the application opens a new connection and creates the producers and consumers again. An opt-in mode lets the library do that work instead; the section [Automatic reconnect](#automatic-reconnect-opt-in) describes it, and the rest of this page keeps the manual pattern for the default connection.
+
+## Automatic reconnect (opt-in)
+
+Pass a [`ReconnectSettings`](../api-reference/value-objects.md#reconnectsettings) as the
+last argument of `Connection::create()` and the library reopens a lost socket
+itself. Nothing else in the application changes: the same `Connection`,
+`Producer` and `Consumer` objects keep working.
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    host: 'localhost',
+    port: 5552,
+    reconnect: new ReconnectSettings(
+        maxAttempts: 10,
+        maxElapsedSeconds: 60.0,
+        initialBackoffSeconds: 0.2,
+        maxBackoffSeconds: 2.0,
+    ),
+);
+```
+
+`null` (the default) means no automatic reconnect. Supplying the settings turns
+it on, and the settings bound every recovery: at most `maxAttempts`
+dial-and-handshake attempts, with exponential back-off from
+`initialBackoffSeconds` up to `maxBackoffSeconds`, all inside a
+`maxElapsedSeconds` wall-clock budget. The budget is enforced, not merely
+checked between attempts: no attempt starts after it, and the dial and every
+handshake read of the current attempt are capped by the time that is left, so
+a broker that accepts TCP and then stops answering cannot hold the recovery far
+past the budget (one I/O call already in progress may overshoot it). There is
+no unbounded default; when the limits are exhausted the operation throws
+`ConnectionException` with the last attempt's failure as `getPrevious()` and
+the measured elapsed time in the message.
+
+The budget is separate from the timeout of the call that triggered the
+recovery. A `read(timeout: 2)` can therefore wait longer than two seconds if
+`maxElapsedSeconds` is larger; size the budget for the latency the caller can
+tolerate.
+
+### What is replayed
+
+A recovery dials the same host, port and TLS options and runs the whole
+handshake again — `PeerProperties`, SASL PLAIN, `Tune`, `Open` and the
+optional `ExchangeCommandVersions`. Authentication therefore runs again with
+the same credentials, and the frame caps, heartbeat interval and command
+versions are negotiated for the new socket.
+
+A redial reuses the address resolved for the initial connection: the
+`AddressResolverInterface` runs exactly once, when `Connection::create()`
+opens the first socket, and is not called again for a recovery. A
+load-balanced application that wants a fresh choice of node has to create a
+new `Connection`.
+
+Then the application state on that connection is repaired lazily, through the
+same paths that already handle a `MetadataUpdate`:
+
+- **Producers** are marked stale. The next `send()`, `sendBatch()` or
+  `sendWithFilter()` re-runs `DeclarePublisher` with the same name, so a
+  named producer continues above the sequence stored by the broker.
+- **Consumers** are marked subscription-lost. The next `read()` or `readOne()`
+  re-subscribes from the last processed offset. A `read()` that discovers the
+  loss retries its wait on the new socket within its own timeout, so a
+  consumer loop keeps running without a new `Consumer` object. Unread chunks
+  that were still buffered are dropped and delivered again from the resumed
+  offset, so consumption stays at-least-once.
+- **Super-stream producers and consumers** use the same connection, so their
+  partition producers and consumers recover through the same path. A topology
+  change that happened during the outage is reconciled by the next
+  `MetadataUpdate`.
+
+### Lazy, not transparent
+
+Recovery happens on the next operation, not in the middle of the call that
+discovers the loss. The choice is deliberate:
+
+- A **consumer read** is safe to retry: nothing is resent to the broker, and the
+  re-subscribe resumes at the last processed offset. `read()` and `readOne()`
+  therefore reconnect and retry within the timeout the caller gave them.
+- A **publish** is not safe to retry. If the write reached the broker and only
+  the confirm was lost, resending would store the message twice (an anonymous
+  producer has no deduplication). The call that meets the dead socket throws
+  `ConnectionException`; the *next* call reconnects and publishes normally.
+
+So a producer loop should still catch `ConnectionException` once per loss, and
+can simply retry the next message. Every publish that was in flight when the
+socket went away is reported once through `onConfirm` with
+`Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), and is never resent by the
+library.
+
+### What is not recovered
+
+- A **server-initiated `Close` on the application's own socket** is final. The
+  broker ended the session on purpose; the stored code and reason stay readable
+  through `ConnectionException::getServerCloseCode()` and
+  `getServerCloseReason()`, and the next call reports the close instead of
+  redialling. A Close frame that arrives on a socket opened by a *recovery
+  attempt* is different: it belongs to that throwaway attempt, is retried like
+  any other transport failure, and if the recovery gives up, its close code is
+  forgotten so a later operation may dial again. A broker shutdown that sends
+  `CONNECTION_FORCED` (`320`) to the application's socket is therefore not
+  recovered by the library; a plain TCP drop is.
+- `Connection::close()` ends recovery for good. It also drops the reconnect
+  handler, so closing a producer or consumer on that connection cannot redial;
+  operations after it throw `ConnectionException`; create a new connection
+  instead. A standalone `Producer::close()` or `Consumer::close()` on a socket
+  that is already known to be lost also never redials: it releases the local id
+  and skips the broker release request, and a named consumer with auto-commit
+  skips its final `StoreOffset` too. That last partial auto-commit batch is then
+  not persisted, so a resume redelivers from the last stored offset
+  (at-least-once, the same model as the rest of the consumer).
+- A stream that was **deleted while the connection was down** is handled by the
+  normal `MetadataUpdate` recovery on the new socket
+  ([Consuming → Stream Deleted or Leader Moved](consuming.md#9-stream-deleted-or-leader-moved-metadataupdate)),
+  not by the reconnect itself.
+
+### Producer example
+
+```php
+use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    host: 'localhost',
+    port: 5552,
+    reconnect: new ReconnectSettings(maxAttempts: 10, maxElapsedSeconds: 60.0),
+);
+$producer = $connection->createProducer(
+    'orders',
+    name: 'order-writer',
+    onConfirm: function (ConfirmationStatus $status): void {
+        if (!$status->isConfirmed()) {
+            // The publish outcome is unknown; decide whether to resend it.
+            echo "publish {$status->getPublishingId()} failed: {$status->getErrorCode()}\n";
+        }
+    },
+);
+
+foreach ($orders as $order) {
+    try {
+        $producer->send($order);
+    } catch (ConnectionException) {
+        // The loss was discovered here; the next send() reconnects and
+        // re-declares the same producer name. This message was not sent.
+        $producer->send($order);
+    }
+}
+$connection->close();
+```
+
+A named producer is strongly recommended: the broker then resumes the
+publishing sequence, so a redelivery decision stays with the application.
+
+### Consumer example
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    host: 'localhost',
+    port: 5552,
+    reconnect: new ReconnectSettings(maxAttempts: 10, maxElapsedSeconds: 60.0),
+);
+$consumer = $connection->createConsumer('orders', OffsetSpec::first());
+
+while (true) {
+    // A lost socket is reopened inside read(); the subscription resumes from
+    // the last processed offset, so no new Consumer object is needed.
+    foreach ($consumer->read(timeout: 5.0) as $message) {
+        process($message);
+    }
+}
+```
+
+Add `storeOffset()` with a consumer name if the process can restart, so the
+resume point survives the process as well as the socket.
 
 ## What Happens on Connection Loss
 

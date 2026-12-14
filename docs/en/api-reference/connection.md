@@ -26,6 +26,7 @@ class Connection
         ?TlsConfig $tls = null,
         ?int $initialFrameMax = null,
         ?AddressResolverInterface $addressResolver = null,
+        ?ReconnectSettings $reconnect = null,
     ): self;
     
     // Stream management
@@ -133,6 +134,7 @@ public static function create(
     ?TlsConfig $tls = null,
     ?int $initialFrameMax = null,
     ?AddressResolverInterface $addressResolver = null,
+    ?ReconnectSettings $reconnect = null,
 ): self
 ```
 
@@ -155,6 +157,7 @@ public static function create(
 | `$tls` | `?TlsConfig` | No | TLS transport options (`CrazyGoat\RabbitStream\VO\TlsConfig`); passing one selects the encrypted `ssl://` transport (RabbitMQ stream TLS listener) instead of plaintext `tcp://`, with peer and hostname verification on by default. Ignored when `$streamConnection` is supplied (configure it there). The passphrase is private: read it with `TlsConfig::getPassphrase()`, not `$tls->passphrase` (changed in #948). Default: `null`. |
 | `$initialFrameMax` | `?int` | No | Maximum frame size in bytes the client allows on frames it sends **before `Open` completes**. Mirrors the broker's `stream.initial_frame_max` (RabbitMQ 4.3 caps incoming frames at 8192 bytes until Open, regardless of the value later negotiated at Tune). Default: `null`, which applies `StreamConnection::DEFAULT_INITIAL_FRAME_SIZE` (8192). The value is applied to the connection — including a supplied `$streamConnection` — and overrides any pre-Open cap already set on it. Pass `initialFrameMax` to choose a different value, or `0` to disable the client-side pre-Open check. |
 | `$addressResolver` | `?AddressResolverInterface` | No | Maps the address the caller names to the address this connection dials — see [Address resolver](#address-resolver). Called once, before the socket opens; `null` (default) dials `$host:$port` unchanged. Ignored when `$streamConnection` is supplied (that connection owns its address). The resolver runs with `$host` and `$port` and returns `[$dialHost, $dialPort]`. |
+| `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
 
@@ -230,6 +233,59 @@ resolver ([RoutingStrategy](super-stream-producer.md#routing-strategies),
 `HashRoutingStrategy`, `KeyRoutingStrategy`) decides which partition of a super
 stream a message is published to. The address resolver decides which broker
 address the initial socket connects to.
+
+### Automatic reconnect
+
+`Connection::create(reconnect: new ReconnectSettings(...))` opts in to automatic
+recovery after a socket loss. The default, `null`, is the previous behaviour: a
+lost socket surfaces as `ConnectionException` and the application creates a new
+connection. The full story is in the
+[Reconnect guide](../guide/reconnect.md#automatic-reconnect-opt-in); the rules
+in one place:
+
+- **What is replayed:** the same host, port and TLS options are dialled, and the
+  whole handshake runs again — `PeerProperties`, SASL PLAIN, `Tune`, `Open`
+  and the optional `ExchangeCommandVersions` — so authentication, frame caps,
+  heartbeat and command versions match the first connection.
+- **Producers:** every producer is marked stale. The next `send()`,
+  `sendBatch()` or `sendWithFilter()` re-runs `DeclarePublisher` with the same
+  name, so a named producer continues above its stored sequence.
+- **Consumers:** every subscription is marked lost. The next `read()` or
+  `readOne()` re-subscribes from the last processed offset. A `read()` that
+  discovers the loss retries the wait on the new socket within its own timeout,
+  so a consumer loop keeps working without a new `Consumer` object.
+- **In-flight publishes:** they were sent on the lost socket and are never
+  resent. Each is reported once through `onConfirm` with
+  `Producer::CONNECTION_LOST_ERROR_CODE`. A publish made after the recovery is a
+  new publishing id; whether a lost one reached the broker is unknown, so the
+  application decides.
+- **Lazy, not transparent:** only the consumer read path retries inside the
+  failing call. For a producer, the call that discovers the loss throws
+  `ConnectionException`; the next call reconnects. This is deliberate — an
+  automatic resend of a publish whose outcome is unknown would duplicate
+  messages for an anonymous producer.
+- **Attempts that end in a Close:** a server `Close` received on a socket the
+  recovery opened belongs to that attempt, not to the application's session. It
+  is retried like any other transport failure; if the attempt is abandoned, its
+  close code is forgotten, so a later operation may dial again and does not
+  report the throwaway attempt's close as if the application's session had been
+  closed.
+- **Bounds:** `ReconnectSettings` limits the attempts, the wall-clock budget
+  and the exponential back-off (see [ReconnectSettings](value-objects.md#reconnectsettings)).
+  The budget also caps the dial and every handshake read of an attempt, so a
+  broker that accepts TCP and then stops answering cannot hold the recovery far
+  past it. It is separate from the caller's read timeout, so a recovery can
+  outlast that timeout when the budget is larger. There is no unbounded default.
+  When the limits are exhausted the call throws `ConnectionException` with the
+  last failure as `getPrevious()`.
+- **Not recovered:** a server-initiated `Close` on the application's own socket
+  is final; its code and reason stay readable on the exception, and the next
+  call reports the close instead of redialling. `close()` also ends recovery
+  for good and drops the handler, so neither the release requests of its
+  producers/consumers nor the Close exchange can redial.
+- **Super streams:** partition producers and consumers share the connection, so
+  they recover through the same path; a topology change during an outage is
+  still reconciled by the next `MetadataUpdate`.
 
 ### Deliver frames need their own cap
 
@@ -1425,7 +1481,9 @@ The value comes from the handshake of `create()`. A broker behind a load
 balancer can name the address a client should use for later connections; the
 library reads the value and does not follow it on its own. Pass it to a later
 `create(addressResolver: ...)` when the connection should go there — see
-[Address resolver](#address-resolver). This is not the super-stream partition
+[Address resolver](#address-resolver). An automatic reconnect does not refresh
+it: the value stays from the first handshake, and a redial targets the address
+that was dialed the first time. This is not the super-stream partition
 resolver.
 
 #### Parameters

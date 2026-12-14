@@ -174,6 +174,11 @@ class StreamConnection
     private ?\Closure $metadataUpdateCallback = null;
     private ?\Closure $heartbeatCallback = null;
     private ?\Closure $consumerUpdateCallback = null;
+    /**
+     * Opt-in reconnect hook registered by \CrazyGoat\RabbitStream\Client\Connection
+     * ({@see setReconnectHandler()}); null keeps the socket single-use.
+     */
+    private ?\Closure $reconnectHandler = null;
 
     /**
      * Keyed by protocol key for O(1) isset() lookup instead of in_array()'s
@@ -432,6 +437,14 @@ class StreamConnection
         // A new connection has no close from an earlier connection.
         $this->serverCloseCode = null;
         $this->serverCloseReason = null;
+        // Redial starts from a clean per-socket state: replies parked for the
+        // old socket can never arrive, abandoned correlation ids have no
+        // meaning on the new one, and a stop() of the old loops must not leak
+        // into the new connection (#916).
+        $this->pendingResponses = [];
+        $this->abandonedCorrelationIds = [];
+        $this->stopRequested = false;
+        $this->lastSelectErrorMessage = null;
         $useTls = $this->tls instanceof TlsConfig;
         $scheme = $useTls ? 'ssl' : 'tcp';
         $options = [];
@@ -802,6 +815,85 @@ class StreamConnection
         }
 
         return true;
+    }
+
+    /**
+     * Register the opt-in reconnect hook (GitHub #916).
+     *
+     * \CrazyGoat\RabbitStream\Client\Connection installs a closure that redials
+     * this StreamConnection, re-runs the handshake on the new socket and
+     * repairs the producers and consumers that live on it. With no handler the
+     * connection is single-use, exactly as before: a lost socket surfaces as a
+     * ConnectionException and the application opens a new connection.
+     *
+     * A server-initiated Close is never redialled, even with a handler: the
+     * broker ended the session on purpose and the stored close code and reason
+     * stay readable on the exception.
+     *
+     * @param callable|null $handler Closure that re-establishes this connection,
+     *                                or null to disable automatic reconnect.
+     */
+    public function setReconnectHandler(?callable $handler): void
+    {
+        $this->reconnectHandler = $handler === null ? null : \Closure::fromCallable($handler);
+    }
+
+    /**
+     * Whether an automatic reconnect handler is installed.
+     *
+     * @return bool True when a lost socket can be redialled by the library.
+     */
+    public function isReconnectEnabled(): bool
+    {
+        return $this->reconnectHandler instanceof \Closure;
+    }
+
+    /**
+     * Redial a connection that is known to be gone, when automatic reconnect is enabled.
+     *
+     * Public operations of this class call this before touching the socket:
+     * with no reconnect handler it does nothing, so a lost connection still
+     * throws the same ConnectionException as before. With a handler it runs
+     * once, which opens a new socket and replays the handshake; a failure to
+     * recover surfaces as the ConnectionException the handler throws.
+     *
+     * Only an already-detected loss triggers this. A socket that the peer
+     * closed but this process has not yet noticed still reports isConnected()
+     * as true, so the operation that discovers the loss fails and the
+     * following one reconnects.
+     *
+     * @throws ConnectionException If a reconnect is attempted and cannot be completed.
+     */
+    public function ensureConnected(): void
+    {
+        if (!$this->reconnectHandler instanceof \Closure || $this->isConnected()) {
+            return;
+        }
+        // The broker closed this session on purpose; reconnect would hide that.
+        if ($this->serverCloseCode !== null) {
+            return;
+        }
+        ($this->reconnectHandler)();
+    }
+
+    /**
+     * Forget the server-close code and reason of a socket the application never used.
+     *
+     * A Close frame received on a socket opened by an automatic reconnect
+     * attempt describes that throwaway attempt, not the session the application
+     * was using. The attempt is retried or abandoned, and the #941 rule ("a
+     * server-initiated Close is final") must not leak out of it: without this
+     * reset, a recovery that gave up after a Close frame would make every later
+     * ensureConnected() refuse to dial and would report the attempt's close as
+     * if the application's own session had been closed. Connection::reconnect()
+     * calls it on the give-up path (GitHub #916).
+     *
+     * @internal Called by Connection when a recovery attempt is abandoned.
+     */
+    public function resetServerClose(): void
+    {
+        $this->serverCloseCode = null;
+        $this->serverCloseReason = null;
     }
 
     /**
@@ -1306,6 +1398,7 @@ class StreamConnection
      */
     public function sendMessage(#[\SensitiveParameter] object $request, ?float $timeout = null): void
     {
+        $this->ensureConnected();
         if ($request instanceof CorrelationInterface) {
             // The correlation id must be assigned before serialization so it
             // lands on the wire. This means an oversized pre-Open request burns
@@ -1535,6 +1628,8 @@ class StreamConnection
      */
     public function readMessage(float $timeout = 30.0): object
     {
+        $this->ensureConnected();
+
         return $this->readResponse($timeout, null);
     }
 
@@ -1882,6 +1977,7 @@ class StreamConnection
      */
     public function readLoop(?int $maxFrames = null, ?float $timeout = null): int
     {
+        $this->ensureConnected();
         $stream = $this->requireStream();
 
         $wasRunning = $this->running;

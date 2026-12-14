@@ -228,6 +228,12 @@ Close the producer and release server resources.
 public function close(): void
 ```
 
+`close()` never redials. With automatic reconnect enabled, a transport already
+known to be lost is not reopened just to delete a publisher the broker forgot:
+the local publisher id is released and `DeletePublisher` is skipped. A
+connection without automatic reconnect keeps the previous behaviour of
+attempting the release and reporting its failure.
+
 #### Parameters
 
 None
@@ -487,10 +493,12 @@ public function isStale(): bool
 ```
 
 Whether the broker has dropped this publisher — it pushed a `MetadataUpdate`
-for the stream, or answered a publish with `PUBLISHER_NOT_EXIST` /
-`STREAM_NOT_AVAILABLE`. The next `send()`, `sendBatch()` or `sendWithFilter()`
-re-runs `DeclarePublisher` before publishing, retrying with exponential
-back-off for up to `$redeclareTimeout` seconds and throwing a
+for the stream, answered a publish with `PUBLISHER_NOT_EXIST` /
+`STREAM_NOT_AVAILABLE`, or the connection was lost while automatic reconnect
+is enabled (the next publish then re-declares it on the new socket). The next
+`send()`, `sendBatch()` or
+`sendWithFilter()` re-runs `DeclarePublisher` before publishing, retrying with
+exponential back-off for up to `$redeclareTimeout` seconds and throwing a
 `ProtocolException` if the stream is still gone.
 
 Unconfirmed messages are lost when this happens: they are reported to the
@@ -516,8 +524,27 @@ public function getRedeclareCount(): int
 ```
 
 How many times this publisher has been successfully re-declared after a
-`MetadataUpdate`. Useful as a health metric: a number that keeps growing means
-the stream is flapping.
+`MetadataUpdate` or a reconnected socket. Useful as a health metric: a number
+that keeps growing means the stream or the connection is flapping.
+
+---
+
+### onConnectionReestablished()
+
+```php
+public function onConnectionReestablished(): void
+```
+
+Internal callback of the opt-in automatic reconnect
+([`ReconnectSettings`](value-objects.md#reconnectsettings)). The owning
+`Connection` calls it after it has redialled and replayed the handshake,
+before the next publish. It marks the producer stale (the new socket never saw
+`DeclarePublisher`) and arms the connection-lost handler again, so the next
+publish re-declares the same name and a later loss is still reported.
+
+Not part of the public API; do not call it from application code. Publishes
+that were in flight when the socket was lost were already reported through
+`onConfirm` with `CONNECTION_LOST_ERROR_CODE` and are not resent.
 
 ---
 

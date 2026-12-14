@@ -190,6 +190,35 @@ The `Connection::create()` method:
 3. Negotiates frameMax and heartbeat values
 4. Returns a ready-to-use Connection object
 
+### Automatic reconnect (opt-in)
+
+By default a connection is single-use: a lost socket surfaces as
+`ConnectionException` and the application creates a new connection and new
+producers and consumers. Passing a
+[`ReconnectSettings`](../api-reference/value-objects.md#reconnectsettings) as the
+last argument of `create()` changes that:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    reconnect: new ReconnectSettings(maxAttempts: 10, maxElapsedSeconds: 60.0),
+);
+```
+
+When the loss is detected, the next operation dials the same address with the
+same TLS options and replays the whole handshake above — SASL, Tune, Open and
+the version exchange included — so the new socket has the same credentials,
+frame caps, heartbeat and command versions as the first one. Producers are then
+marked stale (the next publish re-declares the same name) and consumers
+subscription-lost (the next read re-subscribes from the last processed offset).
+A consumer `read()` retries inside its own timeout; a publish that meets the
+lost socket throws once and is never resent, because its outcome is unknown.
+The recovery is bounded by the settings and never runs forever. A
+server-initiated `Close` is not recovered. See the
+[Reconnect guide](reconnect.md#automatic-reconnect-opt-in) for the full rules.
+
 ### Load balancers, the address resolver and the advertised address
 
 A broker behind a load balancer can be reached at an address other than the one
@@ -580,8 +609,8 @@ This means:
 | SASL_HANDSHAKE | Mechanisms known | → AUTHENTICATED (SaslAuthenticate) |
 | AUTHENTICATED | User authenticated | → TUNED (Tune) |
 | TUNED | Parameters negotiated | → OPEN (Open) |
-| OPEN | Ready for use | → CLOSED (Close) |
-| CLOSED | Connection terminated | - |
+| OPEN | Ready for use | → START (opt-in reconnect after a socket loss), → CLOSED (Close) |
+| CLOSED | Connection terminated | - (a server-initiated Close and `close()` are final; a socket loss is not) |
 
 ## See Also
 

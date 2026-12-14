@@ -506,6 +506,14 @@ try {
 }
 ```
 
+With [automatic reconnect](reconnect.md#automatic-reconnect-opt-in) enabled,
+`waitForConfirms()` reads the socket through the same loop, so a call that
+starts on an already-detected loss first spends the recovery budget and can
+then hit its own timeout. The in-flight publishes of that loss are reported
+once through `onConfirm` with `CONNECTION_LOST_ERROR_CODE`; the next
+`send()` reconnects. Size `ReconnectSettings::maxElapsedSeconds` for the
+latency a confirm wait may tolerate.
+
 ### Publishing to Non-existent Stream
 
 Creating a producer for a stream that does not exist fails immediately with a `ProtocolException` (the publisher declare is rejected with `STREAM_NOT_EXIST`):

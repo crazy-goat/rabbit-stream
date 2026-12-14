@@ -4423,4 +4423,124 @@ class StreamConnectionTest extends TestCase
             }
         }
     }
+
+    // ---------------------------------------------------------------------
+    // Opt-in automatic reconnect seam (#916). The StreamConnection only owns
+    // the hook; Connection supplies the redial-and-handshake closure.
+    // ---------------------------------------------------------------------
+
+    public function testEnsureConnectedDoesNothingWhenReconnectIsNotConfigured(): void
+    {
+        $connection = new StreamConnection('127.0.0.1', 5552);
+
+        self::assertFalse($connection->isReconnectEnabled());
+        // The no-op leaves the previous contract in place: the next operation
+        // reports the lost socket.
+        $connection->ensureConnected();
+
+        $this->expectException(ConnectionException::class);
+        $this->expectExceptionMessage('Connection closed');
+        $connection->readMessage(0.0);
+    }
+
+    public function testEnsureConnectedRunsTheConfiguredHandlerWhenTheSocketIsGone(): void
+    {
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $calls = 0;
+        $connection->setReconnectHandler(function () use (&$calls): void {
+            $calls++;
+        });
+
+        self::assertTrue($connection->isReconnectEnabled());
+        $connection->ensureConnected();
+
+        self::assertSame(1, $calls, 'A known-dead socket must trigger the handler');
+    }
+
+    public function testEnsureConnectedDoesNotRunTheHandlerWhileConnected(): void
+    {
+        [$client, $server] = $this->createSocketPair();
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $client);
+
+        $calls = 0;
+        $connection->setReconnectHandler(function () use (&$calls): void {
+            $calls++;
+        });
+        $connection->ensureConnected();
+
+        self::assertSame(0, $calls, 'A live socket must not be redialled');
+        fclose($server);
+    }
+
+    public function testEnsureConnectedNeverReconnectsAfterAServerInitiatedClose(): void
+    {
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        (new \ReflectionProperty(StreamConnection::class, 'serverCloseCode'))->setValue($connection, 320);
+
+        $calls = 0;
+        $connection->setReconnectHandler(function () use (&$calls): void {
+            $calls++;
+        });
+        $connection->ensureConnected();
+
+        self::assertSame(0, $calls, 'The broker ended the session on purpose');
+    }
+
+    public function testSetReconnectHandlerNullDisablesReconnectAgain(): void
+    {
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $connection->setReconnectHandler(static function (): void {
+        });
+        self::assertTrue($connection->isReconnectEnabled());
+
+        $connection->setReconnectHandler(null);
+        self::assertFalse($connection->isReconnectEnabled());
+    }
+
+    public function testResetServerCloseForgetsACloseOfAThrowawayRecoveryAttempt(): void
+    {
+        [$client, $server] = $this->createSocketPair();
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $client);
+
+        // The state handleServerClose() leaves behind: the socket is gone and
+        // the close code is stored.
+        (new \ReflectionProperty(StreamConnection::class, 'connected'))->setValue($connection, false);
+        (new \ReflectionProperty(StreamConnection::class, 'serverCloseCode'))->setValue($connection, 320);
+        (new \ReflectionProperty(StreamConnection::class, 'serverCloseReason'))
+            ->setValue($connection, 'simulated close during recovery');
+
+        $calls = 0;
+        $connection->setReconnectHandler(function () use (&$calls): void {
+            $calls++;
+        });
+
+        // #941: a deliberate Close on the application's socket is final.
+        $connection->ensureConnected();
+        self::assertSame(0, $calls);
+        try {
+            $connection->readMessage(0.0);
+            self::fail('The stored close must be reported');
+        } catch (ConnectionException $exception) {
+            self::assertSame(320, $exception->getServerCloseCode());
+        }
+
+        // A close that arrived on a socket opened by a recovery attempt is not
+        // the application's session close: forgetting it must allow a new dial
+        // and must not label the next failure as a server close.
+        $connection->resetServerClose();
+        $connection->ensureConnected();
+        self::assertSame(1, $calls, 'A later operation must be able to dial again');
+
+        try {
+            $connection->readMessage(0.0);
+            self::fail('The connection is still gone, but not because of that close');
+        } catch (ConnectionException $exception) {
+            self::assertNull($exception->getServerCloseCode());
+            self::assertSame('Connection closed', $exception->getMessage());
+        }
+
+        fclose($server);
+    }
 }

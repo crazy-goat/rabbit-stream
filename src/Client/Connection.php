@@ -66,6 +66,7 @@ use CrazyGoat\RabbitStream\Util\ReferenceLength;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\KeyValue;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
 use OutOfBoundsException;
 use Psr\Log\LoggerInterface;
@@ -169,6 +170,27 @@ class Connection implements ConnectionInterface
      *                                 peer name stays $host unless $tls sets its own; see
      *                                 {@see dialTlsConfig()}. An exception it throws propagates to
      *                                 the caller unchanged, before the socket is opened.
+     * @param ReconnectSettings|null $reconnect Opt-in automatic reconnect; null (the default) keeps
+     *                                 the previous behaviour, in which a lost socket is never reopened
+     *                                 by the library and the application opens a new connection itself.
+     *                                 A supplied value enables it and bounds every recovery: the client
+     *                                 redials the same address with the same TLS options, replays the
+     *                                 handshake (SASL, Tune, Open, version exchange) and marks every
+     *                                 producer stale and every consumer subscription lost, so the next
+     *                                 publish re-declares the same producer name and the next read
+     *                                 re-subscribes from the last processed offset. A publish that was in
+     *                                 flight is reported through onConfirm with
+     *                                 Producer::CONNECTION_LOST_ERROR_CODE and is never resent. Recovery is
+     *                                 lazy: the operation that discovers the loss throws ConnectionException
+     *                                 (Consumer::read()/readOne() retries within its timeout instead), and
+     *                                 the next operation reconnects. A server-initiated Close on the
+     *                                 application's own socket is not recovered, but a Close that arrives on a
+     *                                 socket opened by a recovery attempt belongs to that attempt, is
+     *                                 retried, and is forgotten when the recovery gives up, so it cannot
+     *                                 poison later attempts. The wall-clock budget caps the dial and every
+     *                                 handshake read, not only the start of an attempt. With an injected
+     *                                 $streamConnection the handler is installed on that connection, and a
+     *                                 redial uses its own address.
      * @return self A fully established and authenticated connection.
      * @throws InvalidArgumentException If $requestedFrameMax, $requestedHeartbeat,
      *                                 $maxDeliverFrameSize or $initialFrameMax is negative,
@@ -205,6 +227,7 @@ class Connection implements ConnectionInterface
         #[\SensitiveParameter] ?TlsConfig $tls = null,
         ?int $initialFrameMax = null,
         ?AddressResolverInterface $addressResolver = null,
+        ?ReconnectSettings $reconnect = null,
     ): self {
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
             throw new InvalidArgumentException('requestedFrameMax must not be negative');
@@ -238,14 +261,105 @@ class Connection implements ConnectionInterface
             $streamConnection->connect();
         }
 
+        $openResponse = self::handshake(
+            $streamConnection,
+            $logger,
+            $user,
+            $password,
+            $vhost,
+            $requestedFrameMax,
+            $requestedHeartbeat,
+            $maxDeliverFrameSize,
+            $initialFrameMax ?? StreamConnection::DEFAULT_INITIAL_FRAME_SIZE,
+        );
+
+        $connection = new self(
+            $streamConnection,
+            $logger,
+            $openResponse->getAdvertisedHost(),
+            $openResponse->getAdvertisedPort(),
+        );
+
+        // Opt-in automatic reconnect (#916): the handler redials this very
+        // StreamConnection, because every Producer and Consumer holds it
+        // directly. The handshake closure captures the same construction
+        // options as create(), so a redial negotiates the same session.
+        if ($reconnect instanceof ReconnectSettings) {
+            $handshake = static fn (float $deadline): OpenResponseV1 => self::handshake(
+                $streamConnection,
+                $logger,
+                $user,
+                $password,
+                $vhost,
+                $requestedFrameMax,
+                $requestedHeartbeat,
+                $maxDeliverFrameSize,
+                $initialFrameMax ?? StreamConnection::DEFAULT_INITIAL_FRAME_SIZE,
+                $deadline,
+            );
+            $streamConnection->setReconnectHandler(
+                static function () use ($connection, $handshake, $reconnect): void {
+                    $connection->reconnect($handshake, $reconnect);
+                }
+            );
+        }
+
+        return $connection;
+    }
+
+    /**
+     * Replay the protocol handshake on an open socket and return the Open response.
+     *
+     * Shared by {@see create()} and the opt-in automatic reconnect of #916, so
+     * a redial negotiates exactly what the first connection did: PeerProperties,
+     * SASL PLAIN, Tune, Open and the optional ExchangeCommandVersions. It also
+     * restores the frame caps, the heartbeat interval and the command versions
+     * that the handshake negotiated, because a new socket starts from the
+     * StreamConnection defaults.
+     *
+     * @param StreamConnection $streamConnection Open socket to handshake on.
+     * @param LoggerInterface $logger Logger for the version-exchange record.
+     * @param string $user SASL username.
+     * @param string $password SASL password.
+     * @param string $vhost Virtual host to open.
+     * @param int|null $requestedFrameMax Requested control-frame max in bytes.
+     * @param int|null $requestedHeartbeat Requested heartbeat interval in seconds.
+     * @param int|null $maxDeliverFrameSize Max bytes for incoming Deliver frames.
+     * @param int $initialFrameMax Max frame size allowed before Open completes (0 disables).
+     * @param float|null $deadline Absolute microtime() by which every handshake read must
+     *                                 finish; null (the default for the initial connection)
+     *                                 keeps the documented per-read timeout of 30 s. A
+     *                                 reconnect passes its own deadline, so a broker that
+     *                                 accepts TCP and then stops answering cannot outlast the
+     *                                 recovery budget by more than one I/O call (#916).
+     * @return OpenResponseV1 The Open response, which carries the advertised address.
+     * @throws ConnectionException If a read or write fails during the handshake.
+     * @throws AuthenticationException If the server does not offer the PLAIN mechanism.
+     * @throws ProtocolException If a pre-Open request exceeds $initialFrameMax, a handshake
+     *                                 response carries a non-OK code, or a frame has an
+     *                                 unexpected command or version.
+     * @throws DeserializationException If a handshake response frame cannot be deserialized.
+     * @throws UnexpectedResponseException If a handshake step receives an unexpected response.
+     * @throws TimeoutException If a handshake response does not arrive in time.
+     */
+    private static function handshake(
+        StreamConnection $streamConnection,
+        LoggerInterface $logger,
+        string $user,
+        #[\SensitiveParameter] string $password,
+        string $vhost,
+        ?int $requestedFrameMax,
+        ?int $requestedHeartbeat,
+        ?int $maxDeliverFrameSize,
+        int $initialFrameMax,
+        ?float $deadline = null,
+    ): OpenResponseV1 {
         // Until Open completes, RabbitMQ 4.3 caps incoming frames at
         // stream.initial_frame_max (8192 by default) regardless of the value
         // later negotiated at Tune, so seed the pre-Open ceiling before the first
         // handshake frame is sent (see #379). It is lifted once OpenResponseV1
         // succeeds.
-        $streamConnection->setPreOpenMaxFrameSize(
-            $initialFrameMax ?? StreamConnection::DEFAULT_INITIAL_FRAME_SIZE
-        );
+        $streamConnection->setPreOpenMaxFrameSize($initialFrameMax);
 
         // 1. PeerProperties: product, version and platform identify this client to the broker
         $streamConnection->sendMessage(new PeerPropertiesRequestV1(
@@ -253,14 +367,14 @@ class Connection implements ConnectionInterface
             new KeyValue('version', self::installedVersion('crazy-goat/rabbit-stream')),
             new KeyValue('platform', 'PHP ' . PHP_VERSION),
         ));
-        $peerResponse = $streamConnection->readMessage();
+        $peerResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$peerResponse instanceof PeerPropertiesResponseV1) {
             throw UnexpectedResponseException::create(PeerPropertiesResponseV1::class, $peerResponse);
         }
 
         // 2. SaslHandshake
         $streamConnection->sendMessage(new SaslHandshakeRequestV1());
-        $handshakeResponse = $streamConnection->readMessage();
+        $handshakeResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$handshakeResponse instanceof SaslHandshakeResponseV1) {
             throw UnexpectedResponseException::create(SaslHandshakeResponseV1::class, $handshakeResponse);
         }
@@ -272,13 +386,13 @@ class Connection implements ConnectionInterface
 
         // 3. SaslAuthenticate
         $streamConnection->sendMessage(new SaslAuthenticateRequestV1('PLAIN', $user, $password));
-        $authResponse = $streamConnection->readMessage();
+        $authResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$authResponse instanceof SaslAuthenticateResponseV1) {
             throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $authResponse);
         }
 
         // 4. Tune (server sends TuneRequestV1)
-        $tune = $streamConnection->readMessage();
+        $tune = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$tune instanceof TuneRequestV1) {
             throw UnexpectedResponseException::create(TuneRequestV1::class, $tune);
         }
@@ -317,7 +431,7 @@ class Connection implements ConnectionInterface
 
         // 6. Open
         $streamConnection->sendMessage(new OpenRequestV1($vhost));
-        $openResponse = $streamConnection->readMessage();
+        $openResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$openResponse instanceof OpenResponseV1) {
             throw UnexpectedResponseException::create(OpenResponseV1::class, $openResponse);
         }
@@ -339,7 +453,13 @@ class Connection implements ConnectionInterface
         // silently ignore the frame). Never fails connection setup.
         if (self::brokerSupportsCommandVersions($peerResponse)) {
             $streamConnection->setCommandVersions(
-                self::negotiateCommandVersions($streamConnection, $logger)
+                self::negotiateCommandVersions(
+                    $streamConnection,
+                    $logger,
+                    $deadline === null
+                        ? self::COMMAND_VERSION_EXCHANGE_TIMEOUT
+                        : min(self::COMMAND_VERSION_EXCHANGE_TIMEOUT, self::handshakeReadTimeout($deadline))
+                )
             );
         } else {
             $logger->debug(
@@ -348,12 +468,217 @@ class Connection implements ConnectionInterface
             $streamConnection->setCommandVersions([]);
         }
 
-        return new self(
-            $streamConnection,
-            $logger,
-            $openResponse->getAdvertisedHost(),
-            $openResponse->getAdvertisedPort(),
-        );
+        return $openResponse;
+    }
+
+    /**
+     * The timeout for one handshake read.
+     *
+     * Without a deadline this is readMessage()'s documented 30 s default. A
+     * reconnect passes its own deadline, and every read then gets exactly the
+     * time that is left, never less than one millisecond so an expired budget
+     * raises TimeoutException instead of waiting forever (#916).
+     *
+     * @param float|null $deadline Absolute microtime() deadline, or null for the default.
+     * @return float Seconds to allow this read.
+     */
+    private static function handshakeReadTimeout(?float $deadline): float
+    {
+        if ($deadline === null) {
+            // Keep this in step with readMessage()'s default. It has no named
+            // constant, and changing that default expression would be reported
+            // as a public API break by api-signature even though the value is
+            // unchanged.
+            return 30.0;
+        }
+
+        return max(0.001, $deadline - microtime(true));
+    }
+
+    /**
+     * Reopen the socket and replay the handshake after an opt-in automatic reconnect.
+     *
+     * Runs from the handler that {@see create()} installs on the
+     * StreamConnection when $reconnect is not null, and only after the loss is
+     * already confirmed. Each attempt dials the same host, port and TLS
+     * options, then replays {@see handshake()}, so authentication, the Tune
+     * negotiation, the frame caps and the command versions match the first
+     * connection.
+     *
+     * The limits are a real wall-clock bound, not only a bound on attempt
+     * starts: an attempt never starts once ReconnectSettings::$maxElapsedSeconds
+     * have passed, the dial and every handshake read are capped by the time
+     * that is left, and the previous socket timeout is restored afterwards.
+     * The only overshoot is one I/O call that was already in progress when the
+     * budget ran out. A dial or handshake failure that is a ConnectionException
+     * (including a read timeout) is retried; any other failure — a rejected
+     * credential, an unexpected frame — is permanent and propagates after the
+     * half-open socket is closed.
+     *
+     * A Close frame received on an attempt socket belongs to that throwaway
+     * attempt, not to the session the application was using (#941 protects the
+     * latter). It is retried like any other transport failure, and on the
+     * give-up path the stored close code is cleared through
+     * {@see StreamConnection::resetServerClose()}, so a later operation may
+     * dial again and does not report the attempt's close as a deliberate close
+     * of the application's session.
+     *
+     * A successful reconnect does not replay application state itself. It marks
+     * every producer stale and every consumer subscription lost, so the lazy
+     * recovery that already exists for a MetadataUpdate re-declares the same
+     * named publisher and re-subscribes from the last processed offset on the
+     * next publish/read. Publishes that were in flight were reported through
+     * onConfirm with Producer::CONNECTION_LOST_ERROR_CODE by the
+     * connection-lost handler before this method runs; they are never resent.
+     *
+     * @param \Closure(float): OpenResponseV1 $handshake Handshake to replay on the new
+     *                                 socket. It receives the absolute microtime() deadline.
+     * @param ReconnectSettings $settings Attempt, wall-clock and back-off limits.
+     * @throws ConnectionException If every allowed attempt failed within the budget, or
+     *                                 the connection was closed explicitly.
+     * @throws AuthenticationException If the broker rejects the credentials on the redial.
+     * @throws ProtocolException If the broker rejects a handshake step on the redial.
+     * @throws DeserializationException If a handshake response cannot be deserialized.
+     * @throws UnexpectedResponseException If a handshake step receives an unexpected response.
+     * @throws TimeoutException If a handshake write does not complete within the socket timeout.
+     */
+    private function reconnect(\Closure $handshake, ReconnectSettings $settings): void
+    {
+        if ($this->closed) {
+            throw new ConnectionException('Cannot reconnect: the connection was closed explicitly');
+        }
+
+        // A select error marks the connection dead without closing the stream,
+        // so free the descriptor before dialing again.
+        try {
+            $this->streamConnection->close();
+        } catch (\Throwable $exception) {
+            $this->logger->warning(
+                'Failed to close the lost socket before reconnecting',
+                ['exception' => $exception]
+            );
+        }
+
+        $startedAt = microtime(true);
+        $deadline = $startedAt + $settings->maxElapsedSeconds;
+        $observedSocketTimeout = $this->streamConnection->getSocketTimeout();
+        $backoff = $settings->initialBackoffSeconds;
+        $attempt = 0;
+        $lastFailure = null;
+
+        try {
+            while ($attempt < $settings->maxAttempts) {
+                $remaining = $deadline - microtime(true);
+                if ($remaining <= 0) {
+                    // The budget was spent before this attempt could start.
+                    break;
+                }
+
+                $attempt++;
+                // Bound the dial and every per-I/O wait of this attempt by what
+                // is left of the wall-clock budget. The handshake reads get the
+                // deadline too, so a broker that accepts TCP and then stops
+                // answering cannot hold the recovery far past the budget.
+                $this->streamConnection->setSocketTimeout(min($observedSocketTimeout, $remaining));
+
+                try {
+                    $this->streamConnection->connect();
+                    $handshake($deadline);
+                } catch (ConnectionException $exception) {
+                    // ConnectionException also covers TimeoutException: a broker
+                    // that accepts TCP but does not answer is worth another try.
+                    $lastFailure = $exception;
+                    $this->logger->warning('Reconnect attempt failed', [
+                        'attempt' => $attempt,
+                        'maxAttempts' => $settings->maxAttempts,
+                        'exception' => $exception,
+                    ]);
+                    try {
+                        $this->streamConnection->close();
+                    } catch (\Throwable $closeFailure) {
+                        $this->logger->warning(
+                            'Failed to close a half-open reconnect attempt',
+                            ['exception' => $closeFailure]
+                        );
+                    }
+
+                    if ($attempt >= $settings->maxAttempts) {
+                        break;
+                    }
+
+                    $remaining = $deadline - microtime(true);
+                    if ($remaining <= 0) {
+                        break;
+                    }
+
+                    usleep((int) round(min($backoff, $remaining) * 1_000_000));
+                    $backoff = min($backoff * 2, $settings->maxBackoffSeconds);
+
+                    continue;
+                } catch (\Throwable $exception) {
+                    // Not a transport failure, so retrying cannot help (bad
+                    // credentials, an unexpected frame). Leave no half-handshaken
+                    // socket behind.
+                    try {
+                        $this->streamConnection->close();
+                    } catch (\Throwable $closeFailure) {
+                        $this->logger->warning(
+                            'Failed to close a rejected reconnect attempt',
+                            ['exception' => $closeFailure]
+                        );
+                    }
+
+                    throw $exception;
+                }
+
+                $this->logger->info('Connection re-established', [
+                    'attempt' => $attempt,
+                    'maxAttempts' => $settings->maxAttempts,
+                ]);
+
+                // The handshake succeeded, so the reduced per-attempt timeout is
+                // no longer needed. Restore it before the repair loop: its
+                // lost-confirm callbacks are application code and may re-enter
+                // the library (for example with a publish) and must not inherit
+                // the recovery budget as their socket timeout.
+                $this->streamConnection->setSocketTimeout($observedSocketTimeout);
+
+                // The new socket knows neither the publishers nor the
+                // subscriptions of the old one. Marking them stale/lost routes
+                // them through the lazy paths that already exist for
+                // MetadataUpdate: the next publish re-declares the same name,
+                // the next read re-subscribes from the last processed offset.
+                // Publishes in flight were reported lost by the connection-lost
+                // handler and are not resent here.
+                foreach ($this->producers as $producer) {
+                    $producer->onConnectionReestablished();
+                }
+                foreach ($this->consumers as $consumer) {
+                    $consumer->onConnectionReestablished();
+                }
+
+                return;
+            }
+
+            // A Close frame received on an attempt socket must not become the
+            // final state of the application's connection: clear it so a later
+            // ensureConnected() may dial again and the next operation does not
+            // report the throwaway attempt's close as if the session had been
+            // closed by the broker.
+            $this->streamConnection->resetServerClose();
+
+            throw new ConnectionException(
+                sprintf(
+                    'Could not reconnect after %d attempt(s) in %.1f second(s)',
+                    $attempt,
+                    microtime(true) - $startedAt
+                ),
+                0,
+                $lastFailure
+            );
+        } finally {
+            $this->streamConnection->setSocketTimeout($observedSocketTimeout);
+        }
     }
 
     /**
@@ -517,12 +842,13 @@ class Connection implements ConnectionInterface
      */
     private static function negotiateCommandVersions(
         StreamConnection $streamConnection,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        float $timeout
     ): array {
         $request = new ExchangeCommandVersionsRequestV1(self::clientCommandVersions());
 
         try {
-            $response = $streamConnection->request($request, self::COMMAND_VERSION_EXCHANGE_TIMEOUT);
+            $response = $streamConnection->request($request, $timeout);
         } catch (ProtocolException | DeserializationException | TimeoutException $e) {
             $logger->warning(
                 'ExchangeCommandVersions failed; assuming protocol version 1 for every command',
@@ -1002,6 +1328,13 @@ class Connection implements ConnectionInterface
      * and the underlying socket is closed in a `finally` even if that exchange
      * fails.
      *
+     * Automatic reconnect ends here: the handler is dropped before any producer,
+     * consumer or Close exchange runs, so none of them can redial. After this
+     * call an operation reports the natural "not connected" or server-close
+     * failure, and dropping the last reference to this object closes the socket
+     * immediately again instead of waiting for a reference cycle to be
+     * collected.
+     *
      * @throws ProtocolException If the broker returns a non-OK Close response code, or the
      *                                 response has an unexpected command or version.
      * @throws UnexpectedResponseException If the server replies with something other than a
@@ -1016,6 +1349,16 @@ class Connection implements ConnectionInterface
             return;
         }
         $this->closed = true;
+
+        // Drop the reconnect hook before anything else: close() must never
+        // redial (neither a consumer/producer release request nor the Close
+        // exchange may trigger it), a later operation must report the natural
+        // "not connected"/server-close error instead of "closed explicitly",
+        // and the Connection -> StreamConnection -> Closure -> Connection
+        // cycle no longer keeps the socket open until the next GC pass (#916).
+        if ($this->streamConnection->isReconnectEnabled()) {
+            $this->streamConnection->setReconnectHandler(null);
+        }
 
         foreach ($this->consumers as $subscriptionId => $consumer) {
             try {
@@ -1618,7 +1961,29 @@ class Connection implements ConnectionInterface
             );
         }
 
-        $readLoop = fn(float $timeout): int => $this->streamConnection->readLoop(maxFrames: 1, timeout: $timeout);
+        $readLoop = function (float $timeout): int {
+            try {
+                return $this->streamConnection->readLoop(maxFrames: 1, timeout: $timeout);
+            } catch (ConnectionException $exception) {
+                if (
+                    $exception instanceof TimeoutException
+                    || !$this->streamConnection->isReconnectEnabled()
+                ) {
+                    throw $exception;
+                }
+                // Opt-in reconnect (#916): reopen the socket. It marks every
+                // partition consumer lost, and the caller's next iteration
+                // re-subscribes them through resubscribeIfLost().
+                $this->streamConnection->ensureConnected();
+                if (!$this->streamConnection->isConnected()) {
+                    throw $exception;
+                }
+
+                // Report progress so the wait loop runs another iteration
+                // instead of treating this as an idle timeout.
+                return 1;
+            }
+        };
 
         return new SuperStreamConsumer($partitions, $consumers, \Closure::fromCallable($readLoop));
     }

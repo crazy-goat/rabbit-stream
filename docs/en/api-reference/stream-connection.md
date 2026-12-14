@@ -115,6 +115,67 @@ rule, and it sends an idle heartbeat while it waits. The read still ends at
 `socketTimeout`. Heartbeats are not maintained while application code runs outside
 a library call. A negotiated interval of zero disables heartbeat handling.
 
+### setReconnectHandler()
+
+Installs the hook that re-establishes this connection after a loss (GitHub #916).
+
+```php
+public function setReconnectHandler(?callable $handler): void
+```
+
+`Connection::create()` installs one when it is given a
+[`ReconnectSettings`](value-objects.md#reconnectsettings); the closure redials this
+very object, replays the handshake and repairs the producers and consumers that
+live on it. Passing `null` disables reconnect again. A bare `StreamConnection`
+has no handler, so it stays single-use: a lost socket throws
+`ConnectionException` and the caller opens a new connection.
+
+A server-initiated `Close` is never redialled, even with a handler.
+
+### isReconnectEnabled()
+
+Whether a reconnect handler is installed.
+
+```php
+public function isReconnectEnabled(): bool
+```
+
+**Returns:** `true` when a lost socket can be reopened by the library.
+
+### ensureConnected()
+
+Redials a connection that is known to be gone, when automatic reconnect is enabled.
+
+```php
+public function ensureConnected(): void
+```
+
+`sendMessage()`, `readMessage()` and `readLoop()` call it before using the
+socket. With no handler it does nothing, preserving the previous behaviour;
+with a handler it runs once. Only an already-detected loss triggers a redial:
+a peer that closed the socket without this process noticing still reports
+`isConnected()` as `true`, so the operation that discovers the loss fails and
+the following one reconnects. A server-initiated `Close` is not recovered.
+
+**Throws:** `ConnectionException` when a redial is attempted and cannot be
+completed.
+
+### resetServerClose()
+
+Forgets the close code and reason of a socket the application never used.
+
+```php
+public function resetServerClose(): void
+```
+
+A `Close` frame received on a socket opened by an automatic recovery attempt
+describes that throwaway attempt, not the session the application was using.
+The attempt is retried or abandoned; on the give-up path `Connection`
+calls this method, so the #941 rule ("a server-initiated Close is final") no
+longer blocks later redials and the next failure is not reported as a
+deliberate server close. The method is internal to the automatic reconnect and
+is not meant for application code.
+
 ## Frame I/O Methods
 
 ### sendMessage()

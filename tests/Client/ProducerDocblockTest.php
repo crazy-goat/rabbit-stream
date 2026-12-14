@@ -62,6 +62,7 @@ class ProducerDocblockTest extends TestCase
         'getRedeclareCount' => [],
         'isClosed' => [],
         'isStale' => [],
+        'onConnectionReestablished' => [],
         'querySequence' => [
             'ConnectionException',
             'DeserializationException',

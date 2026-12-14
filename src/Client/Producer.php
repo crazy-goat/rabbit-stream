@@ -349,6 +349,10 @@ class Producer implements ProducerInterface
      */
     private function ensureDeclared(): void
     {
+        // With opt-in automatic reconnect this reopens a socket that was already
+        // found dead, and marks this producer stale through the owning
+        // Connection, so the declare below runs on a live connection (#916).
+        $this->connection->ensureConnected();
         if (!$this->stale) {
             return;
         }
@@ -509,18 +513,81 @@ class Producer implements ProducerInterface
                 $this->markStale($update->getCode());
             }
         );
-        $this->connection->registerConnectionLostHandler(
-            $this->publisherId,
-            function (string $reason): void {
-                $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $reason);
-            }
-        );
+        $this->registerConnectionLostHandler();
 
         $this->connection->request(new DeclarePublisherRequestV1(
             $this->publisherId,
             $this->name,
             $this->stream
         ));
+    }
+
+    /**
+     * Arm the handler that reports every unconfirmed publish when the socket goes away.
+     *
+     * The handler is consumed by StreamConnection::notifyConnectionLost(), so
+     * it is registered again after every successful reconnect. Its reason is
+     * not logged twice: the handler logs the lost ids once.
+     */
+    private function registerConnectionLostHandler(): void
+    {
+        $this->connection->registerConnectionLostHandler(
+            $this->publisherId,
+            function (string $reason): void {
+                if ($this->connection->isReconnectEnabled()) {
+                    // The publisher was declared on the lost socket, so the
+                    // broker forgot it. Marking it stale reports every
+                    // unconfirmed publish with CONNECTION_LOST_ERROR_CODE (once),
+                    // makes the next publish re-declare the same name, and keeps
+                    // close() from redialling just to delete a publisher the
+                    // broker no longer knows. Nothing is resent here.
+                    $this->markStale(self::CONNECTION_LOST_ERROR_CODE);
+
+                    return;
+                }
+
+                // Without automatic reconnect the connection is single-use;
+                // keep the previous behaviour byte for byte.
+                $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $reason);
+            }
+        );
+    }
+
+    /**
+     * Re-arm this producer after its connection was re-established (GitHub #916).
+     *
+     * The redial opened a new socket on which this publisher was not declared.
+     * The producer is marked stale, so the next send()/sendBatch()/
+     * sendWithFilter() re-runs DeclarePublisher (with the same name, so the
+     * broker resumes the publishing sequence), and the connection-lost handler
+     * is armed again for the next loss. Publishes that were in flight were
+     * already reported through onConfirm by the loss handler; they are never
+     * resent.
+     *
+     * @internal Called by Connection after a successful automatic reconnect; not part
+     *           of the public API.
+     */
+    public function onConnectionReestablished(): void
+    {
+        if ($this->closed) {
+            return;
+        }
+
+        $this->stale = true;
+        $this->staleCode = self::CONNECTION_LOST_ERROR_CODE;
+        // Pending ids are normally empty here — the loss handler already
+        // reported them — but a loss path that never ran the handler must not
+        // leave them counted forever.
+        try {
+            $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, 'the connection was re-established');
+        } catch (\Throwable $exception) {
+            $this->logger->error('Lost publish callback failed while re-arming after a reconnect', [
+                'publisherId' => $this->publisherId,
+                'exception' => $exception,
+            ]);
+        }
+
+        $this->registerConnectionLostHandler();
     }
 
     /**
@@ -722,6 +789,11 @@ class Producer implements ProducerInterface
      * handed back twice (and then to two live producers at once). The confirm
      * callback stays registered through the DeletePublisher exchange and any
      * still-in-flight confirms are drained (bounded) before the id is released.
+     * close() never redials: with automatic reconnect enabled, a transport
+     * already known to be lost is not reopened just to delete a publisher the
+     * broker forgot, and the id is released locally. A connection without
+     * automatic reconnect keeps the previous behaviour of attempting the
+     * DeletePublisher and reporting its failure.
      * If the connection is lost, remaining IDs are immediately reported as failed
      * and counted by getLostConfirmCount(). The same happens when the
      * DeletePublisher exchange fails (also when a callback that runs during it
@@ -751,7 +823,14 @@ class Producer implements ProducerInterface
         $this->closed = true;
 
         try {
-            if (!$this->stale) {
+            // close() releases resources; it never redials. With automatic
+            // reconnect enabled, a disconnected transport is not brought back
+            // just to delete a publisher the broker already forgot: the next
+            // operation would reconnect, not close() (#916). A connection
+            // without automatic reconnect keeps the previous behaviour of
+            // attempting the release and reporting its failure.
+            $canRelease = $this->connection->isConnected() || !$this->connection->isReconnectEnabled();
+            if (!$this->stale && $canRelease) {
                 // A stale publisher is already gone on the broker;
                 // DeletePublisher would only earn a PUBLISHER_NOT_EXIST error.
                 // The confirm callback must stay registered until the

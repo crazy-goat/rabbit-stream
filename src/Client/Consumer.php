@@ -374,6 +374,46 @@ class Consumer implements ConsumerInterface
         if (!$wasLost && !$this->streamRecreated && $this->detectStreamRecreated()) {
             $this->streamRecreated = true;
         }
+        $this->resetForLostSubscription();
+    }
+
+    /**
+     * Re-arm this consumer after its connection was re-established (GitHub #916).
+     *
+     * A redial opens a socket on which the broker never saw this subscription,
+     * so the consumer is put into the same state as after a MetadataUpdate:
+     * the subscription counts as lost, unread chunks and credit accounting are
+     * dropped, and the next read()/readOne() re-subscribes from the last
+     * processed offset through resubscribeIfLost(). The reconnect itself never
+     * changes the resume position. A recreate verdict already proven by an
+     * earlier MetadataUpdate is kept: the #933 resume logic must still restart
+     * from the original OffsetSpec when the socket dropped before the
+     * re-subscribe could run, and only resubscribeIfLost() may clear it.
+     *
+     * @internal Called by Connection after a successful automatic reconnect; not part
+     *           of the public API.
+     */
+    public function onConnectionReestablished(): void
+    {
+        if ($this->closed) {
+            return;
+        }
+
+        $this->subscriptionLost = true;
+        // $streamRecreated is deliberately left as it is: a MetadataUpdate may
+        // already have proven that the stream was deleted and recreated, and
+        // that evidence must survive until the resubscribe consumes it (#933).
+        $this->resetForLostSubscription();
+    }
+
+    /**
+     * Drop everything that belonged to a subscription the broker no longer knows.
+     *
+     * Shared by the MetadataUpdate path (onStreamUnavailable()) and the
+     * automatic reconnect path (onConnectionReestablished()).
+     */
+    private function resetForLostSubscription(): void
+    {
         // A credit error may have arrived for the dropped subscription before
         // its MetadataUpdate; it must not poison the replacement subscription.
         $this->creditError = null;
@@ -908,10 +948,64 @@ class Consumer implements ConsumerInterface
     public function read(float $timeout = 5.0): array
     {
         $this->throwCreditError();
-        $this->waitForMessages($timeout);
+        $this->awaitMessages($timeout);
         $this->throwCreditError();
 
         return $this->drain();
+    }
+
+    /**
+     * Wait for messages, recovering once from a lost socket when opt-in reconnect is on.
+     *
+     * With no reconnect handler this is waitForMessages() unchanged. With one,
+     * a ConnectionException raised by the wait can mean the socket died; the
+     * connection is re-established and what is left of the caller's timeout is
+     * spent waiting on the new socket. A TimeoutException is not a lost socket
+     * and is always rethrown, as is the original failure when the socket could
+     * not be re-established (for example after a server-initiated Close).
+     *
+     * @param float $timeout Seconds to wait for at least one message.
+     * @throws ConnectionException If the socket is lost and cannot be recovered,
+     *                            or the caller disabled automatic reconnect.
+     * @throws DeserializationException If a frame cannot be deserialized.
+     * @throws ProtocolException If a re-subscribe fails with a broker error.
+     * @throws UnexpectedResponseException If a re-subscribe receives an unexpected reply.
+     * @throws InvalidArgumentException If a re-subscribe frame exceeds the outgoing frame size.
+     * @throws TimeoutException If a write of the wait cannot start within the socket timeout.
+     */
+    private function awaitMessages(float $timeout): void
+    {
+        $deadline = microtime(true) + $timeout;
+
+        $this->connection->ensureConnected();
+
+        try {
+            $this->waitForMessages($timeout);
+
+            return;
+        } catch (ConnectionException $exception) {
+            // A read timeout is not a lost socket, and without opt-in reconnect
+            // the caller keeps seeing the failure it always did.
+            if ($exception instanceof TimeoutException || !$this->connection->isReconnectEnabled()) {
+                throw $exception;
+            }
+        }
+
+        // The read that met the dead socket cannot be continued on it. Reconnect
+        // and spend what is left of the caller's timeout on the new socket; the
+        // reconnect marks this subscription lost, so waitForMessages() first
+        // re-subscribes from the last processed offset.
+        $this->connection->ensureConnected();
+        if (!$this->connection->isConnected()) {
+            // Nothing to recover (for example the broker closed the session on
+            // purpose): report the failure the caller met.
+            throw $exception;
+        }
+
+        $remaining = $deadline - microtime(true);
+        if ($remaining > 0) {
+            $this->waitForMessages($remaining);
+        }
     }
 
     /**
@@ -1040,7 +1134,7 @@ class Consumer implements ConsumerInterface
     public function readOne(float $timeout = 5.0): ?Message
     {
         $this->throwCreditError();
-        $this->waitForMessages($timeout);
+        $this->awaitMessages($timeout);
         $this->throwCreditError();
 
         // A paused single-active-consumer member returns nothing until the broker
@@ -1141,6 +1235,16 @@ class Consumer implements ConsumerInterface
      * Idempotent: a second call is a no-op, so the subscription id cannot be
      * handed back twice (and then to two live consumers at once).
      *
+     * close() never redials. A subscription the broker already dropped is
+     * released locally without an Unsubscribe, and with automatic reconnect
+     * enabled a transport already known to be lost is not reopened just to say
+     * goodbye or to persist the final auto-commit offset. Skipping that store
+     * means the last partial batch is not persisted and a resume redelivers from
+     * the last stored offset (at-least-once, the existing delivery model). A
+     * connection without automatic reconnect keeps the previous behaviour of
+     * attempting the store and the Unsubscribe and reporting their failure. The
+     * subscription id is released in every case.
+     *
      * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK
      *                            response code.
      * @throws ConnectionException If the socket is not connected or the exchange fails.
@@ -1155,19 +1259,40 @@ class Consumer implements ConsumerInterface
         }
         $this->closed = true;
 
-        // A paused member stores nothing: its position may be older than the one
-        // the active member has already stored (see defaultConsumerUpdateHandler()).
-        if ($this->autoCommit > 0 && $this->name !== null && $this->messagesProcessed > 0 && $this->active) {
-            $this->storeOffset($this->lastOffset);
-        }
+        // One gate for both frames close() may send. close() releases resources;
+        // it never redials. With automatic reconnect enabled, a transport that is
+        // already known to be lost is not reopened just to say goodbye: a redial
+        // here would mark every sibling subscription lost and then fail the
+        // exchange against a socket that never saw this id. The same rule covers
+        // the final auto-commit store below: skipping it means the last partial
+        // batch is not persisted and a resume redelivers from the last stored
+        // offset (at-least-once, which is already the delivery model). A
+        // connection without automatic reconnect keeps the previous behaviour of
+        // attempting both and reporting the failure (#916).
+        $canSend = $this->connection->isConnected() || !$this->connection->isReconnectEnabled();
 
         $this->connection->unregisterSubscriber($this->subscriptionId);
         $this->connection->unregisterMetadataUpdateHandler($this->stream, "subscription-{$this->subscriptionId}");
 
         try {
-            if (!$this->subscriptionLost) {
-                // A lost subscription is already gone on the broker; Unsubscribe
-                // would only earn SUBSCRIPTION_ID_NOT_EXIST.
+            // A paused member stores nothing: its position may be older than the
+            // one the active member has already stored (see
+            // defaultConsumerUpdateHandler()). Inside the try so the id is still
+            // released when the store fails (a loss not detected yet, or
+            // reconnect off).
+            if (
+                $canSend
+                && $this->autoCommit > 0
+                && $this->name !== null
+                && $this->messagesProcessed > 0
+                && $this->active
+            ) {
+                $this->storeOffset($this->lastOffset);
+            }
+
+            // A lost subscription is already gone on the broker: Unsubscribe
+            // would only earn SUBSCRIPTION_ID_NOT_EXIST.
+            if (!$this->subscriptionLost && $canSend) {
                 $this->connection->request(
                     new UnsubscribeRequestV1($this->subscriptionId)
                 );
@@ -1176,8 +1301,8 @@ class Consumer implements ConsumerInterface
             $this->buffer = [];
             $this->bufferHead = 0;
             $this->unreadCount = 0;
-            // The id goes back to the pool even when Unsubscribe fails — this
-            // consumer will never use it again either way (#388).
+            // The id goes back to the pool even when the store or the Unsubscribe
+            // fails — this consumer will never use it again either way (#388).
             if ($this->onClose instanceof \Closure) {
                 ($this->onClose)($this->subscriptionId);
             }
