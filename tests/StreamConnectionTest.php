@@ -3143,6 +3143,51 @@ class StreamConnectionTest extends TestCase
     }
 
     /**
+     * Open descriptors until select(2) refuses one at or above FD_SETSIZE.
+     *
+     * select(2) cannot wait on such a descriptor: PHP warns and stream_select()
+     * returns false, which makes a transport path fail deterministically. All
+     * opened streams are returned for the caller to close, and they must stay
+     * open while the connection uses the selected one, or the OS would reuse
+     * the descriptor number.
+     *
+     * @return array{0: resource, 1: resource[]}
+     */
+    private function openStreamsUpToSelectLimit(): array
+    {
+        $streams = [];
+        $selected = null;
+        set_error_handler(static fn (): bool => true);
+        try {
+            for ($attempt = 0; $attempt < 4096; $attempt++) {
+                $stream = @fopen('/dev/null', 'r');
+                if (!is_resource($stream)) {
+                    break;
+                }
+                $streams[] = $stream;
+                $read = [$stream];
+                $write = null;
+                $except = null;
+                if (@stream_select($read, $write, $except, 0, 0) === false) {
+                    $selected = $stream;
+                    break;
+                }
+            }
+        } finally {
+            restore_error_handler();
+        }
+
+        if ($selected === null) {
+            foreach ($streams as $stream) {
+                fclose($stream);
+            }
+            self::markTestSkipped('Could not reach the descriptor limit of select(2)');
+        }
+
+        return [$selected, $streams];
+    }
+
+    /**
      * @return array{resource, resource}
      */
     private function createSocketPair(): array
@@ -4257,5 +4302,125 @@ class StreamConnectionTest extends TestCase
         $this->assertContains('Failed to close connection in destructor', $logger->errorMessages());
 
         fclose($serverSocket);
+    }
+
+    public function testIsConnectedReturnsFalseWhenConnectionLostHandlerThrows(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $logger = new RecordingLogger();
+        $connection = new StreamConnection('127.0.0.1', 5552, logger: $logger);
+        $this->injectSocket($connection, $clientSocket);
+
+        $reasons = [];
+        $connection->registerConnectionLostHandler(1, function (string $reason) use (&$reasons): void {
+            $reasons[] = 'first:' . $reason;
+            throw new RuntimeException('lost-publish callback failed');
+        });
+        $connection->registerConnectionLostHandler(2, function (string $reason) use (&$reasons): void {
+            $reasons[] = 'second:' . $reason;
+        });
+
+        // The transport lost the stream without the connection object being closed.
+        fclose($clientSocket);
+
+        self::assertFalse($connection->isConnected(), 'a query must answer false, not throw a callback exception');
+        self::assertSame(
+            [
+                'first:Connection stream is no longer available',
+                'second:Connection stream is no longer available',
+            ],
+            $reasons,
+            'every connection-lost handler must still run (GitHub #919)'
+        );
+        $errors = $logger->errorMessages();
+        self::assertCount(1, $errors);
+        self::assertStringContainsString('Connection-lost handler failed', $errors[0]);
+
+        // The handlers were consumed; a second query does not run them again.
+        self::assertFalse($connection->isConnected());
+
+        fclose($serverSocket);
+    }
+
+    public function testRequireStreamKeepsConnectionExceptionWhenHandlerThrows(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $logger = new RecordingLogger();
+        $connection = new StreamConnection('127.0.0.1', 5552, logger: $logger);
+        $this->injectSocket($connection, $clientSocket);
+
+        $failure = new RuntimeException('lost-publish callback failed');
+        $reasons = [];
+        $connection->registerConnectionLostHandler(1, function (string $reason) use (&$reasons, $failure): void {
+            $reasons[] = $reason;
+            throw $failure;
+        });
+
+        fclose($clientSocket);
+
+        try {
+            $connection->readFrame(0.1);
+            self::fail('A gone stream must fail in requireStream() before any select');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('Cannot use socket', $exception->getMessage());
+            self::assertSame(
+                $failure,
+                $exception->getPrevious(),
+                'the handler exception must be chained, not replace the ConnectionException'
+            );
+        }
+
+        self::assertSame(['Connection stream is not available'], $reasons);
+        self::assertFalse($connection->isConnected());
+        self::assertCount(1, $logger->errorMessages());
+
+        fclose($serverSocket);
+    }
+
+    public function testSelectFailureKeepsConnectionExceptionWhenHandlerThrows(): void
+    {
+        [$selected, $streams] = $this->openStreamsUpToSelectLimit();
+
+        $logger = new RecordingLogger();
+        $connection = new StreamConnection('127.0.0.1', 5552, logger: $logger);
+        $this->injectSocket($connection, $selected);
+
+        $failure = new RuntimeException('lost-publish callback failed');
+        $reasons = [];
+        $connection->registerConnectionLostHandler(1, function (string $reason) use (&$reasons, $failure): void {
+            $reasons[] = 'first:' . $reason;
+            throw $failure;
+        });
+        $connection->registerConnectionLostHandler(2, function (string $reason) use (&$reasons): void {
+            $reasons[] = 'second:' . $reason;
+        });
+
+        try {
+            $connection->readFrame(1.0);
+            self::fail('A stream_select() failure must not be treated as a timeout');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('stream_select failed', $exception->getMessage());
+            self::assertStringContainsString('FD_SETSIZE', $exception->getMessage());
+            self::assertSame($failure, $exception->getPrevious());
+        }
+
+        self::assertSame(
+            [
+                'first:stream_select failed while waiting for frame data',
+                'second:stream_select failed while waiting for frame data',
+            ],
+            $reasons,
+            'every handler must run before the ConnectionException is thrown'
+        );
+        self::assertFalse($connection->isConnected());
+        self::assertCount(1, $logger->errorMessages());
+
+        foreach ($streams as $stream) {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
     }
 }

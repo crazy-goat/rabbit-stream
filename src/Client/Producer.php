@@ -799,6 +799,23 @@ class Producer implements ProducerInterface
     }
 
     /**
+     * Report the in-flight publishes as lost after a ConnectionException.
+     *
+     * The ConnectionException is the failure the caller reconnects on, so a
+     * throwing lost-publish callback is only logged (by failAllPending()) and
+     * must not replace it (GitHub #979) — the same rule close() applies to a
+     * failed DeletePublisher exchange.
+     */
+    private function failPendingAfterConnectionLoss(ConnectionException $cause): void
+    {
+        try {
+            $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $cause->getMessage());
+        } catch (\Throwable) {
+            // failAllPending() has already logged the callback exception.
+        }
+    }
+
+    /**
      * Drain PublishConfirm/PublishError frames for messages published before
      * close(). Runs while the confirm callback is still registered so the
      * frames decrement pendingConfirms instead of being dropped.
@@ -873,7 +890,7 @@ class Producer implements ProducerInterface
                 $this->connection->readLoop(maxFrames: 1, timeout: $remaining);
             } catch (ConnectionException $e) {
                 if (!$this->connection->isConnected()) {
-                    $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $e->getMessage());
+                    $this->failPendingAfterConnectionLoss($e);
                 }
                 throw $e;
             }
@@ -903,11 +920,17 @@ class Producer implements ProducerInterface
      * still arrive on a later waitForConfirms()/readLoop().
      *
      * An exception thrown by a user callback reaches the caller after every
-     * callback of that frame ran.
+     * callback of that frame ran. The exception of a confirming frame is the one
+     * the caller gets; when the connection is lost, the ConnectionException wins
+     * instead: every in-flight publish is still reported as lost through
+     * onConfirm, and an exception thrown by that callback is logged, not
+     * rethrown (GitHub #979).
      *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
-     * @throws ConnectionException If the socket is not connected or a read fails.
+     * @throws ConnectionException If the socket is not connected or a read fails; this
+     *                       is the exception the caller gets even when the lost-publish
+     *                       callback throws.
      * @throws DeserializationException If a PublishConfirm/PublishError or
      *                       other frame read while waiting cannot be deserialized.
      * @throws ProtocolException If a server-push frame read while waiting has
@@ -927,7 +950,7 @@ class Producer implements ProducerInterface
             }
         } catch (ConnectionException $e) {
             if (!$this->connection->isConnected()) {
-                $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $e->getMessage());
+                $this->failPendingAfterConnectionLoss($e);
             }
             throw $e;
         }

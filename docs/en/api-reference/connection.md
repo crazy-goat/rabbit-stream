@@ -1278,6 +1278,7 @@ None
 
 - Local check of the stream resource only; it does not probe the broker
 - A peer that went away without the socket noticing still reports `true` until the next read or write fails
+- A connection-lost handler that throws is logged at error level; it does not make this method throw (#979)
 
 ---
 
