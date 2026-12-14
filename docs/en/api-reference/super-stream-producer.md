@@ -107,6 +107,7 @@ public function send(string $message, string $routingKey, ?float $timeout = null
 - `InvalidArgumentException` - `HashRoutingStrategy` with an empty partition list (should not happen — partitions are resolved at construction)
 - `NoRouteForKeyException` - `KeyRoutingStrategy` when the broker has no binding for `$routingKey`
 - `ConnectionException` - If the connection is lost
+- `ClosedProducerException` - If a cached partition producer is already closed, for example after an earlier `close()` call threw partway through
 
 #### Example
 
@@ -143,6 +144,13 @@ public function sendBatch(array $messages, ?float $timeout = null): void
 #### Return Value
 
 `void`
+
+#### Exceptions
+
+- `InvalidArgumentException` - `HashRoutingStrategy` with an empty partition list (should not happen — partitions are resolved at construction)
+- `NoRouteForKeyException` - `KeyRoutingStrategy` when the broker has no binding for a routing key
+- `ConnectionException` - If the connection is lost
+- `ClosedProducerException` - If a cached partition producer is already closed, for example after an earlier `close()` call threw partway through
 
 #### Example
 
@@ -299,6 +307,8 @@ public function close(): void
 
 - Only partitions that actually had a `Producer` opened (i.e. received at least one message) are closed
 - Safe to call multiple times
+- Clears the cached partition producers. The super-stream producer has no closed flag of its own, so a later `send()`/`sendBatch()` lazily opens fresh partition producers
+- If a partition producer's `close()` throws, iteration stops and the remaining producers stay cached; a publish routed to a partition whose producer was already closed throws `ClosedProducerException`
 
 ---
 

@@ -362,6 +362,7 @@ class ContractDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
             'UnexpectedResponseException',
+            'ClosedProducerException',
         ],
         'SuperStreamProducerInterface::sendBatch' => [
             'ConnectionException',
@@ -370,6 +371,7 @@ class ContractDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
             'UnexpectedResponseException',
+            'ClosedProducerException',
         ],
         'SuperStreamProducerInterface::waitForConfirms' => [
             'TimeoutException',

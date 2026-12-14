@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Contract;
 
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -74,6 +75,8 @@ interface SuperStreamProducerInterface
      *                        used while refreshing partitions or opening a named partition
      *                        producer is of the wrong type.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If a cached partition producer is already closed, for
+     *                        example after an earlier close() call threw partway through.
      */
     public function send(string $message, string $routingKey, ?float $timeout = null): void;
 
@@ -93,6 +96,8 @@ interface SuperStreamProducerInterface
      *                           used while refreshing partitions or opening a named partition
      *                           producer is of the wrong type.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If a cached partition producer is already closed, for
+     *                           example after an earlier close() call threw partway through.
      */
     public function sendBatch(array $messages, ?float $timeout = null): void;
 

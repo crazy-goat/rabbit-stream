@@ -7,6 +7,13 @@ namespace CrazyGoat\RabbitStream\Client;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
+use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
+use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
+use CrazyGoat\RabbitStream\Exception\ProtocolException;
+use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 
 /**
  * Publishes to a super stream's partitions, routing each message to the
@@ -122,6 +129,31 @@ class SuperStreamProducer implements SuperStreamProducerInterface
         return $this->producers[$partition] ??= ($this->producerFactory)($partition);
     }
 
+    /**
+     * Publish a single message, routed to a partition by the configured
+     * {@see RoutingStrategy}.
+     *
+     * A routing key can legitimately resolve to more than one partition; the
+     * message is then published once per matching partition.
+     *
+     * @param string $message plain payload; it is automatically wrapped in an
+     *                        AMQP 1.0 Data section on the wire
+     * @param string $routingKey key hashed by the routing strategy to pick the
+     *                        destination partition(s)
+     * @param ?float $timeout socket write timeout in seconds; null uses connection default
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                        cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
+     * @throws ProtocolException If the super stream disappeared, or the broker rejects a
+     *                        re-declare or sends an unexpected frame.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws UnexpectedResponseException If the StreamStats or QueryPublisherSequence reply
+     *                        used while refreshing partitions or opening a named partition
+     *                        producer is of the wrong type.
+     * @throws ClosedProducerException If a cached partition producer is already closed, for
+     *                        example after an earlier close() call threw partway through.
+     */
     public function send(string $message, string $routingKey, ?float $timeout = null): void
     {
         $this->ensureFreshPartitions();
@@ -130,6 +162,25 @@ class SuperStreamProducer implements SuperStreamProducerInterface
         }
     }
 
+    /**
+     * Publish multiple messages, each routed independently, grouped into one
+     * batch send per destination partition.
+     *
+     * @param list<array{0: string, 1: string}> $messages list of [message, routingKey] pairs
+     * @param ?float $timeout socket write timeout in seconds; null uses connection default
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                           cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
+     * @throws ProtocolException If the super stream disappeared, or the broker rejects a
+     *                           re-declare or sends an unexpected frame.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws UnexpectedResponseException If the Partitions or QueryPublisherSequence reply
+     *                           used while refreshing partitions or opening a named partition
+     *                           producer is of the wrong type.
+     * @throws ClosedProducerException If a cached partition producer is already closed, for
+     *                           example after an earlier close() call threw partway through.
+     */
     public function sendBatch(array $messages, ?float $timeout = null): void
     {
         if ($messages === []) {
