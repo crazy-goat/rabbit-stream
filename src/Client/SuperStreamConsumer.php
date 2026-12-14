@@ -138,10 +138,14 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
     }
 
     /**
-     * Store the next offset to consume for one partition.
+     * Store the offset of the last processed message for one partition.
+     *
+     * Offset tracking is per-partition and follows the same convention as
+     * {@see Consumer::storeOffset()}: the stored value is the offset of the
+     * last processed message, so resume at `OffsetSpec::offset($stored + 1)`.
      *
      * @param string $partition Partition stream name.
-     * @param int $offset Next offset to consume.
+     * @param int $offset Offset of the last processed message.
      * @throws InvalidArgumentException If $partition is not a partition of this super stream.
      * @throws ProtocolException If the partition's consumer has no name.
      * @throws ConnectionException If the socket is not connected or the write fails.
@@ -162,8 +166,8 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      * a ProtocolException.
      *
      * @param string $partition Partition stream name.
-     * @return int|null The stored next offset to consume for this partition,
-     *              or null when no offset is stored.
+     * @return int|null The stored offset of the last processed message for this
+     *              partition, or null when no offset is stored.
      * @throws InvalidArgumentException If $partition is not a partition of this
      *                            super stream.
      * @throws ProtocolException If this consumer has no name, or the broker

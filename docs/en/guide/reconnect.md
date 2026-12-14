@@ -86,7 +86,7 @@ The `while` loop has no limit. Add a retry limit for your application.
 
 ## Reconnect a Consumer
 
-A named consumer stores its next offset with `storeOffset()`. After a reconnect, `Connection::queryOffset()` returns that offset. Pass it to `OffsetSpec::offset()` to resume. See [Offset Tracking](offset-tracking.md).
+A named consumer stores the offset of its last processed message with `storeOffset()`. After a reconnect, `Connection::queryOffset()` returns that offset. Pass `$stored + 1` to `OffsetSpec::offset()` to resume. See [Offset Tracking](offset-tracking.md).
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
@@ -106,12 +106,12 @@ while (true) {
     try {
         $connection = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
         $stored = $connection->queryOffset('order-reader', 'orders');
-        $offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored);
+        $offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored + 1);
         $consumer = $connection->createConsumer('orders', $offset, name: 'order-reader');
         while (true) {
             foreach ($consumer->read(timeout: 5.0) as $message) {
                 echo $message->getOffset(), "\n";
-                $consumer->storeOffset($message->getOffset() + 1);
+                $consumer->storeOffset($message->getOffset());
             }
         }
     } catch (ConnectionException) {

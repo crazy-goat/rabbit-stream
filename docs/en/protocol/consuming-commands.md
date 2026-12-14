@@ -212,7 +212,7 @@ $stream->sendMessage(new CreditRequestV1(
 
 ### 4. StoreOffset (0x000a) - Fire-and-Forget
 
-Stores the current consumption offset for later resumption. **No response** - fire-and-forget.
+Stores the current consumption offset for later resumption. **No response** - fire-and-forget. The high-level consumers store the offset of the last processed message, and a resume subscribes at `stored + 1` because `OffsetSpec::offset()` is inclusive.
 
 **Request Frame Structure:**
 ```
@@ -294,13 +294,13 @@ $stream->sendMessage(new QueryOffsetRequestV1(
 $response = $stream->readMessage();
 assert($response instanceof QueryOffsetResponseV1);
 $storedOffset = $response->getOffset(); // null when NO_OFFSET (nothing stored)
-echo "Resume from offset: " . ($storedOffset ?? 'beginning') . "\n";
+echo "Resume at offset: " . ($storedOffset === null ? 'beginning' : $storedOffset + 1) . "\n";
 
-// Subscribe from stored offset (or from the beginning when null)
+// Subscribe one past the last processed offset (or from the beginning when null)
 $stream->sendMessage(new SubscribeRequestV1(
     subscriptionId: 1,
     stream: 'my-stream',
-    offsetSpec: $storedOffset === null ? OffsetSpec::first() : OffsetSpec::offset($storedOffset),
+    offsetSpec: $storedOffset === null ? OffsetSpec::first() : OffsetSpec::offset($storedOffset + 1),
     credit: 10
 ));
 ```
@@ -382,7 +382,8 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 $connection->registerConsumerUpdateHandler(
     1,
     function ($update) use (&$lastProcessedOffset): ?OffsetSpec {
-        return OffsetSpec::offset($lastProcessedOffset);
+        // Reserve at the next message; OffsetSpec::offset() is inclusive.
+        return OffsetSpec::offset($lastProcessedOffset + 1);
     }
 );
 
@@ -479,11 +480,11 @@ while ($processedCount < 100) {
     $connection->readLoop(maxFrames: 1);
 }
 
-// 5. Store the next offset to consume, then unsubscribe.
+// 5. Store the offset of the last processed message, then unsubscribe.
 $connection->sendMessage(new StoreOffsetRequestV1(
     reference: $offsetReference,
     stream: $stream,
-    offset: $lastOffset + 1
+    offset: $lastOffset
 ));
 $connection->sendMessage(new UnsubscribeRequestV1($subscriptionId));
 $response = $connection->readMessage();

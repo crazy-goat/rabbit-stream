@@ -97,20 +97,20 @@ class OffsetResumeExample
         $startOffset = OffsetSpec::first();
         $resumeInfo = "Starting from beginning (no stored offset)";
 
-        $lastOffset = $tempConsumer->queryOffset();
+        $storedOffset = $tempConsumer->queryOffset();
         $tempConsumer->close();
 
-        if ($lastOffset === null) {
+        if ($storedOffset === null) {
             $this->startOffset = null;
             echo "  ℹ No stored offset found (first run or offset expired)\n";
             echo "  ℹ {$resumeInfo}\n";
         } else {
-            // The stored value already is the next offset to consume
-            $this->startOffset = $lastOffset;
-            $startOffset = OffsetSpec::offset($lastOffset);
-            $resumeInfo = "Resuming from offset {$lastOffset}";
+            // The stored value is the last processed offset; resume one past it.
+            $this->startOffset = $storedOffset + 1;
+            $startOffset = OffsetSpec::offset($this->startOffset);
+            $resumeInfo = "Resuming at offset {$this->startOffset} (last processed: {$storedOffset})";
 
-            echo "  ✓ Found stored offset: {$lastOffset}\n";
+            echo "  ✓ Found stored offset: {$storedOffset}\n";
             echo "  ✓ {$resumeInfo}\n";
         }
 
@@ -136,8 +136,8 @@ class OffsetResumeExample
         echo "Step 4: Processing messages (max {$this->messagesToProcess})...\n";
 
         $processed = 0;
-        $lastStoredOffset = null;
-        $nextOffset = $this->startOffset;
+        $lastProcessedOffset = null;
+        $resumeAt = $this->startOffset;
 
         try {
             while ($processed < $this->messagesToProcess) {
@@ -156,10 +156,10 @@ class OffsetResumeExample
                     $success = $this->processMessage($message);
 
                     if ($success) {
-                        // Store offset ONLY after successful processing
-                        $nextOffset = $currentOffset + 1;
-                        $consumer->storeOffset($nextOffset);
-                        $lastStoredOffset = $nextOffset;
+                        // Store the offset of the last processed message ONLY
+                        // after successful processing
+                        $lastProcessedOffset = $currentOffset;
+                        $consumer->storeOffset($lastProcessedOffset);
 
                         $processed++;
 
@@ -181,12 +181,12 @@ class OffsetResumeExample
             echo "  ✗ Error: {$e->getMessage()}\n";
         }
 
-        if ($lastStoredOffset === null) {
+        if ($lastProcessedOffset === null) {
             echo "\n  ℹ No new offset stored; next run will resume from offset ";
-            echo $nextOffset === null ? "the first available offset\n\n" : "{$nextOffset}\n\n";
+            echo $resumeAt === null ? "the first available offset\n\n" : "{$resumeAt}\n\n";
         } else {
-            echo "\n  ℹ Last stored offset: {$lastStoredOffset}\n";
-            echo "  ℹ On next run, will resume from offset {$lastStoredOffset}\n\n";
+            echo "\n  ℹ Last stored offset: {$lastProcessedOffset}\n";
+            echo "  ℹ On next run, will resume at offset " . ($lastProcessedOffset + 1) . "\n\n";
         }
 
         return $processed;

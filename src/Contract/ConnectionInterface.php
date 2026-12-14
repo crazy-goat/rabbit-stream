@@ -230,15 +230,18 @@ interface ConnectionInterface
     /**
      * Query the offset last stored for a named consumer on a stream.
      *
-     * The returned value is the next offset to consume (last processed + 1).
-     * `null` means nothing has been stored for this reference/stream pair yet
-     * (the broker answered `NO_OFFSET`, `0x13`) — a normal first-run outcome,
-     * not an error (#467). Any other non-OK response code still raises a
-     * {@see ProtocolException}.
+     * The returned value is the offset of the last processed message. Resume
+     * with `OffsetSpec::offset($stored + 1)`, because `OffsetSpec::offset()`
+     * is inclusive. Values written by the high-level consumers of this library
+     * up to 1.x are next offsets; see the upgrade notes before resuming from
+     * one. `null` means nothing has been stored for this reference/stream pair
+     * yet (the broker answered `NO_OFFSET`, `0x13`) — a normal first-run
+     * outcome, not an error (#467). Any other non-OK response code still raises
+     * a {@see ProtocolException}.
      *
      * @param string $reference Consumer name the offset was stored under.
      * @param string $stream Stream name.
-     * @return int|null The stored next offset to consume, or null when no offset is stored.
+     * @return int|null The stored offset of the last processed message, or null when no offset is stored.
      * @throws ProtocolException If the broker returns a non-OK response code other than
      *                                 NO_OFFSET, or the response has an unexpected command or
      *                                 version.
@@ -550,11 +553,14 @@ interface ConnectionInterface
      *
      * This is a one-way command: the protocol defines no StoreOffset response,
      * so no round trip is performed and no broker error is awaited here. The
-     * supplied value is the next offset to consume (last processed + 1).
+     * supplied value is the offset of the last processed message; resume with
+     * `OffsetSpec::offset($stored + 1)`, because `OffsetSpec::offset()` is
+     * inclusive. Values written by the high-level consumers of this library up
+     * to 1.x are next offsets; see the upgrade notes before resuming from one.
      *
      * @param string $reference Consumer name the offset is stored under.
      * @param string $stream Stream name.
-     * @param int $offset Next offset to consume.
+     * @param int $offset Offset of the last processed message.
      * @throws ConnectionException If the socket is not connected or the write fails.
      * @throws InvalidArgumentException If $reference is longer than 255 bytes, or the
      *                                 serialized request exceeds the negotiated

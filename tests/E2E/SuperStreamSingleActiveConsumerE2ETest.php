@@ -160,17 +160,19 @@ class SuperStreamSingleActiveConsumerE2ETest extends E2ETestCase
             }
         }
         $this->assertContains(9, $bPartitionOffsets, 'B must read partition 1 up to offset 9');
-        // Derive the value B stores last. B resumes at the stored offset, which A may
-        // have raised on demotion, so the first offset B returns is B's resume point.
-        // Auto-commit then stores lastOffset + 1 after every $autoCommit messages B
-        // processes. If B stores nothing, the broker keeps that resume point.
+        // Derive the value B stores last. B resumes one past the stored offset
+        // (the activation handler adds 1), which A may have raised on demotion,
+        // so the first offset B returns is B's resume point.
+        // Auto-commit then stores the last processed offset after every
+        // $autoCommit messages B processes. If B stores nothing, the broker
+        // keeps that resume point.
         $this->assertNotEmpty($bPartitionOffsets, 'B must return partition 1 messages');
         $expectedByB = $bPartitionOffsets[0];
         $processedSinceStore = 0;
         foreach ($bPartitionOffsets as $offset) {
             $processedSinceStore++;
             if ($processedSinceStore === $autoCommit) {
-                $expectedByB = $offset + 1;
+                $expectedByB = $offset;
                 $processedSinceStore = 0;
             }
         }

@@ -99,13 +99,17 @@ interface ConsumerInterface
     public function drain(): array;
 
     /**
-     * Store the next offset to consume for this consumer's name on the broker.
+     * Store the offset of the last processed message for this consumer's name on the broker.
      *
-     * The stored value is `lastProcessedOffset + 1`, so it can be handed to
-     * `OffsetSpec::offset()` (inclusive) directly. The protocol defines no
+     * The stored value follows the convention of the Java, Go and .NET clients:
+     * it is the offset of the last processed message. Resume with
+     * `OffsetSpec::offset($stored + 1)`, because `OffsetSpec::offset()` is
+     * inclusive. Values written by this library up to 1.x are next offsets
+     * (last processed + 1); resume from them at the stored value itself, and
+     * see the upgrade notes before mixing the two. The protocol defines no
      * StoreOffset response, so this is fire-and-forget.
      *
-     * @param int $offset Next offset to consume.
+     * @param int $offset Offset of the last processed message.
      * @throws ProtocolException If this consumer has no name (offsets are
      *                            name-scoped on the broker).
      * @throws ConnectionException If the socket is not connected or the write fails.
@@ -121,8 +125,9 @@ interface ConsumerInterface
      * `null` means nothing has been stored yet (the broker answered
      * `NO_OFFSET`, `0x13`) — a normal first-run outcome, not an error.
      *
-     * @return int|null The stored next offset to consume, or null when no offset
-     *                  is stored.
+     * @return int|null The stored offset of the last processed message, or null
+     *                  when no offset is stored. Values written by this library
+     *                  up to 1.x are next offsets.
      * @throws ProtocolException If this consumer has no name, or the broker returns a
      *                            non-OK response code other than NO_OFFSET.
      * @throws UnexpectedResponseException If the server replies with something other

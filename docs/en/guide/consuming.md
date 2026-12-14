@@ -219,7 +219,7 @@ Start from the last chunk?      →  OffsetSpec::last() (delivered in full)
 Start at the stream end?        →  OffsetSpec::next() (new messages only)
 
 Resuming after restart?        →  Consumer::queryOffset() / Connection::queryOffset()
-                              →  OffsetSpec::offset($storedOffset) (or first() if none)
+                              →  OffsetSpec::offset($storedOffset + 1) (or first() if none)
 
 Processing recent data only?   →  OffsetSpec::timestamp((time() - 3600) * 1000)
 ```
@@ -322,8 +322,8 @@ foreach ($messages as $message) {
     // Process the message
     processEvent($message);
     
-    // Store offset after successful processing
-    $consumer->storeOffset($message->getOffset() + 1);
+    // Store the offset of the last processed message
+    $consumer->storeOffset($message->getOffset());
 }
 ```
 
@@ -339,10 +339,10 @@ $tempConsumer = $connection->createConsumer(
     name: 'event-processor-v1'
 );
 
-$lastOffset = $tempConsumer->queryOffset();
+$storedOffset = $tempConsumer->queryOffset();
 $tempConsumer->close();
 
-if ($lastOffset === null) {
+if ($storedOffset === null) {
     // No stored offset found, start from beginning
     $consumer = $connection->createConsumer(
         'events',
@@ -350,12 +350,12 @@ if ($lastOffset === null) {
         name: 'event-processor-v1'
     );
 } else {
-    echo "Last processed offset: {$lastOffset}\n";
+    echo "Last processed offset: {$storedOffset}\n";
 
-    // Resume at the stored offset (it is already the next offset to consume)
+    // Resume one past the stored offset (OffsetSpec::offset() is inclusive)
     $consumer = $connection->createConsumer(
         'events',
-        OffsetSpec::offset($lastOffset),
+        OffsetSpec::offset($storedOffset + 1),
         name: 'event-processor-v1'
     );
 }
@@ -385,14 +385,14 @@ function createResumingConsumer(
         name: $consumerName
     );
     
-    $lastOffset = $tempConsumer->queryOffset();
+    $storedOffset = $tempConsumer->queryOffset();
     $tempConsumer->close();
 
-    // null = no stored offset, so start from the beginning; otherwise resume
-    // at the stored offset (already the next offset to consume).
+    // null = no stored offset, so start from the beginning; otherwise resume one
+    // past the stored offset (the offset of the last processed message).
     return $connection->createConsumer(
         $stream,
-        $lastOffset === null ? OffsetSpec::first() : OffsetSpec::offset($lastOffset),
+        $storedOffset === null ? OffsetSpec::first() : OffsetSpec::offset($storedOffset + 1),
         name: $consumerName
     );
 }
@@ -404,7 +404,7 @@ $consumer = createResumingConsumer($connection, 'events', 'processor-v1');
 try {
     while ($message = $consumer->readOne()) {
         processEvent($message);
-        $consumer->storeOffset($message->getOffset() + 1);
+        $consumer->storeOffset($message->getOffset());
     }
 } finally {
     $consumer->close();
@@ -438,26 +438,35 @@ $consumer = $connection->createConsumer(
 
 ### What Gets Stored
 
-PHP stores the **next** offset to consume — `lastProcessedOffset + 1`. The
-Java, Go and .NET clients store the offset of the last processed message
-instead, so stored offsets are not portable between these clients. Check an
-offset from another client before resuming a PHP consumer; no conversion is
-specified here. A PHP-stored offset can be passed directly to
-`OffsetSpec::offset()` (which is inclusive):
+The consumer stores the offset of the **last processed message** — the same
+convention as the Java, Go and .NET clients. Auto-commit, `close()` and a
+manual `storeOffset()` all write that value. Resume with
+`OffsetSpec::offset($stored + 1)`, because `OffsetSpec::offset()` is inclusive:
 
 ```php
 $stored = $connection->queryOffset('auto-consumer', 'events');
-$offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored);
+$offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored + 1);
 $consumer = $connection->createConsumer('events', $offset, name: 'auto-consumer');
 ```
 
 > `queryOffset()` returns `null` when nothing has been stored yet (the broker's
 > `NO_OFFSET`), rather than throwing.
 
-> **Changed in v1.3.0.** Auto-commit used to store the last *consumed* offset,
-> so every resume redelivered that message (#396). Offsets written by an older
-> version are one too low: resume those consumers once with
-> `OffsetSpec::offset($stored + 1)`, or accept a single duplicate.
+> **Changed in 2.0.0 (breaking).** In the 1.x line the library stored the *next*
+> offset (`lastProcessedOffset + 1`). Stored values carry no marker of the
+> version that wrote them, so the client cannot tell the two conventions apart.
+> On the first resume from a pre-upgrade value, pass it to
+> `OffsetSpec::offset()` **unchanged**: that subscribes at the stored value,
+> which is the next unprocessed message. Afterwards use `$stored + 1` as
+> above. Adding 1 to a pre-upgrade value skips one message once; keeping the
+> old pattern with new values redelivers one message once. Both failures are
+> bounded to that first resume. A single-active-consumer group's default
+> activation handler cannot apply the "pass it unchanged" step; the upgrade
+> notes describe how to rewrite the stored value to avoid one skipped message.
+> See [Upgrade Notes](upgrade-notes.md).
+
+> **History.** Auto-commit stored the last *consumed* offset before v1.3.0
+> (resuming redelivered it, #396), and the next offset from v1.3.0 through the 1.x line.
 
 ### Trade-offs
 
@@ -649,9 +658,9 @@ if ($consumer->isActive()) {
 By default, when this consumer is activated it resumes right after its
 stored offset (or its initial `OffsetSpec` if nothing was stored yet). When
 it is deactivated, it drops its unread messages. With `autoCommit` enabled and a
-`name` set, it also stores its position (the next offset after the last message it
+`name` set, it also stores its position (the offset of the last message it
 processed), but only when that position is ahead of the stored offset. The next
-active consumer resumes at or after the last message this consumer processed.
+active consumer resumes one past the stored offset, so at or after that message.
 A crash can still deliver messages again, so make your processing safe to repeat.
 While `isActive()` is `false`, `read()`, `readOne()` and `drain()` return no
 messages. Override this with `onConsumerUpdate()`:
@@ -877,8 +886,9 @@ if ($queryResponse instanceof QueryOffsetResponseV1) {
     $storedOffset = $queryResponse->getOffset();
 
     if ($storedOffset !== null) {
-        $startOffset = OffsetSpec::offset($storedOffset);
-        echo "Resuming from offset: {$storedOffset}\n";
+        // The stored value is the last processed offset; resume one past it.
+        $startOffset = OffsetSpec::offset($storedOffset + 1);
+        echo "Resuming at offset " . ($storedOffset + 1) . "\n";
     }
 }
 
@@ -952,7 +962,7 @@ try {
         foreach ($messages as $message) {
             try {
                 processMessage($message);
-                $consumer->storeOffset($message->getOffset() + 1);
+                $consumer->storeOffset($message->getOffset());
             } catch (\Exception $e) {
                 echo "Failed to process message: {$e->getMessage()}\n";
                 // Decide whether to continue or stop
@@ -990,21 +1000,21 @@ function consumeWithRetry(
             // Try to resume from last offset
             $offset = OffsetSpec::first();
             $tempConsumer = $connection->createConsumer($stream, $offset, name: $consumerName);
-            $lastOffset = $tempConsumer->queryOffset();
+            $storedOffset = $tempConsumer->queryOffset();
             $tempConsumer->close();
 
-            if ($lastOffset === null) {
+            if ($storedOffset === null) {
                 echo "Starting from beginning\n";
             } else {
-                $offset = OffsetSpec::offset($lastOffset);
-                echo "Resuming from offset: {$lastOffset}\n";
+                $offset = OffsetSpec::offset($storedOffset + 1);
+                echo "Resuming at offset " . ($storedOffset + 1) . "\n";
             }
             
             $consumer = $connection->createConsumer($stream, $offset, name: $consumerName);
             
             while ($message = $consumer->readOne()) {
                 $processor($message);
-                $consumer->storeOffset($message->getOffset() + 1);
+                $consumer->storeOffset($message->getOffset());
             }
             
             $consumer->close();

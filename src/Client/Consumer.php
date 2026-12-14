@@ -179,8 +179,8 @@ class Consumer implements ConsumerInterface
      * @param string|null $name Consumer name. Required by storeOffset()/queryOffset()
      *                            and by single-active-consumer grouping; null for an
      *                            anonymous consumer.
-     * @param int $autoCommit Store the next offset automatically after this many
-     *                            processed messages; `0` disables auto-commit.
+     * @param int $autoCommit Store the last processed offset automatically after
+     *                            this many processed messages; `0` disables auto-commit.
      * @param int $initialCredit Initial (and minimum) number of chunks in flight,
      *                            1..MAX_CREDIT. It is the floor of the adaptive
      *                            credit target, not a cap on outstanding credit:
@@ -581,9 +581,9 @@ class Consumer implements ConsumerInterface
 
     /**
      * Default ConsumerUpdate resume logic for a single active consumer:
-     *  - activation (active=true): resume at the stored offset (which is the
-     *    next offset to consume, see storeOffset()), or at the consumer's
-     *    initial OffsetSpec when nothing is stored yet.
+     *  - activation (active=true): resume one past the stored offset (which is
+     *    the offset of the last processed message, see storeOffset()), or at
+     *    the consumer's initial OffsetSpec when nothing is stored yet.
      *  - deactivation (active=false): store this member's position when it is
      *    ahead of the stored offset (see storeOwnPositionIfAhead()), drop the
      *    unread messages of the partition, and reply "none".
@@ -601,7 +601,7 @@ class Consumer implements ConsumerInterface
         if (!$this->active) {
             // Save the position first. The state is cleared before the store, so a
             // failing queryOffset() cannot leave a stale buffer or stale counters.
-            $next = $this->lastOffset + 1;
+            $position = $this->lastOffset;
             $processed = $this->messagesProcessed;
             $this->buffer = [];
             $this->bufferHead = 0;
@@ -611,7 +611,7 @@ class Consumer implements ConsumerInterface
             $this->messagesProcessed = 0;
             $this->hasProcessedMessage = false;
             $this->lastOffset = 0;
-            $this->storeOwnPositionIfAhead($next, $processed);
+            $this->storeOwnPositionIfAhead($position, $processed);
         }
 
         if ($this->consumerUpdateCallback instanceof \Closure) {
@@ -624,13 +624,13 @@ class Consumer implements ConsumerInterface
             return null;
         }
 
-        // The stored value is the next offset to consume, so it is used as is —
-        // OffsetSpec::offset() is inclusive (#396). A null offset means nothing
-        // has been stored yet (NO_OFFSET), so resume from the consumer's initial
-        // OffsetSpec instead.
+        // The stored value is the offset of the last processed message, so resume
+        // one past it: OffsetSpec::offset() is inclusive (#396). A null offset
+        // means nothing has been stored yet (NO_OFFSET), so resume from the
+        // consumer's initial OffsetSpec instead.
         $offset = $this->queryOffset();
 
-        $resume = $offset === null ? $this->offset : OffsetSpec::offset($offset);
+        $resume = $offset === null ? $this->offset : OffsetSpec::offset($offset + 1);
         $this->setDeliveryOffsetFilter($resume);
         return $resume;
     }
@@ -646,18 +646,18 @@ class Consumer implements ConsumerInterface
      * offset counts as behind, so the position is written. If queryOffset() throws,
      * no store happens; the caller has already cleared the state.
      *
-     * @param int $next      Next offset to consume: lastOffset + 1 before the clear.
+     * @param int $position  Offset of the last processed message, before the clear.
      * @param int $processed Messages processed since the last auto-commit, before the clear.
      */
-    private function storeOwnPositionIfAhead(int $next, int $processed): void
+    private function storeOwnPositionIfAhead(int $position, int $processed): void
     {
         if ($this->autoCommit <= 0 || $this->name === null || $processed === 0) {
             return;
         }
 
         $stored = $this->queryOffset();
-        if ($stored === null || $next > $stored) {
-            $this->storeOffset($next);
+        if ($stored === null || $position > $stored) {
+            $this->storeOffset($position);
         }
     }
 
@@ -1072,17 +1072,17 @@ class Consumer implements ConsumerInterface
     }
 
     /**
-     * Store an offset for this consumer's name on the broker.
+     * Store the offset of the last processed message for this consumer's name on the broker.
      *
-     * PHP stores the **next** offset to consume, i.e.
-     * `lastProcessedOffset + 1`; auto-commit uses the same convention. The
-     * Java, Go and .NET clients store the offset of the last processed message,
-     * so stored offsets are not portable between these clients. Check the value
-     * before resuming a PHP consumer with an offset from another client; no
-     * conversion is specified here. Before #396 auto-commit stored the last
-     * *consumed* offset, which redelivered that message on every resume.
+     * The stored value follows the convention of the Java, Go and .NET clients:
+     * it is the offset of the last processed message. Resume with
+     * `OffsetSpec::offset($stored + 1)`, because `OffsetSpec::offset()` is
+     * inclusive. Values written by this library up to 1.x are next offsets
+     * (last processed + 1); resume from them at the stored value itself, and
+     * see the upgrade notes before mixing the two. Auto-commit and `close()`
+     * use the same convention.
      *
-     * @param int $offset Next offset to consume
+     * @param int $offset Offset of the last processed message
      * @throws ProtocolException If this consumer has no name (offsets are
      *                            name-scoped on the broker).
      * @throws InvalidArgumentException If the consumer name is longer than 255 bytes.
@@ -1108,8 +1108,9 @@ class Consumer implements ConsumerInterface
      * rather than an error (#467). Any other non-OK response code still raises
      * a ProtocolException.
      *
-     * @return int|null The stored next offset to consume (the value storeOffset()
-     *             wrote), or null when no offset is stored.
+     * @return int|null The stored offset of the last processed message (the
+     *             value storeOffset() wrote), or null when no offset is stored.
+     *             Values written by this library up to 1.x are next offsets.
      * @throws ProtocolException If this consumer has no name, or the broker returns a
      *                            non-OK response code other than NO_OFFSET.
      * @throws UnexpectedResponseException If the server replies with something other
@@ -1157,7 +1158,7 @@ class Consumer implements ConsumerInterface
         // A paused member stores nothing: its position may be older than the one
         // the active member has already stored (see defaultConsumerUpdateHandler()).
         if ($this->autoCommit > 0 && $this->name !== null && $this->messagesProcessed > 0 && $this->active) {
-            $this->storeOffset($this->lastOffset + 1);
+            $this->storeOffset($this->lastOffset);
         }
 
         $this->connection->unregisterSubscriber($this->subscriptionId);
@@ -1200,9 +1201,9 @@ class Consumer implements ConsumerInterface
             return;
         }
         if ($this->messagesProcessed >= $this->autoCommit) {
-            // lastOffset + 1: the stored value is the next offset to consume,
-            // otherwise resuming redelivers the last processed message (#396).
-            $this->storeOffset($this->lastOffset + 1);
+            // The offset of the last processed message, the same convention as
+            // storeOffset(): a resume adds 1 and starts at the next message (#930).
+            $this->storeOffset($this->lastOffset);
             $this->messagesProcessed = 0;
         }
     }

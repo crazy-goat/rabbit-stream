@@ -726,14 +726,14 @@ if ($consumer === null) {
 
 // Handling a missing offset on first consumer run
 // (queryOffset() returns null rather than throwing — #467)
-$lastOffset = $consumer->queryOffset();
+$storedOffset = $consumer->queryOffset();
 
-if ($lastOffset === null) {
+if ($storedOffset === null) {
     // First time consuming - start from beginning or latest
     $consumer = $connection->createConsumer('my-stream', OffsetSpec::first()); // or OffsetSpec::last()
 } else {
-    // Resume from the stored next offset
-    $consumer = $connection->createConsumer('my-stream', OffsetSpec::offset($lastOffset));
+    // Resume one past the stored last processed offset (#930)
+    $consumer = $connection->createConsumer('my-stream', OffsetSpec::offset($storedOffset + 1));
 }
 ```
 
@@ -836,7 +836,7 @@ function createConsumerWithOffsetFallback(
 
     return $connection->createConsumer(
         $stream,
-        $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored),
+        $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored + 1),
         name: $consumerName
     );
 }

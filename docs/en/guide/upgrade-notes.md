@@ -18,6 +18,7 @@ Check the requirements of the new version before you upgrade. The library needs 
 
 | Release | Change | Action |
 |---|---|---|
+| 2.0.0 | `Consumer` auto-commit, `close()` and single-active-consumer deactivation store the offset of the last processed message, not `lastProcessedOffset + 1`. Resume at `stored + 1`. (#930) | Resume new values with `OffsetSpec::offset($stored + 1)`. For a value written by 1.x, subscribe at the stored value itself once (do not add 1), because no version marker exists. See [Offset Semantics Changed in 2.0.0](#offset-semantics-changed-in-200). |
 | 1.14.0 | A name or offset reference over 255 bytes throws `InvalidArgumentException` before the client sends a frame. (#932) | Shorten the name to 255 bytes or less, or catch `InvalidArgumentException`. |
 | 1.14.0 | `CreditRequestV1` throws an exception for a credit outside 0 to 32767. A larger credit was sent as a negative value. (#923) | Send a credit from 0 to 32767. |
 | 1.13.1 | `TlsConfig::$passphrase` is private. (#948) | Replace `$tls->passphrase` with `$tls->getPassphrase()`. The constructor argument `passphrase:` does not change. |
@@ -40,6 +41,63 @@ Check the requirements of the new version before you upgrade. The library needs 
 The 1.0.0 rows use the namespace of the package before its rename. The old namespace is `CrazyGoat\StreamyCarrot`. The current namespace is `CrazyGoat\RabbitStream`.
 
 The table lists the entries that the changelog marks as breaking. It also lists other changes that remove or rename a public name, change a signature, add a method to an interface, or change a return value or an exception type. It is not a full list of every change. Read the changelog sections between your version and the target version.
+
+## Offset Semantics Changed in 2.0.0
+
+The high-level consumers now store the offset of the **last processed
+message** — the same convention as the Java, Go and .NET clients. Before, they
+stored the next offset (`lastProcessedOffset + 1`). The change covers
+auto-commit, `Consumer::close()` and single-active-consumer deactivation.
+Manual `storeOffset()` keeps its signature and wire format; only the meaning
+of the value changes. Resume with `OffsetSpec::offset($stored + 1)`, because
+`OffsetSpec::offset()` is inclusive.
+
+The broker stores a bare integer, with no marker of the client version that
+wrote it. The client therefore cannot tell a value written by 1.x (a
+next offset) from a value written by 2.0.0 or later (a last
+processed offset).
+
+Migration rule:
+
+1. Before the upgrade, note whether the consumer has a stored offset. If it
+   does, that value is a next offset.
+2. On the first resume after the upgrade, pass that one value to
+   `OffsetSpec::offset()` **unchanged**. It subscribes at the stored value,
+   which is the next unprocessed message.
+3. After that first resume, use the new convention: `storeOffset($lastProcessed)`
+   and `OffsetSpec::offset($stored + 1)`.
+
+A single-active-consumer group's default activation handler applies step 3
+automatically, so application code cannot apply step 2 to it. If its stored
+value was written by 1.x, the first activation under 2.0.0 skips one message
+unless you rewrite the value before starting: read it with
+`Connection::queryOffset()` and store `max(0, $stored - 1)` under the same
+reference with `Connection::storeOffset()`. The deactivation store then writes
+a new-convention value, so later handovers are correct. The edge case
+`$stored === 0` (a next offset of 0, so no message was processed) still resumes
+at offset 1 after the rewrite; return `OffsetSpec::first()` from
+`onConsumerUpdate()` for that first activation if offset 0 matters.
+
+A rolling upgrade that keeps the group running is a separate case. Upgrade all
+members of a single-active-consumer group together: stop the group, upgrade
+every member, then restart it. While a 1.x member and a 2.0.0 member share the
+group, a handover between them stores and reads different conventions. A 1.x
+member's deactivation stores a next offset (N+1) and the 2.0.0 member's
+activation adds 1 and resumes at N+2, skipping one message; the reverse
+handover redelivers one. If the group cannot be stopped, accept one bounded
+skip or redelivery per handover and partition during the mixed-version
+rollout.
+
+The failure modes are one-time and bounded:
+
+- Adding 1 to a pre-upgrade value makes that first resume skip the message at
+  the stored value (one message).
+- Keeping the old pattern for a value written by 2.0.0 or later makes the
+  first resume redeliver the last processed message (one message).
+- After that resume the consumer writes a new-convention value, so later
+  resumes are correct.
+
+The upgrade cannot detect the old convention, and does not try.
 
 ## Release Lines
 

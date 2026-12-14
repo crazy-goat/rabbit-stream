@@ -370,7 +370,7 @@ partition a message in the aggregated `read()`/`readOne()` result came from.
 |--------|-------------|
 | `read(float $timeout = 5.0): array` | See above |
 | `readOne(float $timeout = 5.0): ?Message` | See above |
-| `storeOffset(string $partition, int $offset): void` | Store an offset for one partition |
+| `storeOffset(string $partition, int $offset): void` | Store the offset of the last processed message for one partition |
 | `queryOffset(string $partition): ?int` | Query the stored offset for one partition (`null` = none stored) |
 | `getPartitions(): array` | The super stream's partition names |
 | `getConsumers(): array` | `array<string, ConsumerInterface>`, partition name => the underlying `Consumer` |
@@ -387,7 +387,7 @@ partition name explicitly:
 ```php
 foreach ($consumer->read(timeout: 5.0) as $message) {
     process($message);
-    $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+    $consumer->storeOffset($message->getStream(), $message->getOffset());
 }
 ```
 

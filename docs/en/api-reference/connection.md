@@ -730,9 +730,12 @@ public function queryOffset(string $reference, string $stream): ?int
 
 #### Return Value
 
-`int|null` - The last stored offset for this consumer on this stream, or `null`
-when nothing has been stored yet for the pair (the broker's `NO_OFFSET`,
-`0x13`). `null` is a normal first-run outcome, not an error.
+`int|null` - The offset of the last processed message stored for this consumer
+on this stream, or `null` when nothing has been stored yet for the pair (the
+broker's `NO_OFFSET`, `0x13`). `null` is a normal first-run outcome, not an
+error. Resume at `$stored + 1`. Values written by the high-level consumers of
+this library up to 1.x are next offsets; resume from them at the stored
+value itself (see the [upgrade notes](../guide/upgrade-notes.md)).
 
 #### Exceptions
 
@@ -746,12 +749,12 @@ when nothing has been stored yet for the pair (the broker's `NO_OFFSET`,
 #### Example
 
 ```php
-$offset = $connection->queryOffset('my-consumer', 'my-stream');
+$storedOffset = $connection->queryOffset('my-consumer', 'my-stream');
 
-if ($offset === null) {
+if ($storedOffset === null) {
     echo "No offset stored yet\n";
 } else {
-    echo "Last consumed offset: {$offset}\n";
+    echo "Last processed offset: {$storedOffset}, resume at " . ($storedOffset + 1) . "\n";
 }
 ```
 
@@ -771,7 +774,7 @@ public function storeOffset(string $reference, string $stream, int $offset): voi
 |-----------|------|----------|-------------|
 | `$reference` | `string` | Yes | Consumer name (reference). Maximum 255 bytes. A longer value throws `InvalidArgumentException`. |
 | `$stream` | `string` | Yes | Stream name |
-| `$offset` | `int` | Yes | The **next** offset to consume, i.e. `lastProcessedOffset + 1` (see `Consumer::storeOffset()`) |
+| `$offset` | `int` | Yes | The offset of the last processed message (see `Consumer::storeOffset()`). Resume with `OffsetSpec::offset($stored + 1)` |
 
 #### Return Value
 
@@ -790,7 +793,7 @@ public function storeOffset(string $reference, string $stream, int $offset): voi
 #### Example
 
 ```php
-// Store offset 12345 for consumer 'my-consumer' on stream 'my-stream'
+// Store the last processed offset 12345 for consumer 'my-consumer' on stream 'my-stream'
 $connection->storeOffset('my-consumer', 'my-stream', 12345);
 ```
 
@@ -918,7 +921,7 @@ public function createConsumer(
 | `$stream` | `string` | Yes | Name of the stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification (see `OffsetSpec` factory methods) |
 | `$name` | `?string` | No | Consumer name for offset tracking. Required for `storeOffset()`, `queryOffset()`, and `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or `$autoCommit` is above 0, and at `storeOffset()`/`queryOffset()` otherwise. |
-| `$autoCommit` | `int` | No | Auto-commit interval (number of messages). `0` disables auto-commit. |
+| `$autoCommit` | `int` | No | Auto-commit interval (number of messages); each store writes the last processed offset. `0` disables auto-commit. |
 | `$initialCredit` | `int` | No | Initial (and minimum) number of chunks in flight, 1–32767. Default: `10` |
 | `$filterValues` | `array<int, string>` | No | Broker-side stream filtering values (`filter.0`, `filter.1`, ... properties). Chunk-granular — see the [Consumer API reference](consumer.md). |
 | `$matchUnfiltered` | `bool` | No | When `$filterValues` is non-empty, also deliver messages published with no filter value. |
@@ -1116,7 +1119,7 @@ $consumer = $connection->createSuperStreamConsumer('orders', OffsetSpec::first()
 
 foreach ($consumer->read(timeout: 5.0) as $message) {
     echo "[{$message->getStream()}] {$message->getBody()}\n";
-    $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+    $consumer->storeOffset($message->getStream(), $message->getOffset());
 }
 ```
 
