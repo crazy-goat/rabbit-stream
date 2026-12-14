@@ -1512,6 +1512,88 @@ class ProducerTest extends TestCase
         $this->assertStringContainsString('test-stream', $warnings[0]);
     }
 
+    public function testCloseDrainTimeoutReportsEveryUnconfirmedPublishThroughOnConfirm(): void
+    {
+        // GitHub #989: the drain timeout counted and logged the stranded ids but
+        // never called onConfirm, so an application that only listens to the
+        // callback never learned that those publishes had no result.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        // The broker never answers: every readLoop() slot times out.
+        $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $logger = new RecordingLogger();
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            logger: $logger,
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+
+        $producer->close();
+
+        $this->assertCount(3, $statuses, 'every stranded publish must get exactly one result');
+        $seen = [];
+        foreach ($statuses as $status) {
+            $seen[] = $status->getPublishingId();
+            $this->assertFalse($status->isConfirmed(), 'a stranded publish must be reported as failed');
+            $this->assertSame(
+                Producer::DRAIN_TIMEOUT_ERROR_CODE,
+                $status->getErrorCode(),
+                'the drain timeout needs its own client-side error code'
+            );
+        }
+        $this->assertSame([0, 1, 2], $seen, 'each stranded id must be reported exactly once');
+        $this->assertSame(3, $producer->getLostConfirmCount(), 'the stranded ids are counted once');
+        $this->assertSame(
+            3,
+            $producer->getPendingConfirms(),
+            'the stranded ids stay visible in getPendingConfirms() (#989)'
+        );
+        $this->assertCount(1, $logger->warningMessages(), 'the drain timeout still emits one warning');
+    }
+
+    public function testCloseDrainTimeoutKeepsReportingAfterAThrowingCallback(): void
+    {
+        // #919: a throwing onConfirm must not skip the other ids. Unlike the
+        // connection-loss paths, close() must not rethrow here, because the
+        // drain timeout itself is not an error of the DeletePublisher exchange.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
+
+        /** @var list<int|null> $seen */
+        $seen = [];
+        $logger = new RecordingLogger();
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$seen): void {
+                $seen[] = $status->getPublishingId();
+                throw new \RuntimeException('user callback failed');
+            },
+            logger: $logger,
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+
+        $producer->close();
+
+        $this->assertSame([0, 1, 2], $seen, 'a throwing callback must not skip the other stranded ids');
+        $this->assertSame(3, $producer->getLostConfirmCount());
+        $this->assertCount(3, $logger->errorMessages(), 'each failed callback must be logged');
+    }
+
     public function testDrainTimeoutWarningContextIsBounded(): void
     {
         // F1 review round 1: in fire-and-forget mode (maxPendingConfirms: 0)

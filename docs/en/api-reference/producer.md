@@ -262,7 +262,7 @@ try {
 - Frees the publisher ID for reuse
 - Does not close the underlying connection
 - Safe to call multiple times (idempotent)
-- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount)
+- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount) and reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`), and those ids stay in [`getPendingConfirms()`](#getpendingconfirms)
 - If the `DeletePublisher` exchange fails, each unconfirmed publish is reported once through `onConfirm` as failed with `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), counted by `getLostConfirmCount()`, and logged in one warning. `close()` then rethrows the exception from the `DeletePublisher` exchange.
 
 ---
@@ -413,6 +413,7 @@ echo $producer->getPendingConfirms(); // 0
 - Incremented only once the frame has actually been written: a `send()` that throws leaves the count (and the publishing ID) untouched, so a later `waitForConfirms()` is never blocked by a message the broker never received
 - Tracked per publishing id, not as a bare counter (since #521): a duplicate or late `PublishConfirm`/`PublishError` for an id that has already been retired is ignored, so `waitForConfirms()` cannot return while messages are still unconfirmed and a `MetadataUpdate` that makes the producer stale (`isStale()` returns `true`) reports exactly the still-outstanding ids as failed
 - Tracked as a set, so bookkeeping is O(outstanding) rather than O(1): with `maxPendingConfirms: 0` it grows until confirms are drained (see [Performance Tuning](../advanced/performance-tuning.md#producer-flow-control-maxpendingconfirms))
+- After a `close()` drain timeout the stranded ids are reported as failed through `onConfirm` but stay counted here, because a local deadline does not prove the broker lost them
 - Useful for custom throttling or metrics alongside `maxPendingConfirms`
 
 ---
@@ -464,11 +465,13 @@ if ($producer->getLostConfirmCount() > 0) {
 - Connection-loss, publisher-loss and failed-`DeletePublisher` ids are reported
   through `onConfirm` as failed and removed from `getPendingConfirms()`. Connection
   loss and a failed `DeletePublisher` use `Producer::CONNECTION_LOST_ERROR_CODE`
-  (`0x10000`); publisher loss uses the broker response code. Each of these ids is
-  also counted here.
+  (`0x10000`); publisher loss uses the broker response code. Drain-timeout ids
+  use `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`) and are not removed from
+  `getPendingConfirms()`. Each of these ids is also counted here.
 - The counter is not reset by `close()`; `close()` is idempotent, so it cannot
   double-count.
-- After a drain timeout, the stranded ids are still visible through
+- After a drain timeout, the stranded ids are reported through `onConfirm` as
+  failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` and are still visible through
   `getPendingConfirms()` after `close()`.
 - `waitForConfirms()` timing out does **not** increment this counter: those
   confirms belong to a still-open producer and can still arrive.

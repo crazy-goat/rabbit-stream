@@ -44,7 +44,9 @@ use Psr\Log\NullLogger;
  * as failed so the application can decide whether to resend them. A connection
  * loss uses CONNECTION_LOST_ERROR_CODE (a client-side code outside the broker's
  * 16-bit response-code range), and so does a failed DeletePublisher exchange in
- * close() on a live connection; a stream MetadataUpdate uses its response code.
+ * close() on a live connection; a stream MetadataUpdate uses its response code;
+ * and a close() confirm-drain timeout uses DRAIN_TIMEOUT_ERROR_CODE (its ids then
+ * stay in getPendingConfirms()).
  * A named producer re-reads
  * its publishing sequence from the broker on re-declare, so ids never collide.
  *
@@ -62,6 +64,12 @@ class Producer implements ProducerInterface
      * live connection (GitHub #920).
      */
     public const CONNECTION_LOST_ERROR_CODE = 0x10000;
+    /**
+     * Client-side failure code assigned to publishes that close() could not
+     * drain within $closeConfirmDrainTimeout (GitHub #989). Their outcome is
+     * unknown: the broker may or may not have the message.
+     */
+    public const DRAIN_TIMEOUT_ERROR_CODE = 0x10001;
     public const DEFAULT_REDECLARE_TIMEOUT = 5.0;
     public const DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT = 2.0;
     private const DEFAULT_BACKPRESSURE_TIMEOUT = 30.0;
@@ -284,25 +292,44 @@ class Producer implements ProducerInterface
             'publishingIds' => array_slice($lost, 0, StreamConnection::MAX_LOGGED_PUBLISHING_IDS),
         ]);
 
-        if ($this->onConfirm instanceof \Closure) {
-            $failure = null;
-            foreach ($lost as $id) {
-                try {
-                    ($this->onConfirm)(new ConfirmationStatus(false, errorCode: $code, publishingId: $id));
-                } catch (\Throwable $exception) {
-                    // A throwing callback must not skip the lost ids after it.
-                    $this->logger->error('Lost publish callback failed', [
-                        'publisherId' => $this->publisherId,
-                        'publishingId' => $id,
-                        'exception' => $exception,
-                    ]);
-                    $failure ??= $exception;
-                }
-            }
-            if ($failure instanceof \Throwable) {
-                throw $failure;
+        $failure = $this->notifyLost($lost, $code);
+        if ($failure instanceof \Throwable) {
+            throw $failure;
+        }
+    }
+
+    /**
+     * Report every id in $lost as failed through onConfirm, continuing after a
+     * callback throws (GitHub #919). Each failed callback is logged.
+     *
+     * @param int[] $lost Publishing ids reported lost, in report order.
+     * @param int $code Error code put on each failed ConfirmationStatus.
+     * @return \Throwable|null The first callback exception, for the caller to
+     *                         rethrow (or ignore, when the loss is not an error
+     *                         of the operation that triggered it).
+     */
+    private function notifyLost(array $lost, int $code): ?\Throwable
+    {
+        if (!$this->onConfirm instanceof \Closure) {
+            return null;
+        }
+
+        $failure = null;
+        foreach ($lost as $id) {
+            try {
+                ($this->onConfirm)(new ConfirmationStatus(false, errorCode: $code, publishingId: $id));
+            } catch (\Throwable $exception) {
+                // A throwing callback must not skip the lost ids after it.
+                $this->logger->error('Lost publish callback failed', [
+                    'publisherId' => $this->publisherId,
+                    'publishingId' => $id,
+                    'exception' => $exception,
+                ]);
+                $failure ??= $exception;
             }
         }
+
+        return $failure;
     }
 
     /**
@@ -687,8 +714,10 @@ class Producer implements ProducerInterface
      * reported as failed (with CONNECTION_LOST_ERROR_CODE), logged once with the
      * reason "DeletePublisher failed in close()", and the exception from the
      * DeletePublisher exchange is rethrown. When the drain timeout expires
-     * first, the IDs still unconfirmed are counted by getLostConfirmCount() and
-     * logged, and they stay in getPendingConfirms().
+     * first, the IDs still unconfirmed are counted by getLostConfirmCount(),
+     * logged, and reported once each through onConfirm as failed with
+     * DRAIN_TIMEOUT_ERROR_CODE; they stay in getPendingConfirms(). A throwing
+     * callback on that path is logged, and close() still returns normally.
      *
      * @throws ConnectionException If the socket is not connected or the
      *                          DeletePublisher write or read fails.
@@ -762,13 +791,15 @@ class Producer implements ProducerInterface
      * Bounded: if the broker never confirms the in-flight messages within
      * closeConfirmDrainTimeout, close() gives up rather than hanging. The
      * abandoned confirms are then lost, but they are counted in
-     * getLostConfirmCount() and logged at warning level (GitHub #522).
+     * getLostConfirmCount(), logged at warning level (GitHub #522) and reported
+     * once each through onConfirm as failed with DRAIN_TIMEOUT_ERROR_CODE
+     * (GitHub #989).
      */
     private function drainPendingConfirms(): void
     {
         // Bounded drain: leftover confirms after the timeout are reported
         // through the same path as other unknowable publishes. The pending ID
-        // set can be unbounded in fire-and-forget mode, so failAllPending logs
+        // set can be unbounded in fire-and-forget mode, so the log carries
         // only a bounded prefix.
         if ($this->drainUntilZero($this->closeConfirmDrainTimeout)) {
             return;
@@ -782,7 +813,7 @@ class Producer implements ProducerInterface
         $this->lostConfirmCount += $lostCount;
         $message = sprintf(
             'Producer %d on stream "%s" closed after the %.1fs drain timeout with %d publish(es) '
-            . 'still unconfirmed; their confirms are lost',
+            . 'still unconfirmed; their confirms are lost and each is reported through onConfirm as failed',
             $this->publisherId,
             $this->stream,
             $this->closeConfirmDrainTimeout,
@@ -802,6 +833,13 @@ class Producer implements ProducerInterface
             'lostCount' => $lostCount,
             'publishingIds' => array_slice($lost, 0, StreamConnection::MAX_LOGGED_PUBLISHING_IDS),
         ]);
+
+        // The ids stay in pendingConfirms (they are not handed out again, and
+        // an application may still inspect them), so getLostConfirmCount() is
+        // the only loss accounting for this path. A throwing callback is only
+        // logged: the drain timeout is not an exception of the operation that
+        // triggered it, so close() does not fail because of it (GitHub #989).
+        $this->notifyLost($lost, self::DRAIN_TIMEOUT_ERROR_CODE);
     }
 
     /**
@@ -905,8 +943,9 @@ class Producer implements ProducerInterface
      * readLoop(), the maxPendingConfirms back-pressure drain or close()). On
      * connection loss, publisher loss (the stream was deleted or the broker
      * forgot the publisher) or a failed DeletePublisher in close(), any
-     * remaining ids are reported failed and removed from this count; see
-     * getLostConfirmCount() for cumulative loss accounting.
+     * remaining ids are reported failed and removed from this count. After a
+     * close() confirm-drain timeout they are reported failed but stay counted
+     * here; see getLostConfirmCount() for cumulative loss accounting.
      *
      * @return int Current number of outstanding (unconfirmed) publishes.
      */
@@ -925,8 +964,9 @@ class Producer implements ProducerInterface
      * outstanding; completed confirms/errors are excluded.
      * Connection-loss, broker-side publisher-loss and failed-DeletePublisher IDs
      * are reported through onConfirm and removed from getPendingConfirms(); IDs
-     * left after a local close drain timeout remain visible in
-     * getPendingConfirms() for compatibility.
+     * left after a local close drain timeout are reported through onConfirm with
+     * DRAIN_TIMEOUT_ERROR_CODE and remain visible in getPendingConfirms() for
+     * compatibility.
      *
      * @return int Cumulative number of publishes reported lost (0 in normal
      *             operation).

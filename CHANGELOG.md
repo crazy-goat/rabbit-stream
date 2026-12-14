@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Docs: replace StreamConnection pseudo-code fences with accurate prose (#1020)**
 - **Chore: PHPStan bumped to 2.4.0 and Rector to 2.9.4 (#1087)** — Rector 2.7.0 fatals against PHPStan 2.4.0, so both tools move together and Dependabot now groups `phpstan/phpstan` with `rector/rector`. PHPStan 2.4.0 reported 19 findings; the E2E tests now narrow the nullable connection with a local variable, a dead check in `StreamConnectionTest` is removed, and three conditions in `StreamConnection` that a callback can change through `stop()` or `close()` carry targeted `@phpstan-ignore` comments. Rector 2.9.4 removed `SetList::EARLY_RETURN` (its rules now run via `CODE_QUALITY`) and its refactorings are applied; one rule is skipped for a test whose empty method is an intentional fixture. No runtime behaviour or public API changes.
 
+### Fixed
+- **Producer: `close()` reports publishes stranded by the drain timeout through `onConfirm` (#989)** — when the bounded close drain expired, the still-unconfirmed publishing ids were counted by `getLostConfirmCount()` and logged, but `onConfirm` was never called, so an application that only listens to the callback never learned that those publishes had no result. Each stranded id now gets one failed `ConfirmationStatus` with the new client-side code `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`, outside the broker response-code range). The ids stay in `getPendingConfirms()` for compatibility, so the loss is counted once. A throwing callback is logged and does not skip the other ids, and `close()` still returns normally, because the drain timeout is not an exception of the `DeletePublisher` exchange. `tests/Client/ProducerTest.php` covers both cases.
+
 ## [1.15.0] - 2026-11-06
 
 ### Added
