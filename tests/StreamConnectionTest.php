@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Request\PublishRequestV1;
@@ -2249,8 +2250,7 @@ class StreamConnectionTest extends TestCase
      */
     public function testSplitSelectTimeoutKeepsMicrosecondsBelowOneMillion(): void
     {
-        $connection = new StreamConnection('127.0.0.1', 5552);
-        $method = new \ReflectionMethod($connection, 'splitSelectTimeout');
+        $method = new \ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
 
         // Aggregate violations and assert once: 500k individual assertions
         // made this the suite's dominant cost without adding discrimination.
@@ -2258,10 +2258,10 @@ class StreamConnectionTest extends TestCase
         $violations = [];
         $checked = 0;
 
-        $check = function (float $seconds) use ($method, $connection, &$violations, &$checked): void {
+        $check = function (float $seconds) use ($method, &$violations, &$checked): void {
             $checked++;
             /** @var array{int, int} $split */
-            $split = $method->invoke($connection, $seconds);
+            $split = $method->invoke(null, $seconds);
             [$sec, $usec] = $split;
 
             if ($sec < 0 || $usec < 0 || $usec >= 1_000_000) {
@@ -2308,9 +2308,7 @@ class StreamConnectionTest extends TestCase
      */
     public function testOnlySplitSelectTimeoutConvertsSecondsToMicroseconds(): void
     {
-        $source = (string) file_get_contents(__DIR__ . '/../src/StreamConnection.php');
-
-        $helper = new \ReflectionMethod(StreamConnection::class, 'splitSelectTimeout');
+        $helper = new \ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
         $helperStart = $helper->getStartLine();
         $helperEnd = $helper->getEndLine();
         self::assertIsInt($helperStart);
@@ -2322,24 +2320,42 @@ class StreamConnectionTest extends TestCase
         // net, so the pattern does not flag unrelated code.
         $pattern = '~[*/]\s*(?:1_000_000|1000000|1e6)(?![0-9_])~i';
 
+        // The conversion lives in StreamTransport (moved in #917 stage 6);
+        // both it and StreamConnection must convert nowhere else.
+        $files = [
+            'src/StreamConnection.php' => [
+                __DIR__ . '/../src/StreamConnection.php',
+                null,
+                null,
+            ],
+            'src/Internal/StreamTransport.php' => [
+                __DIR__ . '/../src/Internal/StreamTransport.php',
+                $helperStart,
+                $helperEnd,
+            ],
+        ];
+
         $offenders = [];
         $helperMatches = 0;
-        foreach (explode("\n", $this->codeWithoutComments($source)) as $index => $line) {
-            $found = preg_match_all($pattern, $line);
-            if ($found === false) {
-                continue;
-            }
-            if ($found === 0) {
-                continue;
-            }
+        foreach ($files as $label => [$path, $rangeStart, $rangeEnd]) {
+            $source = (string) file_get_contents($path);
+            foreach (
+                explode("
+", $this->codeWithoutComments($source)) as $index => $line
+            ) {
+                $found = preg_match_all($pattern, $line);
+                if ($found === false || $found === 0) {
+                    continue;
+                }
 
-            $lineNumber = $index + 1;
-            if ($lineNumber >= $helperStart && $lineNumber <= $helperEnd) {
-                $helperMatches += $found;
-                continue;
-            }
+                $lineNumber = $index + 1;
+                if ($rangeStart !== null && $lineNumber >= $rangeStart && $lineNumber <= $rangeEnd) {
+                    $helperMatches += $found;
+                    continue;
+                }
 
-            $offenders[] = sprintf('src/StreamConnection.php:%d: %s', $lineNumber, trim($line));
+                $offenders[] = sprintf('%s:%d: %s', $label, $lineNumber, trim($line));
+            }
         }
 
         // A broken regex must not turn this gate into a no-op: the helper's own
@@ -2352,8 +2368,10 @@ class StreamConnectionTest extends TestCase
         self::assertSame(
             [],
             $offenders,
-            "Route the timeout through splitSelectTimeout() instead of re-inlining the (sec, usec) split:\n"
-                . implode("\n", $offenders)
+            "Route the timeout through splitSelectTimeout() instead of re-inlining the (sec, usec) split:
+"
+                . implode("
+", $offenders)
         );
     }
 

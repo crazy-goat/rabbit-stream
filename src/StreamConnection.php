@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use CrazyGoat\RabbitStream\Request\ConsumerUpdateReplyV1;
 use CrazyGoat\RabbitStream\Request\HeartbeatRequestV1;
 use CrazyGoat\RabbitStream\Response\ConsumerUpdateResponseV1;
@@ -50,55 +51,6 @@ class StreamConnection
      * @var resource|null
      */
     private $stream;
-
-    /**
-     * True when the host is an IPv4 address or an IPv6 address, with or without brackets.
-     */
-    private function isIpLiteral(string $host): bool
-    {
-        return filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) !== false;
-    }
-
-    /**
-     * The reason of a failed stream_socket_client() call.
-     *
-     * The socket error text is used when PHP set it. Otherwise the PHP warnings
-     * carry the reason, for example a TLS peer name that did not match. The OpenSSL
-     * errors follow, for example a wrong key passphrase (GitHub #928). Whitespace runs
-     * become one space, so the message stays on one line.
-     *
-     * @param list<string> $warnings      The PHP warnings that the call emitted
-     * @param list<string> $opensslErrors The OpenSSL errors that the call left in the queue
-     */
-    private function describeConnectFailure(
-        ?string $errorMessage,
-        ?int $errorCode,
-        array $warnings,
-        array $opensslErrors
-    ): string {
-        $code = $errorCode ?? 0;
-        $reasons = [];
-        if ($errorMessage !== null && $errorMessage !== '') {
-            $reasons[] = "{$errorMessage} ({$code})";
-        } else {
-            foreach ($warnings as $warning) {
-                $reasons[] = (string) preg_replace('/^stream_socket_client\(\): /', '', $warning);
-            }
-        }
-        foreach (array_slice(array_unique($opensslErrors), 0, self::MAX_OPENSSL_REASONS) as $opensslError) {
-            $reasons[] = $opensslError;
-        }
-
-        $reasons = array_values(array_unique(array_map(
-            static fn (string $reason): string => trim((string) preg_replace('/\s+/', ' ', $reason)),
-            $reasons
-        )));
-        if ($reasons === []) {
-            return "unknown error ({$code})";
-        }
-
-        return implode('; ', $reasons);
-    }
 
     /**
      * The open connection stream, or an exception if it is gone.
@@ -357,11 +309,6 @@ class StreamConnection
     private const MAX_ABANDONED_CORRELATION_IDS = 64;
 
     /**
-     * The most OpenSSL errors that a failed TLS connect puts in its exception message (GitHub #928).
-     */
-    private const MAX_OPENSSL_REASONS = 5;
-
-    /**
      * Highest correlation id the wire format carries (uint32). After this id the
      * counter wraps to 1, so it never leaves the uint32 range (GitHub #942).
      */
@@ -445,250 +392,11 @@ class StreamConnection
         $this->abandonedCorrelationIds = [];
         $this->stopRequested = false;
         $this->lastSelectErrorMessage = null;
-        $useTls = $this->tls instanceof TlsConfig;
-        $scheme = $useTls ? 'ssl' : 'tcp';
-        $options = [];
-        if ($this->tls instanceof TlsConfig) {
-            $options = $this->tls->toStreamContext();
-            // RFC 6066 section 3: an IP literal is not a HostName, so no SNI for an IP host.
-            // A peerName still sets the SNI value, so SNI stays on for it (GitHub #929).
-            if ($this->tls->peerName === null && $this->isIpLiteral($this->host)) {
-                $options['ssl']['SNI_enabled'] = false;
-            }
-        }
-        $context = stream_context_create($options);
-
-        // Clear the OpenSSL errors that the application left in the queue, so that the
-        // reason of this connect is the only one that the failure message can report.
-        // The queue is bounded, and each openssl_error_string() call takes one entry (GitHub #928).
-        if ($useTls && function_exists('openssl_error_string')) {
-            while (openssl_error_string() !== false) {
-                // Discard each queued error.
-            }
-        }
-
-        // A failed TLS handshake leaves $errorMessage empty. PHP reports the reason only
-        // as warnings and notices, so a temporary handler collects them (GitHub #928).
-        // Other levels go to the previous handler.
-        $warnings = [];
-        $previousHandler = set_error_handler(
-            static function (
-                int $number,
-                string $message,
-                string $file = '',
-                int $line = 0
-            ) use (
-                &$warnings,
-                &$previousHandler
-            ): bool {
-                if (($number & (E_WARNING | E_NOTICE | E_USER_WARNING | E_USER_NOTICE)) === 0) {
-                    if ($previousHandler === null) {
-                        return false;
-                    }
-                    return (bool) $previousHandler($number, $message, $file, $line);
-                }
-                $warnings[] = $message;
-                return true;
-            }
-        );
-        $opensslErrors = [];
-        try {
-            $stream = stream_socket_client(
-                sprintf('%s://%s:%d', $scheme, $this->host, $this->port),
-                $errorCode,
-                $errorMessage,
-                $this->socketTimeout,
-                STREAM_CLIENT_CONNECT,
-                $context
-            );
-        } finally {
-            restore_error_handler();
-            // Take every queued OpenSSL error, so that stale errors do not reach a later
-            // openssl_error_string() call of the application. The reason is kept (GitHub #928).
-            if ($useTls && function_exists('openssl_error_string')) {
-                while (($opensslError = openssl_error_string()) !== false) {
-                    $opensslErrors[] = $opensslError;
-                }
-            }
-        }
-        if ($stream === false) {
-            throw new ConnectionException(
-                "Cannot connect to {$scheme}://{$this->host}:{$this->port}: " .
-                $this->describeConnectFailure($errorMessage, $errorCode, $warnings, $opensslErrors)
-            );
-        }
-
-        try {
-            // The stream is kept non-blocking: every read and write is driven by an
-            // explicit stream_select() bounded by $socketTimeout, which gives the
-            // same "no I/O call may block unboundedly" guarantee as the previous
-            // socket timeout options (GitHub #402). stream_set_timeout()
-            // could not be used because it bounds reads but NOT blocking writes.
-            if (!stream_set_blocking($stream, false)) {
-                throw new ConnectionException('Cannot set the connection to non-blocking mode');
-            }
-        } catch (Throwable $e) {
-            fclose($stream);
-            throw $e;
-        }
-
+        $stream = StreamTransport::dial($this->host, $this->port, $this->tls, $this->socketTimeout);
         $this->connected = true;
         $this->stream = $stream;
         $this->lastReadAt = microtime(true);
         $this->lastWriteAt = $this->lastReadAt;
-    }
-
-    /**
-     * Whether the last failed stream_select() was only interrupted by a signal
-     * (EINTR) rather than being a real failure — safe to retry (GitHub #402
-     * retained the old recv()/send() EINTR behaviour on the select-based path;
-     * #602 extended it to readLoop(), readFrame() and the sendFrame() write-wait).
-     *
-     * PHP's stream API does not expose errno for a failed stream_select().
-     * selectStreams() therefore captures the warning message generated by that
-     * exact call and delegates to the application's existing error handler. This
-     * avoids the process-global, sticky error_get_last() slot: an earlier warning
-     * cannot be mistaken for this failure, and a swallowing application handler
-     * cannot hide the warning from this class. This relies on PHP emitting a
-     * warning for stream_select() syscall failures; argument/type errors are
-     * exceptions and propagate normally.
-     *
-     * The message match assumes strerror(EINTR) is "Interrupted system call".
-     * glibc deliberately excludes errno strings from gettext, so this holds under
-     * any LC_MESSAGES on glibc and on macOS; a libc that localises errno strings
-     * would need a numeric reason instead.
-     *
-     * Callers must keep retries bounded independently: readLoop() caps
-     * consecutive interruptions (see self::MAX_CONSECUTIVE_SELECT_INTERRUPTIONS),
-     * the other four sites are bounded by their own deadline.
-     */
-    private function selectWasInterrupted(): bool
-    {
-        return $this->lastSelectErrorMessage !== null
-            && stripos($this->lastSelectErrorMessage, 'interrupted system call') !== false;
-    }
-
-    /**
-     * Build the message of the ConnectionException that a failed stream_select()
-     * raises, from the warning that selectStreams() recorded for it.
-     *
-     * select(2) cannot wait on a socket whose descriptor number is at or above
-     * FD_SETSIZE (usually 1024). PHP reports this with a warning that names
-     * FD_SETSIZE. The message then names the descriptor limit, so the cause is
-     * visible to the application (GitHub #938). The recorded warning text is
-     * appended for every other failure.
-     *
-     * @param string $summary What failed, for example "stream_select failed while writing"
-     */
-    private function selectFailureMessage(string $summary): string
-    {
-        $warning = $this->lastSelectErrorMessage === null
-            ? ''
-            : trim(str_replace("\n", ' ', $this->lastSelectErrorMessage));
-
-        if (stripos($warning, 'FD_SETSIZE') !== false) {
-            return $summary . ': the socket descriptor is at or above FD_SETSIZE (select(2) limit, '
-                . 'usually 1024); lower the number of open descriptors in the process. PHP warning: '
-                . $warning;
-        }
-
-        return $warning === '' ? $summary : $summary . '. PHP warning: ' . $warning;
-    }
-
-    /**
-     * Run stream_select() while capturing its warning without bypassing the
-     * application's error handler. The temporary handler records the warning
-     * before delegating; if the application handler swallows it, the result is
-     * still available to selectWasInterrupted(). Restoring in finally preserves
-     * the caller's handler even if the select or delegated handler throws.
-     *
-     * @param resource[]|null $read
-     * @param resource[]|null $write
-     * @param resource[]|null $except
-     */
-    private function selectStreams(
-        ?array &$read,
-        ?array &$write,
-        ?array &$except,
-        int $timeoutSec,
-        int $timeoutUsec
-    ): int|false {
-        $this->lastSelectErrorMessage = null;
-        $selectErrorMessage = null;
-        /** @var callable|null $previousHandler */
-        $previousHandler = null;
-        $captureHandler = function (
-            int $severity,
-            string $message,
-            string $file,
-            int $line
-        ) use (
-            &$previousHandler,
-            &$selectErrorMessage
-        ): bool {
-            if ($severity === E_WARNING && str_starts_with($message, 'stream_select():')) {
-                $selectErrorMessage = $message;
-            }
-
-            return $this->delegateSelectWarning($previousHandler, $severity, $message, $file, $line);
-        };
-        $previousHandler = set_error_handler($captureHandler);
-
-        try {
-            return @stream_select($read, $write, $except, $timeoutSec, $timeoutUsec);
-        } finally {
-            restore_error_handler();
-            $this->lastSelectErrorMessage = $selectErrorMessage;
-        }
-    }
-
-    /**
-     * Delegate a captured select warning to the handler that was installed by the caller.
-     *
-     * @param callable|null $handler
-     */
-    private function delegateSelectWarning(
-        mixed $handler,
-        int $severity,
-        string $message,
-        string $file,
-        int $line
-    ): bool {
-        if (!is_callable($handler)) {
-            return false;
-        }
-
-        return (bool) $handler($severity, $message, $file, $line);
-    }
-
-    /**
-     * Split a timeout in seconds into the (tv_sec, tv_usec) pair that
-     * stream_select()/select(2) expects.
-     *
-     * The microseconds are always the true fractional part of $seconds, so the
-     * invariant `0 <= tv_usec < 1_000_000` holds for every non-negative input.
-     * select(2) rejects `tv_usec >= 1_000_000` with EINVAL, which is precisely
-     * how #382 happened: one call site clamped the seconds with min(..., 1)
-     * while deriving the microseconds from the *unclamped* remainder
-     * (2.5s -> sec = 1, usec = 1_500_000). Routing every site through this
-     * helper makes the two halves impossible to desynchronise.
-     *
-     * A caller that wants a shorter wait than $seconds (readLoop() polls at
-     * most once per second so stop()/deadline checks stay responsive) clamps
-     * the argument *before* calling this — never one half on its own.
-     *
-     * The argument must be non-negative; every current call site guards its
-     * remaining budget or derives it from an already-checked deadline.
-     *
-     * @param float $seconds Non-negative timeout in seconds
-     * @return array{int, int} [tv_sec, tv_usec] with 0 <= tv_usec < 1_000_000
-     */
-    private function splitSelectTimeout(float $seconds): array
-    {
-        $sec = (int) $seconds;
-        $usec = (int) (($seconds - $sec) * 1_000_000);
-
-        return [$sec, $usec];
     }
 
     /**
@@ -1477,17 +1185,27 @@ class StreamConnection
                     throw new TimeoutException("Write timeout: connection not ready for writing");
                 }
 
-                [$timeoutSec, $timeoutUsec] = $this->splitSelectTimeout($remaining);
+                [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($remaining);
 
-                $ready = $this->selectStreams($read, $write, $except, $timeoutSec, $timeoutUsec);
+                $ready = StreamTransport::selectStreams(
+                    $read,
+                    $write,
+                    $except,
+                    $timeoutSec,
+                    $timeoutUsec,
+                    $this->lastSelectErrorMessage
+                );
 
                 if ($ready === false) {
-                    if (!$this->selectWasInterrupted()) {
+                    if (!StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
                         $failure = $this->markDisconnected(
                             'stream_select failed while waiting for write readiness'
                         );
                         throw new ConnectionException(
-                            $this->selectFailureMessage('stream_select failed while waiting for write readiness'),
+                            StreamTransport::selectFailureMessage(
+                                'stream_select failed while waiting for write readiness',
+                                $this->lastSelectErrorMessage
+                            ),
                             0,
                             $failure
                         );
@@ -1545,17 +1263,27 @@ class StreamConnection
                 $this->writeTimeout($sent, $total);
             }
 
-            [$timeoutSec, $timeoutUsec] = $this->splitSelectTimeout($remaining);
+            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($remaining);
 
-            $ready = $this->selectStreams($read, $write, $except, $timeoutSec, $timeoutUsec);
+            $ready = StreamTransport::selectStreams(
+                $read,
+                $write,
+                $except,
+                $timeoutSec,
+                $timeoutUsec,
+                $this->lastSelectErrorMessage
+            );
 
             if ($ready === false) {
-                if ($this->selectWasInterrupted()) {
+                if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
                     continue;
                 }
                 $failure = $this->markDisconnected('stream_select failed while writing');
                 throw new ConnectionException(
-                    $this->selectFailureMessage('stream_select failed while writing'),
+                    StreamTransport::selectFailureMessage(
+                        'stream_select failed while writing',
+                        $this->lastSelectErrorMessage
+                    ),
                     0,
                     $failure
                 );
@@ -1743,21 +1471,9 @@ class StreamConnection
         $write = null;
         $except = null;
 
-        $ready = $this->selectStreams($read, $write, $except, 0, 0);
+        $ready = StreamTransport::selectStreams($read, $write, $except, 0, 0, $this->lastSelectErrorMessage);
 
         return is_int($ready) && $ready > 0;
-    }
-
-    private function heartbeatWaitTimeout(float $timeout): float
-    {
-        if ($this->heartbeatInterval === 0) {
-            return $timeout;
-        }
-
-        $untilWrite = $this->lastWriteAt + $this->heartbeatInterval - microtime(true);
-        $untilDead = $this->lastReadAt + 2 * $this->heartbeatInterval - microtime(true);
-
-        return min($timeout, max(0.0, min($untilWrite, $untilDead)));
     }
 
     private function readResponse(float $timeout, ?int $expectedCorrelationId): object
@@ -1786,7 +1502,12 @@ class StreamConnection
                 }
             }
 
-            $frame = $this->readFrame($this->heartbeatWaitTimeout($remainingTimeout));
+            $frame = $this->readFrame(StreamTransport::heartbeatWaitTimeout(
+                $remainingTimeout,
+                $this->heartbeatInterval,
+                $this->lastWriteAt,
+                $this->lastReadAt
+            ));
             if (!$frame instanceof \CrazyGoat\RabbitStream\Buffer\ReadBuffer) {
                 $this->maintainHeartbeat();
                 if ($timeout <= 0 || ($deadline !== null && microtime(true) >= $deadline)) {
@@ -2015,10 +1736,22 @@ class StreamConnection
                     }
                     $selectTimeout = min($selectTimeout, $remaining);
                 }
-                $selectTimeout = $this->heartbeatWaitTimeout($selectTimeout);
-                [$selectTimeoutSec, $selectTimeoutUsec] = $this->splitSelectTimeout($selectTimeout);
+                $selectTimeout = StreamTransport::heartbeatWaitTimeout(
+                    $selectTimeout,
+                    $this->heartbeatInterval,
+                    $this->lastWriteAt,
+                    $this->lastReadAt
+                );
+                [$selectTimeoutSec, $selectTimeoutUsec] = StreamTransport::splitSelectTimeout($selectTimeout);
 
-                $ready = $this->selectStreams($read, $write, $except, $selectTimeoutSec, $selectTimeoutUsec);
+                $ready = StreamTransport::selectStreams(
+                    $read,
+                    $write,
+                    $except,
+                    $selectTimeoutSec,
+                    $selectTimeoutUsec,
+                    $this->lastSelectErrorMessage
+                );
 
                 if ($ready === false) {
                     // A signal that lands inside select(2) fails it with EINTR, not
@@ -2026,7 +1759,7 @@ class StreamConnection
                     // wakeup: the loop head re-checks running/connected and
                     // recomputes the remaining budget, so a handler that calls
                     // stop() ends the loop cleanly and a deadline still holds.
-                    if ($this->selectWasInterrupted()) {
+                    if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
                         $interruptions++;
 
                         // readLoop(null, null) has no deadline, so nothing else stops
@@ -2045,7 +1778,10 @@ class StreamConnection
                     }
                     $failure = $this->markDisconnected('stream_select failed in readLoop');
                     throw new ConnectionException(
-                        $this->selectFailureMessage('stream_select failed in readLoop'),
+                        StreamTransport::selectFailureMessage(
+                            'stream_select failed in readLoop',
+                            $this->lastSelectErrorMessage
+                        ),
                         0,
                         $failure
                     );
@@ -2490,15 +2226,25 @@ class StreamConnection
             $write = null;
             $except = null;
 
-            [$timeoutSec, $timeoutUsec] = $this->splitSelectTimeout(min(max(0.0, $remaining), 1.0));
+            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout(min(max(0.0, $remaining), 1.0));
 
-            $ready = $this->selectStreams($read, $write, $except, $timeoutSec, $timeoutUsec);
+            $ready = StreamTransport::selectStreams(
+                $read,
+                $write,
+                $except,
+                $timeoutSec,
+                $timeoutUsec,
+                $this->lastSelectErrorMessage
+            );
 
             if ($ready === false) {
-                if (!$this->selectWasInterrupted()) {
+                if (!StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
                     $failure = $this->markDisconnected('stream_select failed while waiting for frame data');
                     throw new ConnectionException(
-                        $this->selectFailureMessage('stream_select failed while waiting for frame data'),
+                        StreamTransport::selectFailureMessage(
+                            'stream_select failed while waiting for frame data',
+                            $this->lastSelectErrorMessage
+                        ),
                         0,
                         $failure
                     );
@@ -2752,19 +2498,34 @@ class StreamConnection
             // instead of depending on that non-local invariant.
             $waitTime = max(0.0, $remainingTime);
             if ($midFrame) {
-                $waitTime = $this->heartbeatWaitTimeout($waitTime);
+                $waitTime = StreamTransport::heartbeatWaitTimeout(
+                    $waitTime,
+                    $this->heartbeatInterval,
+                    $this->lastWriteAt,
+                    $this->lastReadAt
+                );
             }
-            [$timeoutSec, $timeoutUsec] = $this->splitSelectTimeout($waitTime);
+            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($waitTime);
 
-            $ready = $this->selectStreams($read, $write, $except, $timeoutSec, $timeoutUsec);
+            $ready = StreamTransport::selectStreams(
+                $read,
+                $write,
+                $except,
+                $timeoutSec,
+                $timeoutUsec,
+                $this->lastSelectErrorMessage
+            );
 
             if ($ready === false) {
-                if ($this->selectWasInterrupted()) {
+                if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
                     continue;
                 }
                 $failure = $this->markDisconnected('stream_select failed while reading');
                 throw new ConnectionException(
-                    $this->selectFailureMessage('stream_select failed while reading'),
+                    StreamTransport::selectFailureMessage(
+                        'stream_select failed while reading',
+                        $this->lastSelectErrorMessage
+                    ),
                     0,
                     $failure
                 );
@@ -2786,13 +2547,13 @@ class StreamConnection
             // incomplete), so an empty read here is retried until the deadline
             // rather than treated as EOF.
             $warnings = [];
-            $chunk = $this->readChunk($stream, $remaining, $warnings);
+            $chunk = StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
 
             if ($chunk === false || $chunk === '') {
                 $meta = stream_get_meta_data($stream);
                 // A broker that rejects the client certificate sends a TLS alert before it closes.
                 // The alert text is in the fread() warning, and possibly in the OpenSSL queue (GitHub #957).
-                $rejection = $this->tlsRejectionReason($warnings);
+                $rejection = StreamTransport::tlsRejectionReason($warnings, $this->tls instanceof TlsConfig);
                 if ($rejection !== null) {
                     $failure = $this->closeAfterFailure();
                     // Closing shuts the TLS session down, which may queue one more OpenSSL error.
@@ -2819,86 +2580,6 @@ class StreamConnection
         }
 
         return $data;
-    }
-
-    /**
-     * One non-blocking fread(). On ssl:// the PHP warnings of the read go to $warnings
-     * instead of being discarded, so a TLS alert stays available (GitHub #957).
-     * Other warnings and notices reach the previous error handler, as before.
-     *
-     * @param resource     $stream   The open connection stream
-     * @param int<1, max>  $length   The number of bytes that the read asks for
-     * @param list<string> $warnings Filled with the PHP warnings that the read emitted
-     * @return string|false The bytes read, '' when none, or false on failure
-     */
-    private function readChunk($stream, int $length, array &$warnings): string|false
-    {
-        if (!$this->tls instanceof TlsConfig) {
-            return @fread($stream, $length);
-        }
-
-        $previousHandler = set_error_handler(
-            static function (
-                int $number,
-                string $message,
-                string $file = '',
-                int $line = 0
-            ) use (
-                &$warnings,
-                &$previousHandler
-            ): bool {
-                if ($number === E_WARNING) {
-                    $warnings[] = $message;
-                }
-                if ($previousHandler === null) {
-                    return $number === E_WARNING;
-                }
-                return (bool) $previousHandler($number, $message, $file, $line);
-            }
-        );
-        try {
-            return @fread($stream, $length);
-        } finally {
-            restore_error_handler();
-        }
-    }
-
-    /**
-     * The TLS alert that a failed read reports, or null when the read has no alert.
-     *
-     * Only an ssl:// transport has one. Every OpenSSL error in the queue is taken, so stale
-     * errors do not reach a later call. The lines that name an alert other than close_notify
-     * are the reason, for example "tlsv13 alert certificate required" (GitHub #957).
-     *
-     * @param list<string> $warnings The PHP warnings of the failed read
-     */
-    private function tlsRejectionReason(array $warnings): ?string
-    {
-        if (!$this->tls instanceof TlsConfig) {
-            return null;
-        }
-
-        $texts = $warnings;
-        if (function_exists('openssl_error_string')) {
-            while (($opensslError = openssl_error_string()) !== false) {
-                $texts[] = $opensslError;
-            }
-        }
-
-        $reasons = [];
-        foreach ($texts as $text) {
-            foreach (preg_split('/\R/', $text) ?: [] as $line) {
-                $line = (string) preg_replace('/^fread\(\): /', '', $line);
-                if (preg_match('/alert/i', $line) !== 1 || preg_match('/close.notify/i', $line) === 1) {
-                    continue;
-                }
-                $reasons[] = trim((string) preg_replace('/\s+/', ' ', $line));
-            }
-        }
-
-        $reasons = array_slice(array_values(array_unique($reasons)), 0, self::MAX_OPENSSL_REASONS);
-
-        return $reasons === [] ? null : implode('; ', $reasons);
     }
 
     /**

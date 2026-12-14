@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Repro;
 
-use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -86,17 +86,7 @@ final class Issue938Test extends TestCase
      */
     private function buildFailureMessage(?string $recordedWarning, string $summary): string
     {
-        $connection = new StreamConnection('127.0.0.1', 1);
-        (new \ReflectionProperty($connection, 'lastSelectErrorMessage'))->setValue($connection, $recordedWarning);
-
-        $method = new \ReflectionMethod($connection, 'selectFailureMessage');
-
-        $message = $method->invoke($connection, $summary);
-        if (!is_string($message)) {
-            self::fail('selectFailureMessage() must return a string.');
-        }
-
-        return $message;
+        return StreamTransport::selectFailureMessage($summary, $recordedWarning);
     }
 
     /**
