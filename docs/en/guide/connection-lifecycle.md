@@ -190,6 +190,62 @@ The `Connection::create()` method:
 3. Negotiates frameMax and heartbeat values
 4. Returns a ready-to-use Connection object
 
+### Load balancers, the address resolver and the advertised address
+
+A broker behind a load balancer can be reached at an address other than the one
+it advertises for later connections. The Open response can carry
+`advertised_host` and `advertised_port` for that case, and the client reads
+them: `Connection::getAdvertisedHost()` and `Connection::getAdvertisedPort()`
+return them, or `null` when the broker sends none. The client does not follow
+the advertised address on its own.
+
+To choose the address that the **initial** connection dials, pass an
+`AddressResolverInterface` to `Connection::create()`. The resolver runs once,
+before the socket opens, with the host and port the caller named, and returns
+the host and port to dial instead:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
+
+$resolver = new class implements AddressResolverInterface {
+    public function resolve(string $host, int $port): array
+    {
+        // The application names the load balancer; the initial connection goes to one node.
+        return $host === 'streams.example.com' ? ['10.0.1.12', 5552] : [$host, $port];
+    }
+};
+
+$connection = Connection::create(
+    host: 'streams.example.com',
+    port: 5552,
+    addressResolver: $resolver,
+);
+```
+
+`null` (the default) dials the caller's address unchanged, so an application
+that passes no resolver keeps today's behaviour. A resolver that changes the
+host leaves the TLS peer name at the caller's host when `TlsConfig` sets no
+`peerName`, so the certificate is still checked against the name the caller
+used (see [Security and TLS](security-and-tls.md#tls-transport)). A value that is
+not a host and a port between 1 and 65535 raises `InvalidArgumentException`
+before the socket opens, and a change is logged at `debug` level when the
+connection has a logger.
+
+To connect to the address a broker advertised, read it from an existing
+connection and use it in the resolver of the next one:
+
+```php
+$host = $connection->getAdvertisedHost();
+$port = $connection->getAdvertisedPort();
+```
+
+Keep this **address resolver** apart from the super-stream **partition
+resolver**: the address resolver maps a broker address for the initial socket,
+while the partition resolver ([RoutingStrategy](super-streams.md#routing))
+decides which partition of a super stream a message goes to. They share no code
+and have nothing else in common.
+
 ## Low-Level Connection (StreamConnection)
 
 For advanced use cases or protocol debugging, use the low-level `StreamConnection` class to perform the handshake manually:

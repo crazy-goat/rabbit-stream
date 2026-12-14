@@ -75,6 +75,8 @@ Verification is on by default. Set `verifyPeer` and `verifyPeerName` to `false` 
 
 When the host is an IP address and `peerName` is not set, the client sends no SNI host name. Set `peerName` to send a host name. (Tested: `tests/Client/TlsSniTest.php`.)
 
+When an [address resolver](connection-lifecycle.md#load-balancers-the-address-resolver-and-the-advertised-address) changes the host that is dialed, the caller's host stays the peer name (and the SNI value) unless `peerName` sets another one, so a certificate issued for the name the caller used still verifies. An explicit `peerName` always wins.
+
 The API reference for [Connection](../api-reference/connection.md) lists the `tls` parameter.
 
 ### Broker Side: Mutual TLS

@@ -6,7 +6,7 @@
 
 The broker sends connection properties in this response. Each property has a key and a string value. Two properties name the address that the broker advertises for later connections: `advertised_host` and `advertised_port`. Read them with `getAdvertisedHost()` and `getAdvertisedPort()`.
 
-The library does not connect to the advertised address. The getters only return the values. An address resolver is not part of this class.
+The library does not connect to the advertised address. The getters only return the values. The address resolver is an option of [`Connection::create()`](connection.md#address-resolver), not part of this class; `Connection` also exposes the same two values with `getAdvertisedHost()` and `getAdvertisedPort()`.
 
 `Connection::create()` reads this response during the handshake, and it does not return the response to the caller. Use `StreamConnection` and call `readMessage()` to get the `OpenResponseV1` object. See [StreamConnection](stream-connection.md).
 

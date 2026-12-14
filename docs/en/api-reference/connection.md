@@ -25,6 +25,7 @@ class Connection
         ?float $socketTimeout = null,
         ?TlsConfig $tls = null,
         ?int $initialFrameMax = null,
+        ?AddressResolverInterface $addressResolver = null,
     ): self;
     
     // Stream management
@@ -106,6 +107,8 @@ class Connection
     // Protocol capabilities
     public function supportsCommandVersion(KeyEnum $key, int $version): bool;
     public function getSupportedCommandVersions(): array;
+    public function getAdvertisedHost(): ?string;
+    public function getAdvertisedPort(): ?int;
 }
 ```
 
@@ -129,6 +132,7 @@ public static function create(
     ?float $socketTimeout = null,
     ?TlsConfig $tls = null,
     ?int $initialFrameMax = null,
+    ?AddressResolverInterface $addressResolver = null,
 ): self
 ```
 
@@ -150,6 +154,7 @@ public static function create(
 | `$socketTimeout` | `?float` | No | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline — bounds a single read or write so a stalled peer cannot hang the client. Must be > 0. Not used to build a connection when `$streamConnection` is supplied (configure the injected connection instead), but still validated. Default: `null` (`StreamConnection::DEFAULT_SOCKET_TIMEOUT`, 30 s) |
 | `$tls` | `?TlsConfig` | No | TLS transport options (`CrazyGoat\RabbitStream\VO\TlsConfig`); passing one selects the encrypted `ssl://` transport (RabbitMQ stream TLS listener) instead of plaintext `tcp://`, with peer and hostname verification on by default. Ignored when `$streamConnection` is supplied (configure it there). The passphrase is private: read it with `TlsConfig::getPassphrase()`, not `$tls->passphrase` (changed in #948). Default: `null`. |
 | `$initialFrameMax` | `?int` | No | Maximum frame size in bytes the client allows on frames it sends **before `Open` completes**. Mirrors the broker's `stream.initial_frame_max` (RabbitMQ 4.3 caps incoming frames at 8192 bytes until Open, regardless of the value later negotiated at Tune). Default: `null`, which applies `StreamConnection::DEFAULT_INITIAL_FRAME_SIZE` (8192). The value is applied to the connection — including a supplied `$streamConnection` — and overrides any pre-Open cap already set on it. Pass `initialFrameMax` to choose a different value, or `0` to disable the client-side pre-Open check. |
+| `$addressResolver` | `?AddressResolverInterface` | No | Maps the address the caller names to the address this connection dials — see [Address resolver](#address-resolver). Called once, before the socket opens; `null` (default) dials `$host:$port` unchanged. Ignored when `$streamConnection` is supplied (that connection owns its address). The resolver runs with `$host` and `$port` and returns `[$dialHost, $dialPort]`. |
 
 ### Return Value
 
@@ -157,13 +162,74 @@ public static function create(
 
 ### Exceptions
 
-- `InvalidArgumentException` - If `requestedFrameMax`, `requestedHeartbeat`, `maxDeliverFrameSize`, or `initialFrameMax` is negative, or if `socketTimeout` is not positive. This is `CrazyGoat\RabbitStream\Exception\InvalidArgumentException`, which implements `RabbitStreamExceptionInterface` while still extending the native `\InvalidArgumentException`
+- `InvalidArgumentException` - If `requestedFrameMax`, `requestedHeartbeat`, `maxDeliverFrameSize`, or `initialFrameMax` is negative, if `socketTimeout` is not positive, or if the address resolver returns something other than a non-empty host and a port between 1 and 65535. This is `CrazyGoat\RabbitStream\Exception\InvalidArgumentException`, which implements `RabbitStreamExceptionInterface` while still extending the native `\InvalidArgumentException`
 - `ProtocolException` - If a request sent before `Open` completes serializes to a payload larger than `initialFrameMax` (the broker enforces `stream.initial_frame_max` until then); the exception names the offending command
 - `AuthenticationException` - If the server does not offer the PLAIN SASL mechanism. Invalid credentials are not reported as this type: the non-OK `SaslAuthenticate` response code is asserted during deserialization and raises a `ProtocolException` (of which `AuthenticationException` is a subclass)
 - `UnexpectedResponseException` - If the server returns an unexpected response during handshake
 - `DeserializationException` - If a handshake response frame cannot be deserialized
 - `TimeoutException` - If a handshake write does not complete within `$socketTimeout`, or a handshake response does not arrive within the read timeout (30 s)
 - `ConnectionException` - If the TCP connection cannot be established, or a read or write fails during the handshake
+
+### Address resolver
+
+`Connection::create(addressResolver: ...)` accepts an
+`CrazyGoat\RabbitStream\Contract\AddressResolverInterface`. The resolver maps
+the address the caller names to the address this connection dials. It runs
+exactly once, before the socket opens, with the `$host` and `$port` arguments of
+`create()`, and returns the host and port to dial instead:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
+
+$resolver = new class implements AddressResolverInterface {
+    public function resolve(string $host, int $port): array
+    {
+        // Connect to node 2 instead of the load balancer that the caller names.
+        return $host === 'streams.example.com' ? ['10.0.1.12', 5552] : [$host, $port];
+    }
+};
+
+$connection = Connection::create(
+    host: 'streams.example.com',
+    port: 5552,
+    addressResolver: $resolver,
+);
+```
+
+- **Default:** `null`, which dials `$host:$port` unchanged. An application that
+  passes no resolver keeps today's behaviour.
+- **Once:** the resolver runs for the initial connection only. Nothing in the
+  library follows a broker redirect at runtime, so the connection dials one
+  address.
+- **Validation:** a result that is not a list of a non-empty host and a port
+  between 1 and 65535 raises `InvalidArgumentException` before the socket opens,
+  so the resolver — not `stream_socket_client()` — is named as the source of the
+  problem.
+- **Exceptions:** an exception thrown by `resolve()` is not caught or wrapped.
+  It propagates to the caller unchanged, and the socket is not opened, because
+  the resolver runs before the `StreamConnection` is built and connected. The
+  library's own `InvalidArgumentException` is the only exception it raises for a
+  resolver result.
+- **Logging:** when the resolver changes the address, `create()` writes one
+  `debug` record with the named and the dialed address. `NullLogger` (the
+  default) discards it.
+- **TLS:** the resolver changes the address that is dialed, not the name the
+  certificate must be issued for. When it changes the host and `TlsConfig` does
+  not set `peerName`, the caller's host stays the TLS peer name (and the SNI
+  value), so a certificate issued for the name the caller used still verifies.
+  An explicit `TlsConfig::peerName` always wins. See
+  [Security and TLS](../guide/security-and-tls.md).
+- **Advertised address:** after the handshake, `getAdvertisedHost()` and
+  `getAdvertisedPort()` return the address the broker advertises. To connect
+  there, map the caller's address with a resolver — the client does not follow
+  it on its own.
+
+This address resolver is not the super-stream partition resolver. The partition
+resolver ([RoutingStrategy](super-stream-producer.md#routing-strategies),
+`HashRoutingStrategy`, `KeyRoutingStrategy`) decides which partition of a super
+stream a message is published to. The address resolver decides which broker
+address the initial socket connects to.
 
 ### Deliver frames need their own cap
 
@@ -1344,6 +1410,65 @@ if (isset($ranges[KeyEnum::PUBLISH->value])) {
     echo "Publish up to v{$ranges[KeyEnum::PUBLISH->value]->getMaxVersion()}\n";
 }
 ```
+
+---
+
+### getAdvertisedHost()
+
+The host the broker advertised in its Open response (`advertised_host`).
+
+```php
+public function getAdvertisedHost(): ?string;
+```
+
+The value comes from the handshake of `create()`. A broker behind a load
+balancer can name the address a client should use for later connections; the
+library reads the value and does not follow it on its own. Pass it to a later
+`create(addressResolver: ...)` when the connection should go there — see
+[Address resolver](#address-resolver). This is not the super-stream partition
+resolver.
+
+#### Parameters
+
+None
+
+#### Return Value
+
+`?string` — the advertised host, or `null` when the broker sent none.
+
+#### Example
+
+```php
+$host = $connection->getAdvertisedHost();
+$port = $connection->getAdvertisedPort();
+if ($host !== null && $port !== null) {
+    echo "The broker advertises {$host}:{$port}\n";
+}
+```
+
+---
+
+### getAdvertisedPort()
+
+The port the broker advertised in its Open response (`advertised_port`).
+
+```php
+public function getAdvertisedPort(): ?int;
+```
+
+The broker sends the port as a decimal string; this getter returns it as an
+`int`. It returns `null` when the property is absent, is not one to five decimal
+digits, or is outside 1..65535, exactly like
+[`OpenResponseV1::getAdvertisedPort()`](open-response.md#getadvertisedport).
+
+#### Parameters
+
+None
+
+#### Return Value
+
+`?int` — the advertised port, or `null` when the broker sent none or an
+unusable value.
 
 ---
 

@@ -63,6 +63,38 @@ class TlsConfigTest extends TestCase
         self::assertFalse($context['ssl']['verify_peer_name']);
     }
 
+    public function testWithPeerNameReturnsACopyThatKeepsEveryOtherField(): void
+    {
+        $config = new TlsConfig(
+            cafile: '/ca.pem',
+            localCert: '/client.pem',
+            localPk: '/client-key.pem',
+            passphrase: 'secret',
+            verifyPeer: false,
+            verifyPeerName: false,
+        );
+
+        $changed = $config->withPeerName('broker.example');
+
+        self::assertNotSame($config, $changed);
+        self::assertNull($config->peerName, 'the original config is immutable');
+        self::assertSame('broker.example', $changed->peerName);
+        self::assertSame('/ca.pem', $changed->cafile);
+        self::assertSame('/client.pem', $changed->localCert);
+        self::assertSame('/client-key.pem', $changed->localPk);
+        self::assertSame('secret', $changed->getPassphrase());
+        self::assertFalse($changed->verifyPeer);
+        self::assertFalse($changed->verifyPeerName);
+    }
+
+    public function testWithPeerNameReturnsTheSameInstanceWhenTheNameMatches(): void
+    {
+        $config = new TlsConfig(peerName: 'broker.example');
+
+        self::assertSame($config, $config->withPeerName('broker.example'));
+        self::assertNull($config->withPeerName(null)->peerName, 'null clears the peer name');
+    }
+
     public function testJsonEncodeOmitsPassphrase(): void
     {
         $json = (string) json_encode(new TlsConfig(localPk: '/k.pem', passphrase: 'example-passphrase'));

@@ -610,6 +610,31 @@ interface ConnectionInterface
     public function getSupportedCommandVersions(): array;
 
     /**
+     * The host the broker advertised in its Open response (`advertised_host`).
+     *
+     * A broker behind a load balancer can name the address a client should use
+     * for later connections. The library reads the value during the handshake
+     * of {@see \CrazyGoat\RabbitStream\Client\Connection::create()} and never
+     * follows it on its own: pass it to a later `create(addressResolver: ...)`
+     * when the connection should go there. This is not the super-stream
+     * partition resolver.
+     *
+     * @return string|null The advertised host, or null when the broker sent none.
+     */
+    public function getAdvertisedHost(): ?string;
+
+    /**
+     * The port the broker advertised in its Open response (`advertised_port`).
+     *
+     * The broker sends the port as a decimal string; this returns it as an
+     * `int`, or null when the property is absent or outside 1..65535.
+     *
+     * @return int|null The advertised port, or null when the broker sent none or an
+     *                  unusable value.
+     */
+    public function getAdvertisedPort(): ?int;
+
+    /**
      * Store the offset for a named consumer on a stream.
      *
      * This is a one-way command: the protocol defines no StoreOffset response,

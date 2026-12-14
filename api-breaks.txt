@@ -1,1 +1,4 @@
+M|CrazyGoat\RabbitStream\Client\Connection::create optional $addressResolver appended for 2.0.0 (#914)
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::getAdvertisedHost interface method added for 2.0.0 (#914)
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::getAdvertisedPort interface method added for 2.0.0 (#914)
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::resolveOffsetSpec interface method added for 2.0.0 (#922)

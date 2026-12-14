@@ -41,6 +41,35 @@ final class TlsConfig implements \JsonSerializable
     }
 
     /**
+     * Return a copy with another TLS peer name, or this instance when the name does not change.
+     *
+     * Used by the address resolver of Connection::create() to keep the caller's
+     * host as the peer name when the resolver changes the address that is dialed
+     * (GitHub #914). Every other field, including the private-key passphrase,
+     * is kept, and the passphrase stays private: read it with getPassphrase().
+     *
+     * @param string|null $peerName Host name for the SNI extension and the certificate
+     *                              check, or null to fall back to the dialed host.
+     * @return self A copy with $peerName; the same instance when it already matches.
+     */
+    public function withPeerName(?string $peerName): self
+    {
+        if ($peerName === $this->peerName) {
+            return $this;
+        }
+
+        return new self(
+            cafile: $this->cafile,
+            localCert: $this->localCert,
+            localPk: $this->localPk,
+            passphrase: $this->getPassphrase(),
+            peerName: $peerName,
+            verifyPeer: $this->verifyPeer,
+            verifyPeerName: $this->verifyPeerName,
+        );
+    }
+
+    /**
      * Return the configuration fields with the private-key passphrase masked.
      *
      * @return array<string, bool|string|null>

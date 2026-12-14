@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Client;
 use Composer\InstalledVersions;
 use CrazyGoat\RabbitStream\Client\Routing\HashRoutingStrategy;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
+use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
 use CrazyGoat\RabbitStream\Contract\ConnectionInterface;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
@@ -109,6 +110,8 @@ class Connection implements ConnectionInterface
     private function __construct(
         private readonly StreamConnection $streamConnection,
         private readonly LoggerInterface $logger,
+        private readonly ?string $advertisedHost = null,
+        private readonly ?int $advertisedPort = null,
     ) {
     }
 
@@ -158,10 +161,20 @@ class Connection implements ConnectionInterface
      * @param int|null $initialFrameMax Max frame size allowed before Open completes; `null`
      *                                 uses StreamConnection::DEFAULT_INITIAL_FRAME_SIZE, `0`
      *                                 disables the client-side pre-Open check.
+     * @param AddressResolverInterface|null $addressResolver Maps the address the caller named to
+     *                                 the address to dial for this connection; `null` (default)
+     *                                 dials $host:$port unchanged. Called once, before the socket
+     *                                 opens, and never for a redirect: the connection dials one
+     *                                 address. Not used when $streamConnection is supplied. A TLS
+     *                                 peer name stays $host unless $tls sets its own; see
+     *                                 {@see dialTlsConfig()}. An exception it throws propagates to
+     *                                 the caller unchanged, before the socket is opened.
      * @return self A fully established and authenticated connection.
      * @throws InvalidArgumentException If $requestedFrameMax, $requestedHeartbeat,
-     *                                 $maxDeliverFrameSize or $initialFrameMax is negative, or
-     *                                 $socketTimeout is not greater than 0.
+     *                                 $maxDeliverFrameSize or $initialFrameMax is negative,
+     *                                 $socketTimeout is not greater than 0, or $addressResolver
+     *                                 returns something other than a non-empty host and a port
+     *                                 between 1 and 65535.
      * @throws ConnectionException If the TCP connection cannot be established, or a read
      *                                 or write fails during the handshake.
      * @throws AuthenticationException If the server does not offer the PLAIN mechanism.
@@ -191,6 +204,7 @@ class Connection implements ConnectionInterface
         ?float $socketTimeout = null,
         #[\SensitiveParameter] ?TlsConfig $tls = null,
         ?int $initialFrameMax = null,
+        ?AddressResolverInterface $addressResolver = null,
     ): self {
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
             throw new InvalidArgumentException('requestedFrameMax must not be negative');
@@ -212,13 +226,14 @@ class Connection implements ConnectionInterface
         $serializer ??= new PhpBinarySerializer();
 
         if (!$streamConnection instanceof \CrazyGoat\RabbitStream\StreamConnection) {
+            [$dialHost, $dialPort] = self::resolveDialAddress($addressResolver, $host, $port, $logger);
             $streamConnection = new StreamConnection(
-                $host,
-                $port,
+                $dialHost,
+                $dialPort,
                 $logger,
                 $serializer,
                 $socketTimeout ?? StreamConnection::DEFAULT_SOCKET_TIMEOUT,
-                $tls,
+                self::dialTlsConfig($tls, $host, $dialHost),
             );
             $streamConnection->connect();
         }
@@ -333,7 +348,112 @@ class Connection implements ConnectionInterface
             $streamConnection->setCommandVersions([]);
         }
 
-        return new self($streamConnection, $logger);
+        return new self(
+            $streamConnection,
+            $logger,
+            $openResponse->getAdvertisedHost(),
+            $openResponse->getAdvertisedPort(),
+        );
+    }
+
+    /**
+     * The address to dial, after the optional address resolver has run.
+     *
+     * The resolver runs exactly once and only for the initial connection: the
+     * client may only ever open one socket, and nothing in this library follows
+     * a broker redirect at runtime. An identity result is accepted; the mapping
+     * is logged at debug level only when it changes the address, so a resolver
+     * that is a no-op stays silent.
+     *
+     * @param AddressResolverInterface|null $addressResolver Resolver to run; `null` keeps the address.
+     * @param string $host Host the caller named.
+     * @param int $port Port the caller named.
+     * @param LoggerInterface $logger Logger for the mapping record.
+     * @return array{string, int} Host and port to dial, in that order.
+     * @throws InvalidArgumentException If the resolver returns something other than a
+     *                                 non-empty host and a port between 1 and 65535.
+     */
+    private static function resolveDialAddress(
+        ?AddressResolverInterface $addressResolver,
+        string $host,
+        int $port,
+        LoggerInterface $logger,
+    ): array {
+        $resolution = $addressResolver?->resolve($host, $port);
+        if ($resolution === null) {
+            return [$host, $port];
+        }
+
+        [$dialHost, $dialPort] = self::validatedResolution($resolution);
+
+        if ($dialHost !== $host || $dialPort !== $port) {
+            $logger->debug('Address resolver mapped the connection target', [
+                'host' => $host,
+                'port' => $port,
+                'dialHost' => $dialHost,
+                'dialPort' => $dialPort,
+            ]);
+        }
+
+        return [$dialHost, $dialPort];
+    }
+
+    /**
+     * Check what a resolver returned before the socket is opened.
+     *
+     * A resolver is application code, so the `array{string, int}` return type of
+     * {@see AddressResolverInterface::resolve()} is a promise that this method
+     * turns into a guarantee. Validating here — rather than handing a bad value
+     * to stream_socket_client() and reporting its warning as a connect failure
+     * — names the resolver as the source of the problem.
+     *
+     * @param mixed $resolution Value the resolver returned.
+     * @return array{string, int} The validated host and port.
+     * @throws InvalidArgumentException If the value is not a list of a non-empty string and a
+     *                                 port between 1 and 65535.
+     */
+    private static function validatedResolution(mixed $resolution): array
+    {
+        $dialHost = is_array($resolution) ? ($resolution[0] ?? null) : null;
+        $dialPort = is_array($resolution) ? ($resolution[1] ?? null) : null;
+
+        if (!is_string($dialHost) || $dialHost === '') {
+            throw new InvalidArgumentException(
+                'The address resolver must return a non-empty host as the first element'
+            );
+        }
+        if (!is_int($dialPort) || $dialPort < 1 || $dialPort > 65535) {
+            throw new InvalidArgumentException(
+                'The address resolver must return a port between 1 and 65535 as the second element'
+            );
+        }
+
+        return [$dialHost, $dialPort];
+    }
+
+    /**
+     * The TLS options that dial the resolved address.
+     *
+     * The resolver changes the address that is dialed, not the name the
+     * certificate must be issued for. PHP verifies the certificate against the
+     * peer name, which defaults to the host it dials — the resolved one. When
+     * the resolver changes the host and the caller did not choose a peer name,
+     * the caller's host therefore becomes the peer name (and, as with an
+     * explicit TlsConfig::$peerName, the SNI value — GitHub #929), so a
+     * certificate issued for the name the caller asked for still verifies.
+     *
+     * @param TlsConfig|null $tls Caller's TLS options, or `null` for plaintext.
+     * @param string $host Host the caller named.
+     * @param string $dialHost Host that is actually dialed.
+     * @return TlsConfig|null Options to dial with; the same instance when nothing changes.
+     */
+    private static function dialTlsConfig(?TlsConfig $tls, string $host, string $dialHost): ?TlsConfig
+    {
+        if ($dialHost === $host || $tls?->peerName !== null) {
+            return $tls;
+        }
+
+        return $tls?->withPeerName($host);
     }
 
     /**
@@ -974,6 +1094,39 @@ class Connection implements ConnectionInterface
     public function getSupportedCommandVersions(): array
     {
         return $this->streamConnection->getCommandVersions();
+    }
+
+    /**
+     * The host the broker advertised in its Open response (`advertised_host`).
+     *
+     * The value comes from the handshake of {@see create()}. A broker behind a
+     * load balancer can use it to name the address a client should use for
+     * later connections; this library does not follow it on its own. To connect
+     * there next time, map the caller's address with an
+     * {@see AddressResolverInterface} — see the connection guide. This is not
+     * the super-stream partition resolver.
+     *
+     * @return string|null The advertised host, or null when the broker sent none.
+     */
+    public function getAdvertisedHost(): ?string
+    {
+        return $this->advertisedHost;
+    }
+
+    /**
+     * The port the broker advertised in its Open response (`advertised_port`).
+     *
+     * The value comes from the handshake of {@see create()}; the broker sends it
+     * as a decimal string and this getter returns it as an `int`. A broker
+     * behind a load balancer can use it to name the address a client should use
+     * for later connections; this library does not follow it on its own.
+     *
+     * @return int|null The advertised port, or null when the broker sent none or a
+     *                  value outside 1..65535.
+     */
+    public function getAdvertisedPort(): ?int
+    {
+        return $this->advertisedPort;
     }
 
     /**
