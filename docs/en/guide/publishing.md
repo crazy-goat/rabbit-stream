@@ -615,7 +615,7 @@ the same recovery, which covers the case where the `MetadataUpdate` was missed.
 ## See Also
 
 - [Basic Producer Example](../examples/basic-producer.md)
-- [Named Producer Deduplication](../examples/named-producer-deduplication.md)
+- [Named Producer Resume](../examples/named-producer-resume.md)
 - [Low-Level Protocol](../examples/low-level-protocol.md)
 - [Publish Flow Diagram](../../assets/diagrams/publish-flow.md)
 - [Producer API Reference](../api-reference/producer.md)

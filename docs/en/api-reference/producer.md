@@ -830,6 +830,6 @@ function publishWithRetry($connection, $stream, $message, $maxRetries = 3) {
 
 - [Publishing Guide](../guide/publishing.md)
 - [Basic Producer Example](../examples/basic-producer.md)
-- [Named Producer Deduplication](../examples/named-producer-deduplication.md)
+- [Named Producer Resume](../examples/named-producer-resume.md)
 - [Connection API Reference](connection.md) (if available)
 - [ResponseCodeEnum](../../../src/Enum/ResponseCodeEnum.php)

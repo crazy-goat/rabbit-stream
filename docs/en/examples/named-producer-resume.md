@@ -1,9 +1,9 @@
-# Named Producer Deduplication Example
+# Named Producer Resume Example
 
-This example demonstrates how named producers avoid duplicate messages across a
-process restart in RabbitMQ Streams. The broker stores the highest confirmed
-publishing ID per producer name, and the client resumes from it — so a restart
-continues the sequence instead of replaying it.
+This example demonstrates how a named producer resumes its publishing sequence
+across a process restart in RabbitMQ Streams. The broker stores the highest
+confirmed publishing ID per producer name, and the client resumes above it — so
+a restart continues the sequence instead of replaying it.
 
 ## Overview
 
@@ -14,10 +14,11 @@ stored. A named producer solves this by:
 2. Querying the broker's last confirmed publishing ID for that name on creation
 3. Continuing from that ID + 1, so the broker never sees an ID it already stored
 
-The broker also ignores any publish whose ID is `≤` the stored sequence for the
-name. The current high-level `Producer` API always advances IDs monotonically
-and starts above the stored sequence, so it cannot deliberately re-send an old
-ID. See [How Deduplication Works](#how-deduplication-works) below.
+This page shows resume only. Broker-side deduplication — re-publishing a message
+with an ID at or below the stored sequence and having the broker drop it — is a
+different mechanism, not shown here. The high-level `Producer` API assigns
+publishing IDs itself and always starts above the stored sequence, so it cannot
+deliberately re-send an old ID. See [How Resume Works](#how-resume-works) below.
 
 ## Complete Working Example
 
@@ -32,7 +33,7 @@ use CrazyGoat\RabbitStream\Client\Connection;
 require_once __DIR__ . '/../vendor/autoload.php';
 
 /**
- * Named Producer Deduplication Example
+ * Named Producer Resume Example
  *
  * Demonstrates:
  * - Creating a named producer
@@ -40,8 +41,12 @@ require_once __DIR__ . '/../vendor/autoload.php';
  * - Simulating a process restart (disconnect/reconnect)
  * - Resuming from the broker's stored sequence instead of replaying
  * - Why the broker never sees a duplicate publishing ID from this client
+ *
+ * The broker's deduplication rule (drop a publish whose ID is at or below the
+ * stored sequence) is a different mechanism and is not shown here: the client
+ * always resumes above the stored sequence, so it never re-sends an old ID.
  */
-class NamedProducerDeduplicationExample
+class NamedProducerResumeExample
 {
     private string $producerName = 'order-producer';
     private string $streamName = 'orders-stream';
@@ -57,7 +62,7 @@ class NamedProducerDeduplicationExample
 
     public function run(): void
     {
-        echo "=== Named Producer Deduplication Example ===\n\n";
+        echo "=== Named Producer Resume Example ===\n\n";
 
         // Phase 1: Initial connection and publishing
         echo "PHASE 1: Initial Connection\n";
@@ -204,11 +209,11 @@ class NamedProducerDeduplicationExample
 }
 
 // Run the example
-$example = new NamedProducerDeduplicationExample();
+$example = new NamedProducerResumeExample();
 $example->run();
 ```
 
-## How Deduplication Works
+## How Resume Works
 
 ### Publishing ID Assignment
 
@@ -253,11 +258,10 @@ $producer2->send("Order #6 (new)"); // ID: 6
 
 The API has no way to choose a publishing ID or reset the counter, so an
 application cannot deliberately re-send an ID that the broker has already
-stored. The broker's deduplication rule — *ignore a publish whose ID is `≤` the
-stored sequence* — is what makes the automatic resume safe: if a client reconnects
-and continues the same numbering, the broker drops anything it already has. With
-the current high-level API that rule is not reachable by hand; the guarantee you
-get is that a restart **resumes** rather than **replays**.
+stored. The broker also ignores a publish whose ID is `≤` its stored sequence;
+that rule is what makes broker-side deduplication safe, but the high-level API
+does not reach it. The guarantee you get here is that a restart **resumes**
+rather than **replays**.
 
 ## Key Methods
 
@@ -312,7 +316,7 @@ Process 2:
   └──────────────────┘
 
 Key Points:
-• Deduplication state is per-producer-name, not per-connection
+• The stored sequence is per producer name, not per connection
 • The server tracks the last confirmed ID for each named producer
 • The client resumes at stored ID + 1; it never replays old IDs
 • Different producer names have independent state
@@ -413,8 +417,8 @@ $connection->close();
 $producer2->send("Order #3 (retry)");
 ```
 
-To avoid duplicates, resume from `querySequence()` and only send messages that
-have not been confirmed yet; do not resend already-stored messages.
+To resume safely, create the producer with the same name and send only messages
+that have not been confirmed yet; do not resend already-stored messages.
 
 ## Running the Example
 
@@ -430,13 +434,13 @@ docker exec rabbitmq-stream rabbitmq-plugins enable rabbitmq_stream
 
 2. Run the example:
 ```bash
-php examples/named_producer_deduplication.php
+php examples/named_producer_resume.php
 ```
 
 ## Expected Output
 
 ```
-=== Named Producer Deduplication Example ===
+=== Named Producer Resume Example ===
 
 PHASE 1: Initial Connection
 ----------------------------------------
@@ -507,7 +511,7 @@ Confirmed messages:
 The IDs above assume a **fresh** `orders-stream` (the first run against the
 broker). If the stream already has a stored sequence for `order-producer`, the
 constructor resumes above it and the printed IDs will be higher — that is the
-deduplication behaviour this example demonstrates.
+resume behaviour this example demonstrates.
 
 ## See Also
 

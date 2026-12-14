@@ -302,6 +302,6 @@ Failed: 0
 
 ## Next Steps
 
-- Learn about [Named Producer Deduplication](named-producer-deduplication.md)
+- Learn about [Named Producer Resume](named-producer-resume.md)
 - Explore the [Publishing Guide](../guide/publishing.md)
 - See the [Producer API Reference](../api-reference/producer.md)

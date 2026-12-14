@@ -57,7 +57,7 @@ Welcome to the RabbitStream documentation! RabbitStream is a PHP library impleme
 - [Basic Consumer](en/examples/basic-consumer.md) - Simple message consumption
 - [Consumer Auto-Commit](en/examples/consumer-auto-commit.md) - Automatic offset management
 - [Stream Management](en/examples/stream-management.md) - Creating and deleting streams
-- [Named Producer Deduplication](en/examples/named-producer-deduplication.md) - Message deduplication
+- [Named Producer Resume](en/examples/named-producer-resume.md) - Resuming a publish sequence after a restart
 - [Offset Resume](en/examples/offset-resume.md) - Resuming from a specific offset
 - [Super Stream Routing](en/examples/super-stream-routing.md) - Working with partitioned streams
 - [Low-Level Protocol](en/examples/low-level-protocol.md) - Direct protocol usage
