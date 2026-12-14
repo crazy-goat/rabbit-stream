@@ -17,7 +17,7 @@ $connection = Connection::create(
     password: 'guest',
 );
 
-// Resume from last stored offset, auto-commit every 1000 messages
+// Auto-commit the last processed offset every 1000 messages
 $consumer = $connection->createConsumer(
     'my-stream',
     offset: OffsetSpec::first(),

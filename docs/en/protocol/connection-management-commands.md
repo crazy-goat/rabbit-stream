@@ -48,9 +48,11 @@ runs the callback registered with `onHeartbeat()`, if any.
 
 The client also sends its own heartbeats. While a library call waits for data, the client
 sends a Heartbeat frame when it wrote nothing to the server for one heartbeat interval.
-The client closes the connection after two heartbeat intervals without inbound data.
-If the connection-lost handlers return normally, the client throws `ConnectionException`.
-If a connection-lost handler throws an exception, that exception can reach the caller instead.
+The client closes the connection after two heartbeat intervals without inbound data and
+then throws `ConnectionException`. If a connection-lost handler throws, the exception is
+logged at error level and does not replace that `ConnectionException`; it is available as
+`getPrevious()`, because the missed-heartbeat close is one of the transport failures the
+client raises itself (#979).
 
 Your application code never sees heartbeat frames - they are handled internally. To
 observe them, register a callback (it runs after each echo):
@@ -175,11 +177,12 @@ internal handler. The handler reads the correlation ID, the closing code and the
 reason, and stores the code and the reason. It sends a `CloseResponse` (`0x8016`) with the
 server's correlation ID and response code `0x0001` (OK), and then closes the socket.
 
-If the connection-lost handlers return normally, `readMessage()` and `request()`
-throw `ConnectionException`, and `readLoop()` returns.
+`readMessage()` and `request()` throw `ConnectionException`, and `readLoop()` returns.
 This `ConnectionException` gives the closing code and the reason through `getServerCloseCode()`
 and `getServerCloseReason()` (see "Handle Server-Initiated Closes" under Best Practices below).
-If a connection-lost handler throws an exception, that exception can reach the caller instead.
+If a connection-lost handler throws, the exception is logged at error level and does not
+replace the `ConnectionException` described above; after `readLoop()` returns, the next
+operation on the closed connection reports the closing code and reason (#979).
 
 **Reasons for Server-Initiated Close:**
 - Administrator forced close

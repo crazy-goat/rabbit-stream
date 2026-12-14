@@ -101,7 +101,7 @@ while (true) {
         // getStream() names the partition this message was delivered from —
         // offset tracking is per-partition, so store against that name.
         echo "[{$message->getStream()}] offset={$message->getOffset()} {$message->getBody()}\n";
-        $consumer->storeOffset($message->getStream(), $message->getOffset() + 1);
+        $consumer->storeOffset($message->getStream(), $message->getOffset());
     }
 }
 ```

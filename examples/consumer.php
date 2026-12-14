@@ -52,7 +52,8 @@ while ($running) {
 echo "Consumed {$count} messages.\n";
 
 if (isset($msg)) {
-    $consumer->storeOffset($msg->getOffset() + 1);
+    // Store the offset of the last processed message (resume at stored + 1).
+    $consumer->storeOffset($msg->getOffset());
 }
 $consumer->close();
 $connection->close();

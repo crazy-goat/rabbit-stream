@@ -48,7 +48,8 @@ while ($running) {
             throw new LogicException('A super stream message should include its partition name.');
         }
         echo "partition={$partition} offset={$msg->getOffset()} body=" . print_r($msg->getBody(), true) . "\n";
-        $consumer->storeOffset($partition, $msg->getOffset() + 1);
+        // The stored value is the offset of the last processed message.
+        $consumer->storeOffset($partition, $msg->getOffset());
         $count++;
     }
 

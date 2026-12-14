@@ -202,6 +202,60 @@ class ProducerTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    /**
+     * GitHub #979: the ConnectionException is the exception the caller
+     * reconnects on. A lost-publish callback that throws must not replace it,
+     * and every lost id must still reach the callback (GitHub #919).
+     */
+    public function testWaitForConfirmsThrowsConnectionExceptionWhenLostCallbackThrows(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+
+        $connectionException = new ConnectionException('connection lost');
+        $connection->expects($this->any())->method('isConnected')->willReturn(false);
+        $connection->expects($this->once())
+            ->method('readLoop')
+            ->willThrowException($connectionException);
+
+        /** @var string[] $seen */
+        $seen = [];
+        $logger = new RecordingLogger();
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
+                $seen[] = $status->getPublishingId() . ':' . ($status->isConfirmed() ? 'ok' : 'lost');
+                if ($status->getPublishingId() === 1) {
+                    throw new \RuntimeException('lost publish callback failed');
+                }
+            },
+            logger: $logger,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+
+        try {
+            $producer->waitForConfirms(timeout: 1.0);
+            self::fail('The ConnectionException must reach the caller.');
+        } catch (ConnectionException $exception) {
+            self::assertSame(
+                $connectionException,
+                $exception,
+                'the original ConnectionException must be rethrown, not the callback exception'
+            );
+        }
+
+        self::assertSame(['0:lost', '1:lost', '2:lost'], $seen, 'every lost id must reach onConfirm');
+        self::assertSame(0, $producer->getPendingConfirms());
+        self::assertSame(3, $producer->getLostConfirmCount());
+        $errorMessages = $logger->errorMessages();
+        self::assertCount(1, $errorMessages);
+        self::assertStringContainsString('Lost publish callback failed', $errorMessages[0]);
+    }
+
     public function testSendBatchCreatesSingleRequestWithMultipleMessages(): void
     {
         $connection = $this->createProducerStreamConnectionMock();
@@ -1118,6 +1172,57 @@ class ProducerTest extends TestCase
         $this->assertSame(1, $published);
     }
 
+    public function testRedeclareAppliesTheMigrationSequenceFloor(): void
+    {
+        $metadataHandlers = new CapturedClosures();
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('registerConnectionLostHandler');
+        $connection->expects($this->any())
+            ->method('registerMetadataUpdateHandler')
+            ->willReturnCallback(
+                function (string $stream, string $id, \Closure $handler) use ($metadataHandlers): void {
+                    $metadataHandlers->add($handler);
+                }
+            );
+        $connection->expects($this->any())
+            ->method('request')
+            ->willReturnCallback(function (object $request): object {
+                if ($request instanceof QueryPublisherSequenceRequestV1) {
+                    return QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 1,
+                        'sequence' => 0,
+                    ]);
+                }
+                return new \stdClass();
+            });
+        $connection->expects($this->any())->method('sendMessage');
+
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            'partition-producer',
+            sequenceFloor: 41,
+        );
+        $producer->send('before');
+        $this->assertSame(42, $producer->getLastPublishingId(), 'The constructor applies the floor');
+
+        $metadataHandlers->at()(
+            new MetadataUpdateResponseV1(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, 'test-stream')
+        );
+        // The mock answers the plain-name query with 0 again, so only the floor
+        // can keep the next id above it.
+        $producer->send('after');
+
+        $this->assertSame(1, $producer->getRedeclareCount());
+        $this->assertSame(
+            42,
+            $producer->getLastPublishingId(),
+            'The re-declare path applies the floor again when the plain sequence is 0'
+        );
+    }
+
     public function testMetadataUpdateReportsUnconfirmedMessagesAsFailed(): void
     {
         [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();
@@ -1512,6 +1617,88 @@ class ProducerTest extends TestCase
         $this->assertStringContainsString('test-stream', $warnings[0]);
     }
 
+    public function testCloseDrainTimeoutReportsEveryUnconfirmedPublishThroughOnConfirm(): void
+    {
+        // GitHub #989: the drain timeout counted and logged the stranded ids but
+        // never called onConfirm, so an application that only listens to the
+        // callback never learned that those publishes had no result.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        // The broker never answers: every readLoop() slot times out.
+        $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $logger = new RecordingLogger();
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            logger: $logger,
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+
+        $producer->close();
+
+        $this->assertCount(3, $statuses, 'every stranded publish must get exactly one result');
+        $seen = [];
+        foreach ($statuses as $status) {
+            $seen[] = $status->getPublishingId();
+            $this->assertFalse($status->isConfirmed(), 'a stranded publish must be reported as failed');
+            $this->assertSame(
+                Producer::DRAIN_TIMEOUT_ERROR_CODE,
+                $status->getErrorCode(),
+                'the drain timeout needs its own client-side error code'
+            );
+        }
+        $this->assertSame([0, 1, 2], $seen, 'each stranded id must be reported exactly once');
+        $this->assertSame(3, $producer->getLostConfirmCount(), 'the stranded ids are counted once');
+        $this->assertSame(
+            3,
+            $producer->getPendingConfirms(),
+            'the stranded ids stay visible in getPendingConfirms() (#989)'
+        );
+        $this->assertCount(1, $logger->warningMessages(), 'the drain timeout still emits one warning');
+    }
+
+    public function testCloseDrainTimeoutKeepsReportingAfterAThrowingCallback(): void
+    {
+        // #919: a throwing onConfirm must not skip the other ids. Unlike the
+        // connection-loss paths, close() must not rethrow here, because the
+        // drain timeout itself is not an error of the DeletePublisher exchange.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
+
+        /** @var list<int|null> $seen */
+        $seen = [];
+        $logger = new RecordingLogger();
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$seen): void {
+                $seen[] = $status->getPublishingId();
+                throw new \RuntimeException('user callback failed');
+            },
+            logger: $logger,
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+
+        $producer->close();
+
+        $this->assertSame([0, 1, 2], $seen, 'a throwing callback must not skip the other stranded ids');
+        $this->assertSame(3, $producer->getLostConfirmCount());
+        $this->assertCount(3, $logger->errorMessages(), 'each failed callback must be logged');
+    }
+
     public function testDrainTimeoutWarningContextIsBounded(): void
     {
         // F1 review round 1: in fire-and-forget mode (maxPendingConfirms: 0)
@@ -1663,6 +1850,75 @@ class ProducerTest extends TestCase
         }
 
         $this->assertCount(3, $statuses, 'Closing after loss must not report ids twice');
+    }
+
+    /**
+     * GitHub #979: over a real socket pair, a lost-publish callback that throws
+     * must not hide the ConnectionException waitForConfirms() has to surface,
+     * and the callback must still run for every lost id (GitHub #919).
+     */
+    public function testRealConnectionLossKeepsConnectionExceptionWhenLostCallbackThrows(): void
+    {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertNotFalse($pair);
+        [$server, $client] = $pair;
+        stream_set_blocking($client, false);
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
+        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+
+        // DeclarePublisher response read synchronously by the Producer constructor.
+        fwrite($server, pack('N', 10) . pack('nnNn', 0x8001, 1, 1, 0x0001));
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $logger = new RecordingLogger();
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+                throw new \RuntimeException('lost publish callback failed');
+            },
+            logger: $logger,
+        );
+        $producer->send('a');
+        $producer->send('b');
+
+        // The loss reaches readLoop() through the read path, which runs the
+        // connection-lost handler; its exception must stay the callback's.
+        fclose($server);
+
+        try {
+            $producer->waitForConfirms(2.0);
+            self::fail('waitForConfirms() must surface the lost connection');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('connection closed by peer', $exception->getMessage());
+            $previous = $exception->getPrevious();
+            self::assertInstanceOf(\RuntimeException::class, $previous);
+            self::assertSame('lost publish callback failed', $previous->getMessage());
+        }
+
+        self::assertCount(2, $statuses);
+        foreach ($statuses as $status) {
+            self::assertFalse($status->isConfirmed());
+            self::assertSame(Producer::CONNECTION_LOST_ERROR_CODE, $status->getErrorCode());
+        }
+        self::assertSame(0, $producer->getPendingConfirms());
+        self::assertSame(2, $producer->getLostConfirmCount());
+        self::assertContains(
+            'Lost publish callback failed',
+            $logger->errorMessages(),
+            'the callback exception must be logged'
+        );
+
+        try {
+            $producer->close();
+        } catch (ConnectionException) {
+            // DeletePublisher cannot be sent after the peer has closed.
+        }
     }
 
     public function testConnectionCloseNotifiesProducersAndRemovesOnlyTheirPendingIds(): void

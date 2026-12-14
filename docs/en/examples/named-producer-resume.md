@@ -263,6 +263,24 @@ that rule is what makes broker-side deduplication safe, but the high-level API
 does not reach it. The guarantee you get here is that a restart **resumes**
 rather than **replays**.
 
+### Super Streams
+
+A named super-stream producer uses the same plain name on every partition, so
+each partition keeps its own sequence under that name — the same convention as
+the Java, .NET and Node clients:
+
+```php
+$producer = $connection->createSuperStreamProducer('orders', name: 'order-service');
+// 'orders-0' and 'orders-1' each store their sequence under 'order-service'.
+```
+
+1.x used the derived name `"{$name}-{$partition}"`. Every time a partition's
+`Producer` is created — on the first start after the upgrade and on later
+starts — it reads that old sequence as well and continues above the higher of
+the two, so a restart across the upgrade does not reuse publishing IDs. The
+read only raises IDs and is skipped when the derived name would exceed 255
+bytes; stop 1.x producers before starting 2.0.0 ones.
+
 ## Key Methods
 
 ### querySequence()

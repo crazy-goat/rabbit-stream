@@ -59,14 +59,13 @@ class ConsumerTest extends E2ETestCase
         $first->close();
         $this->assertCount(3, $received);
 
-        // The stored offset is the resume point, so it goes straight into
-        // OffsetSpec::offset() — which is inclusive. Storing the last consumed
-        // offset instead handed the third message out a second time (#396).
+        // The stored offset is the last processed one, so a resume subscribes
+        // one past it: OffsetSpec::offset() is inclusive (#930).
         $stored = $connection->queryOffset($consumerName, $this->streamName);
         $this->assertNotNull($stored);
         $second = $connection->createConsumer(
             $this->streamName,
-            OffsetSpec::offset($stored),
+            OffsetSpec::offset($stored + 1),
             name: $consumerName
         );
         $redelivered = $second->read(timeout: 1.0);
@@ -206,11 +205,9 @@ class ConsumerTest extends E2ETestCase
         // Close should store the resume point
         $consumer->close();
 
-        // Query offset — the stored value is the NEXT offset to consume, so a
-        // consumer resuming with OffsetSpec::offset() (inclusive) does not get
-        // the last processed message again (#396).
+        // Close stores the LAST processed offset (#930).
         $storedOffset = $this->connection->queryOffset($consumerName, $this->streamName);
-        $this->assertSame($lastOffset + 1, $storedOffset, 'Stored offset must be lastConsumed + 1');
+        $this->assertSame($lastOffset, $storedOffset, 'Stored offset must be the last processed offset');
     }
 
     public function testNoAutoCommitOnCloseDoesNotStoreOffset(): void

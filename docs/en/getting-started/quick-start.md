@@ -99,9 +99,10 @@ foreach ($messages as $msg) {
     echo "Received [offset={$msg->getOffset()}]: {$body}\n";
 }
 
-// Store offset for potential resume
+// Store the offset of the last processed message for a potential resume
+// (resume with OffsetSpec::offset($stored + 1))
 if (isset($msg)) {
-    $consumer->storeOffset($msg->getOffset() + 1);
+    $consumer->storeOffset($msg->getOffset());
     echo "\nOffset stored: {$msg->getOffset()}\n";
 }
 

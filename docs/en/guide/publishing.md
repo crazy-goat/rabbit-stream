@@ -110,7 +110,7 @@ $stream->sendMessage($request);
 
 ### Closing the Producer
 
-Always close producers when you are done. This frees resources on the server. `close()` drains the unconfirmed publishes. If the connection is lost, or the DeletePublisher request fails, the remaining publishing IDs are reported once through `onConfirm` as failed. They are also included in `getLostConfirmCount()`. These failures use the client-side `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), which is outside the broker response-code range. The outcomes are unknown. Decide whether to resend, based on your delivery guarantees.
+Always close producers when you are done. This frees resources on the server. `close()` drains the unconfirmed publishes, waiting at most `$closeConfirmDrainTimeout` (default `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT`, 2.0 s). If the connection is lost, or the DeletePublisher request fails, the remaining publishing IDs are reported once through `onConfirm` as failed with the client-side `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`). When the drain timeout expires first, the still-unconfirmed IDs are reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`) instead, and they stay in `getPendingConfirms()`. Both codes are outside the broker response-code range, and both paths include the IDs in `getLostConfirmCount()`. The outcomes are unknown. Decide whether to resend, based on your delivery guarantees.
 
 ```php
 $producer->close();
@@ -154,7 +154,7 @@ The `ConfirmationStatus` object provides:
 - `getPublishingId()`: The publishing ID of the message
 - `getErrorCode()`: Error code if the message failed (see [Error Handling](#6-error-handling))
 
-If the callback throws, the library still calls it for every other publishing ID of the same frame. It also calls it for every unconfirmed publish when the connection is lost. The first exception then reaches the code that read the frame, such as `waitForConfirms()` or `readLoop()`.
+If the callback throws, the library still calls it for every other publishing ID of the same frame. It also calls it for every unconfirmed publish when the connection is lost, and for every publish stranded by a `close()` drain timeout. The first exception then reaches the code that read the frame, such as `waitForConfirms()` or `readLoop()`. A callback that throws during a `close()` drain timeout is only logged, so `close()` still returns normally.
 
 ### Blocking Wait for Confirms
 
@@ -182,9 +182,11 @@ which messages to retry. A failed DeletePublisher request in `close()` also
 fails every still-unconfirmed publish, and then `close()` rethrows the request
 exception. The callback's error code is
 `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), a client-side code outside
-the broker's 16-bit response-code range. Already-confirmed or broker-failed IDs
-are not reported again. A warning records the number of lost IDs and a bounded
-prefix; it never logs an unbounded set.
+the broker's 16-bit response-code range. A `close()` drain timeout reports the
+stranded IDs the same way, with `Producer::DRAIN_TIMEOUT_ERROR_CODE`
+(`0x10001`). Already-confirmed or broker-failed IDs are not reported again. A
+warning records the number of lost IDs and a bounded prefix; it never logs an
+unbounded set.
 
 ### Non-blocking Dispatch
 
