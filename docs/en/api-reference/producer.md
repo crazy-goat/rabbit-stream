@@ -327,7 +327,7 @@ try {
 - Frees the publisher ID for reuse
 - Does not close the underlying connection
 - Safe to call multiple times (idempotent)
-- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount) and reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`), and those ids stay in [`getPendingConfirms()`](#getpendingconfirms)
+- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount) and reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`), and those ids stay in [`getPendingConfirms()`](#getpendingconfirms). If the drain itself throws (a malformed frame, a protocol error, or a throwing `onConfirm` callback), `close()` reports the still-unconfirmed IDs once each as failed with `Producer::CLOSE_DRAIN_FAILED_ERROR_CODE` (`0x10002`), counts them in `getLostConfirmCount()`, clears them from `getPendingConfirms()`, and rethrows the drain exception.
 - If the `DeletePublisher` exchange fails, each unconfirmed publish is reported once through `onConfirm` as failed with `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), counted by `getLostConfirmCount()`, and logged in one warning. `close()` then rethrows the exception from the `DeletePublisher` exchange.
 
 ---
@@ -528,6 +528,7 @@ if ($producer->getLostConfirmCount() > 0) {
   the number of affected publishing ids, and a bounded prefix of them (at most
   10 ids in the log context, regardless of how many were outstanding), so
   operators can tell "the broker stopped confirming" from "everything drained".
+- Publishes abandoned because the `close()` drain itself throws are reported with `Producer::CLOSE_DRAIN_FAILED_ERROR_CODE` (`0x10002`), counted here, and removed from `getPendingConfirms()`; `close()` rethrows the drain exception after reporting them.
 - Connection-loss, publisher-loss and failed-`DeletePublisher` ids are reported
   through `onConfirm` as failed and removed from `getPendingConfirms()`. Connection
   loss and a failed `DeletePublisher` use `Producer::CONNECTION_LOST_ERROR_CODE`

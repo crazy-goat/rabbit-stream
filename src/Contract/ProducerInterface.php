@@ -172,6 +172,8 @@ interface ProducerInterface
      * exchange in close(), or a bounded close confirm-drain timeout. Each one is
      * reported through onConfirm as failed; a drain timeout uses
      * Producer::DRAIN_TIMEOUT_ERROR_CODE and leaves the ids in getPendingConfirms().
+     * Publishes abandoned because the close() drain itself threw are reported
+     * with Producer::CLOSE_DRAIN_FAILED_ERROR_CODE and cleared.
      *
      * @return int Cumulative number of publishes reported lost.
      */

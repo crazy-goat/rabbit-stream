@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
@@ -1904,6 +1905,98 @@ class ProducerTest extends TestCase
         $this->assertSame(0, $producer->getPendingConfirms(), 'pendingConfirms must reach 0 after close()');
     }
 
+    public function testCloseReportsInFlightPublishesLostWhenTheDrainThrows(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $frameError = new DeserializationException('malformed PublishConfirm frame');
+        $connection->expects($this->once())->method('readLoop')->willThrowException($frameError);
+
+        /** @var ConfirmationStatus[] $results */
+        $results = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: function (ConfirmationStatus $status) use (&$results): void {
+                $results[] = $status;
+            },
+        );
+        $producer->send('msg1');
+        $producer->send('msg2');
+
+        try {
+            $producer->close();
+            self::fail('close() must rethrow the drain exception.');
+        } catch (DeserializationException $exception) {
+            self::assertSame($frameError, $exception);
+        }
+
+        self::assertCount(2, $results);
+        self::assertSame([0, 1], array_map(
+            static fn (ConfirmationStatus $s): ?int => $s->getPublishingId(),
+            $results
+        ));
+        foreach ($results as $status) {
+            self::assertFalse($status->isConfirmed());
+            self::assertSame(Producer::CLOSE_DRAIN_FAILED_ERROR_CODE, $status->getErrorCode());
+        }
+        self::assertSame(2, $producer->getLostConfirmCount());
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
+
+    public function testCloseReportsRemainingPublishesLostWhenTheConfirmCallbackThrowsDuringTheDrain(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $registeredCallbacks = null;
+        $connection->expects($this->any())->method('registerPublisher')->willReturnCallback(
+            function ($id, $onConfirm, $onError) use (&$registeredCallbacks): void {
+                $registeredCallbacks = ['onConfirm' => $onConfirm, 'onError' => $onError];
+            }
+        );
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->once())->method('readLoop')->willReturnCallback(
+            function () use (&$registeredCallbacks): int {
+                $this->assertNotNull($registeredCallbacks);
+                ($registeredCallbacks['onConfirm'])([0]);
+                return 1;
+            }
+        );
+
+        /** @var ConfirmationStatus[] $results */
+        $results = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: function (ConfirmationStatus $status) use (&$results): void {
+                $results[] = $status;
+                if ($status->isConfirmed()) {
+                    throw new \RuntimeException('user callback failed');
+                }
+            },
+        );
+        $producer->send('msg1');
+        $producer->send('msg2');
+
+        try {
+            $producer->close();
+            self::fail('close() must rethrow the callback exception from the drain.');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('user callback failed', $exception->getMessage());
+        }
+
+        self::assertCount(2, $results);
+        self::assertTrue($results[0]->isConfirmed());
+        self::assertFalse($results[1]->isConfirmed());
+        self::assertSame(1, $results[1]->getPublishingId());
+        self::assertSame(Producer::CLOSE_DRAIN_FAILED_ERROR_CODE, $results[1]->getErrorCode());
+        self::assertSame(1, $producer->getLostConfirmCount());
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
     public function testCloseConfirmsArrivingDuringDeletePublisherExchangeAreNotDropped(): void
     {
         $connection = $this->createProducerStreamConnectionMock();

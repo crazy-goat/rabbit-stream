@@ -69,6 +69,13 @@ class Producer implements ProducerInterface
      * unknown: the broker may or may not have the message.
      */
     public const DRAIN_TIMEOUT_ERROR_CODE = 0x10001;
+    /**
+     * Client-side failure code assigned when the close() drain itself throws
+     * (a malformed frame, a protocol error, or a throwing onConfirm callback)
+     * before the in-flight publishes were confirmed (GitHub #1022). Their outcome
+     * is unknown: the broker may or may not have the message.
+     */
+    public const CLOSE_DRAIN_FAILED_ERROR_CODE = 0x10002;
     public const DEFAULT_REDECLARE_TIMEOUT = 5.0;
     public const DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT = 2.0;
     private const DEFAULT_BACKPRESSURE_TIMEOUT = 30.0;
@@ -868,6 +875,11 @@ class Producer implements ProducerInterface
      * logged, and reported once each through onConfirm as failed with
      * DRAIN_TIMEOUT_ERROR_CODE; they stay in getPendingConfirms(). A throwing
      * callback on that path is logged, and close() still returns normally.
+     * If the drain itself throws (a malformed frame, a protocol error, or a
+     * throwing onConfirm callback), the still-unconfirmed IDs are reported
+     * once each as failed with CLOSE_DRAIN_FAILED_ERROR_CODE, counted by
+     * getLostConfirmCount() and cleared from getPendingConfirms(), and the
+     * exception is rethrown (GitHub #1022).
      *
      * @throws ConnectionException If the socket is not connected or the
      *                          DeletePublisher write or read fails.
@@ -909,7 +921,16 @@ class Producer implements ProducerInterface
                     $this->failPendingAfterDeleteFailure($e);
                     throw $e;
                 }
-                $this->drainPendingConfirms();
+                try {
+                    $this->drainPendingConfirms();
+                } catch (\Throwable $e) {
+                    // The drain itself failed (a malformed frame, a protocol
+                    // error, or a throwing onConfirm callback): report the
+                    // still-unconfirmed publishes as lost before the exception
+                    // leaves close(), like the other loss paths (GitHub #1022).
+                    $this->failPendingAfterDrainFailure($e);
+                    throw $e;
+                }
             }
         } finally {
             $this->connection->unregisterPublisher($this->publisherId);
@@ -928,6 +949,27 @@ class Producer implements ProducerInterface
      * The DeletePublisher exception is the one close() rethrows, so a throwing
      * user callback is only logged (by failAllPending()) and not rethrown here.
      */
+    /**
+     * Report the in-flight publishes as lost after the close() drain threw.
+     *
+     * The drain exception is the one close() rethrows, so a throwing user
+     * callback is only logged (by failAllPending()) and does not replace it
+     * (GitHub #1022). A ConnectionException the drain already handled via
+     * failPendingAfterConnectionLoss() leaves an empty pending set, so this
+     * is a no-op then and nothing is counted twice.
+     */
+    private function failPendingAfterDrainFailure(\Throwable $cause): void
+    {
+        try {
+            $this->failAllPending(
+                self::CLOSE_DRAIN_FAILED_ERROR_CODE,
+                'close() confirm drain failed: ' . $cause->getMessage()
+            );
+        } catch (\Throwable) {
+            // failAllPending() has already logged the callback exception.
+        }
+    }
+
     private function failPendingAfterDeleteFailure(\Throwable $cause): void
     {
         try {
