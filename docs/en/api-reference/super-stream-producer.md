@@ -50,7 +50,7 @@ $producer = $connection->createSuperStreamProducer(
 |-----------|------|----------|-------------|
 | `$superStream` | `string` | Yes | Name of the super stream to publish to |
 | `$strategy` | `?RoutingStrategy` | No | Routing strategy; defaults to `HashRoutingStrategy` |
-| `$name` | `?string` | No | Base name. Each partition's underlying `Producer` gets `"{$name}-{$partition}"` so per-partition sequence dedup (`Producer::querySequence()`) still works. |
+| `$name` | `?string` | No | Producer name, used unchanged for every partition's underlying `Producer`, like the Java, .NET and Node clients. The broker stores a sequence per stream and name, so per-partition resume (`Producer::querySequence()`) and deduplication still work. `''` means an anonymous producer, as in `createProducer()`. Every time a partition's `Producer` is created, it also reads the sequence stored under the old 1.x derived name `"{$name}-{$partition}"` and continues above the higher of the two; the read only ever raises IDs, and it is skipped when that derived name would exceed 255 bytes (1.x cannot have stored a sequence there). |
 | `$onConfirm` | `?callable` | No | Confirmation callback, passed through to every partition's `Producer` |
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap, passed through to every partition's `Producer` |
 | `$redeclareTimeout` | `float` | No | Re-declare timeout after a `MetadataUpdate`, passed through to every partition's `Producer` |

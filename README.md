@@ -156,12 +156,13 @@ while ($messages = $consumer->read(timeout: 5)) {
 }
 $consumer->close(); // stores final offset automatically
 
-// On next startup, resume from the stored offset. queryOffset() returns null
-// when nothing has been stored yet (a normal first run, not an error).
+// On next startup, resume one past the stored last processed offset.
+// queryOffset() returns null when nothing has been stored yet (a normal
+// first run, not an error).
 $storedOffset = $connection->queryOffset('my-consumer-group', 'my-stream');
 $consumer = $connection->createConsumer(
     stream: 'my-stream',
-    offset: $storedOffset === null ? OffsetSpec::first() : OffsetSpec::offset($storedOffset),
+    offset: $storedOffset === null ? OffsetSpec::first() : OffsetSpec::offset($storedOffset + 1),
     name: 'my-consumer-group',
     autoCommit: 100,
 );
@@ -169,7 +170,7 @@ $consumer = $connection->createConsumer(
 $connection->close();
 ```
 
-> **Note:** `autoCommit` triggers `storeOffset` every N messages. The offset is also stored on `close()`. A named consumer is required for offset persistence — unnamed consumers cannot use `storeOffset` or `queryOffset`. `queryOffset()` returns `null` (rather than throwing) when no offset has been stored for the name/stream pair.
+> **Note:** `autoCommit` triggers `storeOffset` every N messages. The offset is also stored on `close()`. The stored value is the offset of the last processed message, so a resume subscribes with `OffsetSpec::offset($stored + 1)`. A named consumer is required for offset persistence — unnamed consumers cannot use `storeOffset` or `queryOffset`. `queryOffset()` returns `null` (rather than throwing) when no offset has been stored for the name/stream pair.
 
 See `examples/consumer_auto_commit.php` for a full working example.
 

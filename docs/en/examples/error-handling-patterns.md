@@ -327,8 +327,8 @@ class ConsumerWithOffsetHandling
                 echo "No stored offset found. Starting from the beginning...\n";
                 $offset = OffsetSpec::first();
             } else {
-                echo "Resuming from stored offset $stored\n";
-                $offset = OffsetSpec::offset($stored);
+                echo "Resuming from stored offset $stored (at " . ($stored + 1) . ")\n";
+                $offset = OffsetSpec::offset($stored + 1);
             }
 
             $this->consumer = $this->connection->createConsumer(
@@ -378,8 +378,8 @@ class ConsumerWithOffsetHandling
 
             foreach ($messages as $message) {
                 echo "Received: " . $message->getBody() . "\n";
-                // storeOffset() records the next offset to consume.
-                $this->consumer->storeOffset($message->getOffset() + 1);
+                // storeOffset() records the offset of the last processed message.
+                $this->consumer->storeOffset($message->getOffset());
                 $processed++;
             }
         }
@@ -615,7 +615,7 @@ class RobustStreamClient
     {
         try {
             $stored = $this->connection->queryOffset($reference, $stream);
-            $offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored);
+            $offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored + 1);
 
             $this->consumer = $this->connection->createConsumer(
                 $stream,

@@ -98,6 +98,11 @@ public function isConnected(): bool
 
 **Returns:** `true` if connected, `false` otherwise
 
+When the stream resource is gone, the connection-lost handlers run before this
+returns. A handler that throws is logged at error level and the method still
+returns `false`; a query does not surface an application callback exception
+(#979).
+
 PHP streams have no equivalent sticky socket-error probe, so `isConnected()`
 checks the connection flag and whether the stream resource is still valid. A dead
 peer is detected by the next read or write; a timed-out read alone does not
@@ -807,6 +812,12 @@ Register a handler called with the reason when the connection can no longer carr
 ```php
 public function registerConnectionLostHandler(int $handlerId, callable $handler): void
 ```
+
+A handler that throws does not stop the others. When the application calls
+`close()`, the first handler exception is rethrown. When the library detects a
+transport failure itself, it logs that exception at error level and keeps it as
+the `previous` exception of the `ConnectionException` it raises, so
+`catch (ConnectionException)` reconnect logic still runs (#979).
 
 ### unregisterConnectionLostHandler()
 

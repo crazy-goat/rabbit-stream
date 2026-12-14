@@ -52,7 +52,7 @@ $producer = $connection->createProducer(
 | `$redeclareTimeout` | `float` | No | How long (seconds) a publish keeps retrying `DeclarePublisher` after a `MetadataUpdate` dropped the publisher; default `5.0`. `0` fails on the first attempt. Must be `>= 0`. See [isStale()](#isstale). |
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them; default `2.0` seconds. Must be `>= 0`. |
 
-The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`.
+The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`. It also takes an optional `$sequenceFloor` (`?int`) that `Connection::createSuperStreamProducer()` sets for the 1.x migration (#931): a named producer then resumes at `max(querySequence(), $sequenceFloor) + 1`. Set it only when you build partition producers yourself.
 
 ### Examples
 
@@ -243,6 +243,7 @@ None
 - `ProtocolException` - If the `DeletePublisher` response has an unexpected version or command
 - `TimeoutException` - If the `DeletePublisher` response does not arrive in time
 - An exception thrown by a user callback during the `DeletePublisher` exchange also reaches the caller. `close()` rethrows that exception.
+- A lost-publish callback (`onConfirm`) that throws while a connection loss is reported during the `DeletePublisher` exchange or the confirm drain is logged, and `close()` rethrows the original `ConnectionException` instead, as [`waitForConfirms()`](#waitforconfirms) does (#979).
 
 #### Example
 
@@ -262,7 +263,7 @@ try {
 - Frees the publisher ID for reuse
 - Does not close the underlying connection
 - Safe to call multiple times (idempotent)
-- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount)
+- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount) and reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`), and those ids stay in [`getPendingConfirms()`](#getpendingconfirms)
 - If the `DeletePublisher` exchange fails, each unconfirmed publish is reported once through `onConfirm` as failed with `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), counted by `getLostConfirmCount()`, and logged in one warning. `close()` then rethrows the exception from the `DeletePublisher` exchange.
 
 ---
@@ -300,7 +301,7 @@ public function waitForConfirms(float $timeout = 5.0): void
 #### Exceptions
 
 - `TimeoutException` - If timeout is reached before all confirms received
-- `ConnectionException` - If the socket is not connected or a read fails
+- `ConnectionException` - If the socket is not connected or a read fails. This is also the exception the caller gets when the connection is lost and the `onConfirm` callback throws for a lost publish
 - `DeserializationException` - If a `PublishConfirm`/`PublishError` or other frame read while waiting cannot be deserialized
 - `ProtocolException` - If a server-push frame read while waiting has an unexpected version or command
 
@@ -326,6 +327,7 @@ try {
 - Returns immediately if there are no pending confirms
 - Internally calls `connection->readLoop()` to process incoming frames
 - The `onConfirm` callback is invoked during this call
+- When the connection is lost, every in-flight publish is reported once through `onConfirm` as failed, and the original `ConnectionException` is rethrown. An exception thrown by that callback is logged, not rethrown, so reconnect logic is not skipped (#979)
 - Does not guarantee message delivery if connection drops during wait
 
 ---
@@ -413,6 +415,7 @@ echo $producer->getPendingConfirms(); // 0
 - Incremented only once the frame has actually been written: a `send()` that throws leaves the count (and the publishing ID) untouched, so a later `waitForConfirms()` is never blocked by a message the broker never received
 - Tracked per publishing id, not as a bare counter (since #521): a duplicate or late `PublishConfirm`/`PublishError` for an id that has already been retired is ignored, so `waitForConfirms()` cannot return while messages are still unconfirmed and a `MetadataUpdate` that makes the producer stale (`isStale()` returns `true`) reports exactly the still-outstanding ids as failed
 - Tracked as a set, so bookkeeping is O(outstanding) rather than O(1): with `maxPendingConfirms: 0` it grows until confirms are drained (see [Performance Tuning](../advanced/performance-tuning.md#producer-flow-control-maxpendingconfirms))
+- After a `close()` drain timeout the stranded ids are reported as failed through `onConfirm` but stay counted here, because a local deadline does not prove the broker lost them
 - Useful for custom throttling or metrics alongside `maxPendingConfirms`
 
 ---
@@ -464,11 +467,13 @@ if ($producer->getLostConfirmCount() > 0) {
 - Connection-loss, publisher-loss and failed-`DeletePublisher` ids are reported
   through `onConfirm` as failed and removed from `getPendingConfirms()`. Connection
   loss and a failed `DeletePublisher` use `Producer::CONNECTION_LOST_ERROR_CODE`
-  (`0x10000`); publisher loss uses the broker response code. Each of these ids is
-  also counted here.
+  (`0x10000`); publisher loss uses the broker response code. Drain-timeout ids
+  use `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`) and are not removed from
+  `getPendingConfirms()`. Each of these ids is also counted here.
 - The counter is not reset by `close()`; `close()` is idempotent, so it cannot
   double-count.
-- After a drain timeout, the stranded ids are still visible through
+- After a drain timeout, the stranded ids are reported through `onConfirm` as
+  failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` and are still visible through
   `getPendingConfirms()` after `close()`.
 - `waitForConfirms()` timing out does **not** increment this counter: those
   confirms belong to a still-open producer and can still arrive.
@@ -830,6 +835,6 @@ function publishWithRetry($connection, $stream, $message, $maxRetries = 3) {
 
 - [Publishing Guide](../guide/publishing.md)
 - [Basic Producer Example](../examples/basic-producer.md)
-- [Named Producer Deduplication](../examples/named-producer-deduplication.md)
+- [Named Producer Resume](../examples/named-producer-resume.md)
 - [Connection API Reference](connection.md) (if available)
 - [ResponseCodeEnum](../../../src/Enum/ResponseCodeEnum.php)

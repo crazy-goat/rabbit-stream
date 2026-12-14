@@ -74,10 +74,14 @@ interface SuperStreamConsumerInterface
     public function readOne(float $timeout = 5.0): ?Message;
 
     /**
-     * Store the next offset to consume for one partition's consumer name.
+     * Store the offset of the last processed message for one partition's consumer name.
+     *
+     * The stored value follows the convention of {@see ConsumerInterface::storeOffset()}:
+     * it is the offset of the last processed message, so resume at
+     * `OffsetSpec::offset($stored + 1)`.
      *
      * @param string $partition Partition (physical stream) name.
-     * @param int $offset Next offset to consume for that partition.
+     * @param int $offset Offset of the last processed message for that partition.
      * @throws InvalidArgumentException If $partition is not a partition of this super
      *                            stream, or the StoreOffset frame exceeds the negotiated
      *                            outgoing frame size.
@@ -94,8 +98,8 @@ interface SuperStreamConsumerInterface
      * answered `NO_OFFSET`, `0x13`) — a normal first-run outcome, not an error.
      *
      * @param string $partition Partition (physical stream) name.
-     * @return int|null The stored next offset to consume for this partition, or
-     *                            null when no offset is stored.
+     * @return int|null The stored offset of the last processed message for this
+     *                            partition, or null when no offset is stored.
      * @throws InvalidArgumentException If $partition is not a partition of this super stream.
      * @throws ProtocolException If the partition's consumer has no name, or the broker
      *                            returns a non-OK response code other than NO_OFFSET.

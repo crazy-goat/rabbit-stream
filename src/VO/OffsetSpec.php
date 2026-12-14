@@ -149,7 +149,7 @@ class OffsetSpec implements ToStreamBufferInterface, ToArrayInterface
      * `Subscribe`, so the broker does **not** substitute a stored offset here;
      * to resume an offset-tracked consumer, query its stored offset
      * (`Consumer::queryOffset()` / `Connection::queryOffset()`) and subscribe
-     * with {@see offset()} instead.
+     * with {@see offset()} at `$stored + 1` instead.
      *
      * The constructor raises `InvalidArgumentException` for a malformed spec
      * (an unknown type, or a value-carrying type with no value); `next()`
@@ -169,7 +169,9 @@ class OffsetSpec implements ToStreamBufferInterface, ToArrayInterface
      * assigned by the broker and the first message of a non-truncated stream is
      * offset `0`. The offset is **inclusive** — the message at `$offset` is the
      * first one delivered. If retention has removed that offset, the broker
-     * attaches at the first offset still available.
+     * attaches at the first offset still available. A stored consumer offset is
+     * the last processed offset (see `Consumer::storeOffset()`), so resume at
+     * `$stored + 1` to avoid re-delivering that message.
      *
      * The constructor raises `InvalidArgumentException` for a malformed spec
      * (an unknown type, or a value-carrying type with no value); `offset()`

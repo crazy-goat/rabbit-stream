@@ -89,7 +89,9 @@ interface ProducerInterface
      *
      * For a named producer the constructor queries the broker's last confirmed
      * sequence and resumes from sequence + 1, so this can be non-null before the
-     * first send().
+     * first send(). A super-stream partition producer can resume higher: it also
+     * applies the 1.x migration floor and resumes at
+     * max(sequence, floor) + 1.
      *
      * @return int|null Last publishing id used, or null when nothing has been
      *                  published yet (anonymous producer before its first send()).
@@ -135,7 +137,9 @@ interface ProducerInterface
      *
      * Includes publishes lost on connection loss, publisher loss (the stream was
      * deleted or the broker forgot the publisher), a failed DeletePublisher
-     * exchange in close(), or a bounded close confirm-drain timeout.
+     * exchange in close(), or a bounded close confirm-drain timeout. Each one is
+     * reported through onConfirm as failed; a drain timeout uses
+     * Producer::DRAIN_TIMEOUT_ERROR_CODE and leaves the ids in getPendingConfirms().
      *
      * @return int Cumulative number of publishes reported lost.
      */
@@ -143,6 +147,9 @@ interface ProducerInterface
 
     /**
      * Number of publishes sent but not yet confirmed or reported failed.
+     *
+     * After a close() drain timeout the stranded ids are reported as failed
+     * through onConfirm but stay counted here.
      *
      * @return int Current number of outstanding (unconfirmed) publishes.
      */

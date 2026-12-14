@@ -29,7 +29,7 @@ examples=(
     producer.php
     super_stream_producer.php
     basic_producer.php
-    named_producer_deduplication.php
+    named_producer_resume.php
     stream_management.php
     stream_management_basic_operations.php
     basic_consumer.php

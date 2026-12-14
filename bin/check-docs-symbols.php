@@ -328,7 +328,7 @@ $allowedUnqualifiedClasses = array_fill_keys([
     'Message',
     'MetadataRequestV1',
     'MyRequest',
-    'NamedProducerDeduplicationExample',
+    'NamedProducerResumeExample',
     'NullLogger',
     'OffsetResumeExample',
     'OpenRequestV1',

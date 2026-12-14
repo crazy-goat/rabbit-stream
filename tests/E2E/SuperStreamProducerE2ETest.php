@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\E2E;
 
+use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Routing\HashRoutingStrategy;
 use CrazyGoat\RabbitStream\Client\Routing\KeyRoutingStrategy;
@@ -129,5 +130,90 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         $this->expectException(NoRouteForKeyException::class);
         $producer2 = $this->connection->createSuperStreamProducer($this->superStreamName, $strategy);
         $producer2->send('unbound', 'no-such-binding-key');
+    }
+
+    public function testNamedProducerStoresItsSequenceUnderThePlainNameOnEveryPartition(): void
+    {
+        $this->assertNotNull($this->connection);
+
+        $this->superStreamName = 'test-ssp-plain-name-' . uniqid();
+        $partitions = [$this->superStreamName . '-0', $this->superStreamName . '-1'];
+        $this->connection->createSuperStream($this->superStreamName, $partitions, ['0', '1']);
+
+        $producerName = 'php-named-ssp-' . uniqid();
+        $strategy = new KeyRoutingStrategy($this->connection, $this->superStreamName);
+        $producer = $this->connection->createSuperStreamProducer(
+            $this->superStreamName,
+            $strategy,
+            name: $producerName,
+        );
+
+        // Binding key "0" routes to partition 0 and "1" to partition 1, so each
+        // partition receives exactly two messages.
+        foreach (['0', '1'] as $bindingKey) {
+            $producer->send("first-{$bindingKey}", $bindingKey);
+            $producer->send("second-{$bindingKey}", $bindingKey);
+        }
+        $producer->waitForConfirms(timeout: 5.0);
+        $producer->close();
+
+        foreach ($partitions as $partition) {
+            // The Java/.NET/Node convention: one sequence per partition under
+            // the plain producer name (#931).
+            $plain = $this->connection->createProducer($partition, name: $producerName);
+            $this->assertSame(2, $plain->querySequence(), "Plain-name sequence on {$partition}");
+            $plain->close();
+
+            // The 1.x derived name must stay empty, so the two clients share one
+            // sequence per partition.
+            $legacy = $this->connection->createProducer($partition, name: "{$producerName}-{$partition}");
+            $this->assertSame(0, $legacy->querySequence(), "Derived-name sequence on {$partition}");
+            $legacy->close();
+        }
+    }
+
+    public function testNamedProducerContinuesAboveALegacyPerPartitionSequence(): void
+    {
+        $this->assertNotNull($this->connection);
+
+        $this->superStreamName = 'test-ssp-migration-' . uniqid();
+        $partitions = [$this->superStreamName . '-0', $this->superStreamName . '-1'];
+        $this->connection->createSuperStream($this->superStreamName, $partitions, ['0', '1']);
+
+        $producerName = 'php-migrated-ssp-' . uniqid();
+
+        // A 1.x producer stored ids 1..3 under the derived name on partition 0.
+        $legacy = $this->connection->createProducer(
+            $partitions[0],
+            name: "{$producerName}-{$partitions[0]}",
+        );
+        $legacy->sendBatch(['legacy-1', 'legacy-2', 'legacy-3']);
+        $legacy->waitForConfirms(timeout: 5.0);
+        $this->assertSame(3, $legacy->querySequence());
+        $legacy->close();
+
+        $confirmedIds = [];
+        $strategy = new KeyRoutingStrategy($this->connection, $this->superStreamName);
+        $producer = $this->connection->createSuperStreamProducer(
+            $this->superStreamName,
+            $strategy,
+            name: $producerName,
+            onConfirm: function (ConfirmationStatus $status) use (&$confirmedIds): void {
+                $confirmedIds[] = $status->getPublishingId();
+            },
+        );
+        $producer->send('after-upgrade', '0');
+        $producer->waitForConfirms(timeout: 5.0);
+        $producer->close();
+
+        $this->assertSame(
+            [4],
+            $confirmedIds,
+            'The first post-upgrade publishing id must continue above the 1.x derived sequence'
+        );
+
+        $plain = $this->connection->createProducer($partitions[0], name: $producerName);
+        $this->assertSame(4, $plain->querySequence());
+        $plain->close();
     }
 }
