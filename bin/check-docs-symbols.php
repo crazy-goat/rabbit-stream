@@ -11,6 +11,10 @@
 declare(strict_types=1);
 
 $repositoryRoot = dirname(__DIR__);
+// The default scope is docs/en on purpose: docs/archive/ is deliberately excluded (#766).
+// Its README says the notes there "describe past development states, not the current
+// RabbitStream API", so checking them would report stale symbols that will never be fixed.
+// An explicitly passed docs-root argument is still honoured exactly as before.
 $docsRoot = $argv[1] ?? $repositoryRoot . '/docs/en';
 $composerFile = $argv[2] ?? $repositoryRoot . '/composer.json';
 $sourceRoot = $repositoryRoot . '/src';
