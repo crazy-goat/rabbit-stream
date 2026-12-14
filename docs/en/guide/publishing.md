@@ -232,8 +232,8 @@ $producer = $connection->createProducer(
 );
 ```
 
-The name must be unique per stream. Multiple connections using the same name
-share the same deduplication state. The name must be at most 255 bytes long; a longer name makes `createProducer()` throw `InvalidArgumentException`.
+The name must be unique per stream. Multiple connections using the same name on the same stream
+share the same publishing sequence. The name must be at most 255 bytes long; a longer name makes `createProducer()` throw `InvalidArgumentException`.
 
 ### How Deduplication Works
 
@@ -255,7 +255,7 @@ Producer (name=X) ──► querySequence() ──► Server returns 2
 Producer (name=X) ──► Publish [ID=3] ──► Server (stored, last=3)
 ```
 
-Deduplication state is per producer name (and per stream), not per publisher
+The publishing sequence is per stream and producer name, not per publisher
 id or per connection. Because the API cannot re-send a specific old ID, the
 broker's duplicate rule is not something the application can trigger by hand:
 the guarantee it gives you is that a client which reconnects and continues the

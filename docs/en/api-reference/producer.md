@@ -700,7 +700,7 @@ $producer->close();
 **Pros:** Non-blocking, per-message tracking  
 **Cons:** More complex code
 
-### Pattern 4: Named Producer with Deduplication
+### Pattern 4: Named Producer Resume
 
 For a publish sequence that resumes cleanly after a reconnect or process
 restart:

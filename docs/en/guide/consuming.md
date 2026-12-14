@@ -472,7 +472,7 @@ $consumer = $connection->createConsumer('events', $offset, name: 'auto-consumer'
 
 | Approach | Pros | Cons |
 |----------|------|------|
-| Manual commit | Exactly-once processing | More code, slower |
+| Manual commit | At most one message reprocessed after a crash (at-least-once) | More code, slower |
 | Auto-commit | Less code, faster | May reprocess up to N messages after crash |
 
 ### Best Practices

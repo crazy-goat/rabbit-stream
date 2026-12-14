@@ -355,7 +355,7 @@ foreach ($messages as $message) {
 }
 ```
 
-This ensures exactly-once processing semantics.
+This gives at-least-once processing with a one-message duplicate window: if the process dies after `processMessage()` succeeds but before `storeOffset()` returns, that message is delivered again on resume. Make processing idempotent if a duplicate matters.
 
 ### Handling Missing Offsets
 

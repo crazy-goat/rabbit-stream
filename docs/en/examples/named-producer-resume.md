@@ -2,8 +2,8 @@
 
 This example demonstrates how a named producer resumes its publishing sequence
 across a process restart in RabbitMQ Streams. The broker stores the highest
-confirmed publishing ID per producer name, and the client resumes above it — so
-a restart continues the sequence instead of replaying it.
+confirmed publishing ID per stream and producer name, and the client resumes
+above it — so a restart continues the sequence instead of replaying it.
 
 ## Overview
 
@@ -11,7 +11,7 @@ When a process restarts, it must not publish messages the broker has already
 stored. A named producer solves this by:
 
 1. Assigning a unique name to each producer
-2. Querying the broker's last confirmed publishing ID for that name on creation
+2. Querying the broker's last confirmed publishing ID for that name and stream on creation
 3. Continuing from that ID + 1, so the broker never sees an ID it already stored
 
 This page shows resume only. Broker-side deduplication — re-publishing a message
@@ -229,8 +229,8 @@ $producer1->send("Order #2"); // ID: 2
 $producer1->send("Order #3"); // ID: 3
 ```
 
-After the messages are confirmed, the broker stores: `order-producer` → last
-confirmed ID = 3.
+After the messages are confirmed, the broker stores last confirmed ID 3 for the
+`orders` stream and the `order-producer` name.
 
 ### Reconnect and Resume
 
@@ -334,10 +334,10 @@ Process 2:
   └──────────────────┘
 
 Key Points:
-• The stored sequence is per producer name, not per connection
-• The server tracks the last confirmed ID for each named producer
+• The stored sequence is per stream and producer name, not per connection
+• The server tracks the last confirmed ID for each stream/name pair
 • The client resumes at stored ID + 1; it never replays old IDs
-• Different producer names have independent state
+• Different streams and producer names have independent state
 ```
 
 ## Best Practices
@@ -406,11 +406,16 @@ $producer = $connection->createProducer('orders', name: 'inventory-service');
 
 ### Pitfall 1: Using the Same Name for Different Streams
 
+The sequence is stored per stream **and** producer name, so these two producers
+do not share deduplication state. Reusing the name is still an operational
+hazard: logs, metrics and broker tooling show the same producer name on two
+streams, and whoever reads them can mistake one sequence for the other.
+
 ```php
-// Wrong: Same name on different streams
+// Confusing: independent sequences, but the same name in logs and metrics
 $producer1 = $connection->createProducer('orders', name: 'producer');
 $producer2 = $connection->createProducer('payments', name: 'producer');
-// These share deduplication state! Don't do this.
+// Each stream tracks its own sequence; the name does not carry over.
 ```
 
 ### Pitfall 2: Not Waiting for Confirms Before Restart

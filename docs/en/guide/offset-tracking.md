@@ -258,7 +258,7 @@ foreach ($messages as $message) {
 ```
 
 **Characteristics:**
-- **Exactly-once semantics**: Offset stored only after successful processing
+- **At-least-once semantics**: Offset stored only after successful processing. If the process dies after processing a message but before `storeOffset()` returns, that one message is delivered again on resume
 - **Granular control**: Store offset per message or batch
 - **Synchronous**: `storeOffset()` makes a round-trip to the server
 - **Durable**: Offsets are persisted on the server
@@ -286,8 +286,8 @@ $consumer = $connection->createConsumer(
 
 | Approach | Durability | Performance | Complexity | Use Case |
 |----------|-----------|-------------|------------|----------|
-| Manual | High | Lower | Higher | Exactly-once processing |
-| Auto-commit | Medium | Higher | Lower | At-least-once processing |
+| Manual | High | Lower | Higher | At-least-once, at most one message reprocessed after a crash |
+| Auto-commit | Medium | Higher | Lower | At-least-once, up to N messages reprocessed after a crash |
 
 ## Querying Offsets
 

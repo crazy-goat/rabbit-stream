@@ -57,6 +57,65 @@ PHP-CS-Fixer formats the code. The `php-cs-fixer` step checks the formatting wit
 The `--fix` run applies `php-cs-fixer fix` and then `phpcbf`. The `phpcs` step checks the full PSR-12
 standard with `phpcs.xml.dist`. `phpcbf` fixes some of these violations. Fix the others by hand.
 
+## check-docs-links.php
+
+Checks every relative link in the English documentation. The default scope is `docs/en`;
+pass another docs root to widen or narrow it.
+
+The script walks every `*.md` file below the docs root and skips the links GitHub resolves
+itself: absolute URLs (`scheme://...`) and `mailto:` links. A relative target must exist on
+disk. It resolves the target from the directory of the file that holds the link; a target
+that starts with `/` resolves from the current working directory, which is the repository
+root when `bin/lint.sh` runs it. A link with an empty target (`[text](#anchor)`) points at the
+current file.
+
+A `#anchor` on a `.md` target is checked too. The script rebuilds the GitHub heading slugs of
+the target file — lowercase, spaces to hyphens, punctuation dropped, and `-1`, `-2` appended
+to duplicate headings. It reads ATX (`# Heading`) and setext headings and ignores fenced
+code. A renamed heading therefore fails the link that pointed at it, not just a deleted file.
+
+```bash
+php bin/check-docs-links.php                  # docs/en
+php bin/check-docs-links.php path/to/docs     # another docs root
+```
+
+Exit codes: `0` all relative links resolve, `1` a missing file or anchor, `2` usage error.
+The check runs inside `bin/lint.sh` as the `docs-links` step.
+
+## check-docs-symbols.php
+
+Checks that the class names and named constructor arguments in the documentation still exist.
+The default scope is `docs/en`; `docs/archive/` is excluded on purpose (#766) because its
+notes describe past development states, not the current API. An explicit docs-root argument
+is honoured as given. The second argument names the `composer.json` the script reads for the
+`autoload-dev` PSR-4 prefix, so the test namespace and its classes can appear in examples
+without an edit here.
+
+The script walks every `*.md` file below the docs root and reports:
+
+- a `CrazyGoat\RabbitStream\...` reference that names no class or namespace in `src/`,
+- a `new ClassName(...)` call that uses a named argument the constructor does not declare,
+- a `new` call whose class is neither imported, fully qualified, nor on the short
+  `$allowedUnqualifiedClasses` list at the top of the script. The fence cannot be checked in
+  that case, so the script asks for a `use` statement or the fully qualified name.
+
+Only fenced blocks tagged `php` are parsed; other fences are ignored. A fence that shows
+deliberately illustrative code can opt out by putting `<!-- docs-lint: ignore -->` on the
+line immediately before the opening fence.
+
+The ignore applies to that fence only. Class references outside fences are always checked;
+only fence contents can be ignored.
+
+```bash
+php bin/check-docs-symbols.php                  # docs/en and the repository composer.json
+php bin/check-docs-symbols.php path/to/docs     # another docs root
+php bin/check-docs-symbols.php docs custom.json # another composer file
+```
+
+Exit codes: `0` every class and named argument resolves, `1` an unknown class, unknown named
+argument or unchecked `new`, `2` usage or composer-config error. The check runs inside
+`bin/lint.sh` as the `docs-symbols` step.
+
 ## check-docs-frame-keys.php
 
 Checks documented command-key literals against `KeyEnum` and validates logged protocol frames. An

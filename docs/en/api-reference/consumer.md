@@ -678,7 +678,7 @@ while ($message = $consumer->readOne()) {
 $consumer->close();
 ```
 
-**Pros:** Exactly-once processing, fault-tolerant  
+**Pros:** At-least-once processing with at most one message reprocessed after a crash (between processing and `storeOffset()`), fault-tolerant  
 **Cons:** More complex, requires careful offset management
 
 ### Pattern 3: Auto-Commit Consumer
