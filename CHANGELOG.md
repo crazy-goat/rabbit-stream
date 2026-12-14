@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-14
+
 ### Changed
 - **Docs: the named-producer example now says resume, not deduplication (#896)** — `examples/named_producer_deduplication.php` is now `examples/named_producer_resume.php` and `docs/en/examples/named-producer-deduplication.md` is now `docs/en/examples/named-producer-resume.md`, with the class renamed to `NamedProducerResumeExample`. The code demonstrates what it actually does: a named producer's constructor queries the broker's stored sequence and continues above it after a restart, so the client never re-sends a publishing ID. The page now states that broker-side deduplication — re-publishing an ID at or below the stored sequence and having the broker drop it — is a different mechanism that the high-level `Producer` API cannot reach, because it assigns IDs itself. Every link to the page, the `bin/run-examples.sh` smoke list and the `bin/check-docs-symbols.php` allow-list use the new name. `tests/E2E/NamedProducerResumeTest.php` already carried the new name. No code changes.
 - **Docs: replace StreamConnection pseudo-code fences with accurate prose (#1020)**
