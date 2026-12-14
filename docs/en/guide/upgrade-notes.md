@@ -10,7 +10,7 @@ Check the requirements of the new version before you upgrade. The library needs 
 
 1. Open [CHANGELOG.md](../../../CHANGELOG.md).
 2. Read every release section between your current version and the target version.
-3. Find the entries under `### Changed (BREAKING)`. Each entry can break your code.
+3. Find the entries under `### Added (BREAKING)` and `### Changed (BREAKING)`. Each entry can break your code.
 4. Change your code for each breaking entry. Use the table below as a list.
 5. Run your application tests. See [Application Tests](application-tests.md).
 
@@ -18,6 +18,7 @@ Check the requirements of the new version before you upgrade. The library needs 
 
 | Release | Change | Action |
 |---|---|---|
+| 2.0.0 | `ConnectionInterface` declares `resolveOffsetSpec()`. (#922) | If your own class implements `ConnectionInterface`, add `resolveOffsetSpec()` to it. |
 | 2.0.0 | A named super-stream producer uses the plain producer name on every partition instead of the derived `"{$name}-{$partition}"`. Publishing sequences move to the plain name, and `name: ''` now means an anonymous producer. (#931) | Nothing to change for a non-empty `name:`: every partition-producer creation reads the 1.x derived sequence and continues above the higher of the two; stop 1.x producers before starting 2.0.0 ones. For `name: ''`, expect an anonymous producer with no sequence. See [Super-Stream Producer Names Changed in 2.0.0](#super-stream-producer-names-changed-in-200). |
 | 2.0.0 | `Consumer` auto-commit, `close()` and single-active-consumer deactivation store the offset of the last processed message, not `lastProcessedOffset + 1`. Resume at `stored + 1`. (#930) | Resume new values with `OffsetSpec::offset($stored + 1)`. For a value written by 1.x, subscribe at the stored value itself once (do not add 1), because no version marker exists. See [Offset Semantics Changed in 2.0.0](#offset-semantics-changed-in-200). |
 | 1.14.0 | A name or offset reference over 255 bytes throws `InvalidArgumentException` before the client sends a frame. (#932) | Shorten the name to 255 bytes or less, or catch `InvalidArgumentException`. |

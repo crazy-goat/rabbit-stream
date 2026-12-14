@@ -36,6 +36,7 @@ class Connection
     
     // Offset management
     public function queryOffset(string $reference, string $stream): ?int;
+    public function resolveOffsetSpec(string $stream, OffsetSpec $offsetSpec, array $properties = []): int;
     public function storeOffset(string $reference, string $stream, int $offset): void;
     
     // Super streams
@@ -756,6 +757,94 @@ if ($storedOffset === null) {
 } else {
     echo "Last processed offset: {$storedOffset}, resume at " . ($storedOffset + 1) . "\n";
 }
+```
+
+---
+
+### resolveOffsetSpec()
+
+Resolve an offset specification to a concrete offset in a stream, on the
+broker, without subscribing.
+
+```php
+public function resolveOffsetSpec(
+    string $stream,
+    OffsetSpec $offsetSpec,
+    array $properties = []
+): int
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$stream` | `string` | Yes | Stream name |
+| `$offsetSpec` | `OffsetSpec` | Yes | Position to resolve: `OffsetSpec::first()`, `last()`, `next()`, `offset($n)` or `timestamp($ms)` |
+| `$properties` | `array<string, string>` | No | Optional request properties, sent verbatim. The broker understands `chunk_selector` (`user_data` or `all`), `filter.` keys such as `filter.0`, and `match-unfiltered`. The client does not validate them. Defaults to an empty map |
+
+#### Return Value
+
+`int` - The resolved offset.
+
+The answer is usually a **chunk id**, not a message offset. `first()` answers
+with the first chunk id, `last()` with the last chunk id, `offset($n)` with
+the id of the chunk that contains offset `n` (the offset of that chunk's first
+message), and `timestamp($ms)` with the first chunk whose chunk timestamp is
+at or after `$ms`. When the specification points at or past the end of the
+stream — `next()`, an offset above the last message, or a timestamp later
+than the last chunk's timestamp — the answer is the **next offset to be
+written** (the committed offset + 1). On a stream with several chunks an
+inside-stream answer can therefore be lower than a requested offset. On an
+empty stream, `first()`, `last()` and `next()` all answer `0`, while
+`getStreamStats()` reports `-1` for the chunk ids.
+
+#### Exceptions
+
+- `ProtocolException` - If the broker reported no `ResolveOffsetSpec` v1 support (RabbitMQ older than 4.3), returns a non-OK response code (for example `STREAM_NOT_EXIST` or `NO_OFFSET`), or the response has an unexpected command or version
+- `UnexpectedResponseException` - If the server returns an unexpected response
+- `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
+- `ConnectionException` - If the socket is not connected or a write or read fails; a broker whose command versions were not negotiated closes the connection on the unknown frame
+- `DeserializationException` - If the response frame cannot be deserialized
+- `TimeoutException` - If the response does not arrive in time
+
+#### Notes
+
+- **Requires RabbitMQ 4.3 or later.** The command was added in that release.
+  The client sends it as an unadvertised v1 frame: it advertises only Publish
+  in `ExchangeCommandVersions`, because advertising `ResolveOffsetSpec`
+  (`0x001f`) crashes RabbitMQ releases that never defined the key
+  (3.13 to 4.2). When the handshake reported the broker's command versions and
+  the list has no `ResolveOffsetSpec` v1 range, the method throws
+  `ProtocolException` before writing. When the optional
+  `ExchangeCommandVersions` exchange did not complete — RabbitMQ older than
+  3.11, a timeout, a non-OK reply or a malformed reply — no range is known and
+  the frame is sent; on a broker that predates 4.3 the unknown frame then
+  closes the connection.
+- The `$properties` map is passed to the broker unchanged and, on the
+  resolution path, does not change the returned offset; filtering applies when
+  a consumer subscribes.
+- Request and response serialization are covered by
+  `ResolveOffsetSpecRequestV1` and `ResolveOffsetSpecResponseV1`.
+
+#### Example
+
+```php
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
+
+$last = $connection->resolveOffsetSpec('events', OffsetSpec::last());
+
+$fromYesterday = $connection->resolveOffsetSpec(
+    'events',
+    OffsetSpec::timestamp((time() - 86400) * 1000)
+);
+
+$firstImportant = $connection->resolveOffsetSpec(
+    'events',
+    OffsetSpec::first(),
+    ['filter.0' => 'important', 'match-unfiltered' => 'true']
+);
+
+echo "Last chunk starts at {$last}, yesterday at {$fromYesterday}\n";
 ```
 
 ---

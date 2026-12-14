@@ -160,25 +160,29 @@ $consumer = $connection->createConsumer(
 
 ### 6. Server-Side Resolution (RabbitMQ 4.3+)
 
-Resolve an OffsetSpec to a concrete offset value before subscribing. There is no high-level wrapper for this command yet — use a raw `StreamConnection` (`$stream`), i.e. the low-level API:
+Resolve an OffsetSpec to a concrete offset on the broker before subscribing:
 
 ```php
-use CrazyGoat\RabbitStream\Request\ResolveOffsetSpecRequestV1;
-use CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1;
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
-// $stream is a handshaken StreamConnection
-// (see docs/en/examples/low-level-protocol.md)
-$stream->sendMessage(new ResolveOffsetSpecRequestV1(
-    stream: 'events',
-    offsetSpec: OffsetSpec::last()
-));
-
-$response = $stream->readMessage();
-if ($response instanceof ResolveOffsetSpecResponseV1) {
-    $concreteOffset = $response->getOffset();
-    echo "Last offset is: {$concreteOffset}\n";
-}
+$lastChunkOffset = $connection->resolveOffsetSpec('events', OffsetSpec::last());
+$fromYesterday = $connection->resolveOffsetSpec(
+    'events',
+    OffsetSpec::timestamp((time() - 86400) * 1000)
+);
 ```
+
+The answer is usually a **chunk id**: `first()`/`last()` give the first and
+last chunk id, `offset($n)` gives the chunk that contains offset `n`, and
+`timestamp($ms)` the first chunk whose chunk timestamp is at or after the
+value. A specification at or past the end of the stream — `next()`, an offset
+above the last message, or a timestamp later than the last chunk's timestamp —
+answers with the **next offset to be written** (the committed offset + 1)
+instead. On an empty stream, `first()`, `last()` and `next()` all answer
+`0` (and the stream statistics report `-1`). The optional third argument is a
+properties map the broker applies when resolving
+(for example `['filter.0' => 'important', 'match-unfiltered' => 'true']`);
+the client sends it unchanged.
 
 **Use Cases:**
 - Pre-flight offset validation
@@ -186,7 +190,14 @@ if ($response instanceof ResolveOffsetSpecResponseV1) {
 - Determining exact resume positions
 - Offset lag monitoring
 
-**Note:** Requires RabbitMQ 4.3 or later. Falls back to client-side resolution on older versions.
+**Note:** Requires RabbitMQ 4.3 or later. The client sends the command as an
+unadvertised v1 frame. When the broker's handshake reported command versions
+without a v1 range for the key, the method throws `ProtocolException` before
+writing. When that optional exchange did not complete — RabbitMQ older than
+3.11, a timeout, a non-OK reply or a malformed reply — no range is known and
+the frame is sent; on a broker that predates 4.3 the unknown frame closes the
+connection. There is no client-side fallback — resolve the position on the
+client instead, from the messages you consume.
 
 ## Offset Storage
 

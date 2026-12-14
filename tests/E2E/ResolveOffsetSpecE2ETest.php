@@ -4,26 +4,20 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\E2E;
 
-use CrazyGoat\RabbitStream\Request\CreateRequestV1;
-use CrazyGoat\RabbitStream\Request\ExchangeCommandVersionsRequestV1;
-use CrazyGoat\RabbitStream\Request\OpenRequestV1;
-use CrazyGoat\RabbitStream\Request\PeerPropertiesRequestV1;
-use CrazyGoat\RabbitStream\Request\ResolveOffsetSpecRequestV1;
-use CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1;
-use CrazyGoat\RabbitStream\Request\SaslHandshakeRequestV1;
-use CrazyGoat\RabbitStream\Request\TuneRequestV1;
-use CrazyGoat\RabbitStream\Response\ExchangeCommandVersionsResponseV1;
-use CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1;
-use CrazyGoat\RabbitStream\Response\TuneResponseV1;
-use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 /**
- * E2E tests for ResolveOffsetSpec command.
+ * E2E tests for Connection::resolveOffsetSpec().
  *
- * These tests check if the server supports the ResolveOffsetSpec command (0x001f)
- * via ExchangeCommandVersions. If the command is not supported (RabbitMQ < 4.3),
- * all tests are skipped.
+ * The command exists since RabbitMQ 4.3. The gate below reads the broker's
+ * advertised command versions and skips the suite on an older broker.
+ *
+ * The client advertises only Publish in ExchangeCommandVersions, so a passing
+ * run also proves that the unadvertised v1 ResolveOffsetSpec frame (0x001f) is
+ * accepted: the command is v1-only and advertising it crashes RabbitMQ
+ * releases that never defined the key (3.13-4.2).
  */
 class ResolveOffsetSpecE2ETest extends E2ETestCase
 {
@@ -33,47 +27,13 @@ class ResolveOffsetSpecE2ETest extends E2ETestCase
     {
         parent::setUpBeforeClass();
 
-        // Check if server supports ResolveOffsetSpec command
         try {
-            $connection = new StreamConnection(self::$host, self::$port);
-            $connection->connect();
-
-            $connection->sendMessage(new PeerPropertiesRequestV1());
-            $connection->readMessage();
-
-            $connection->sendMessage(new SaslHandshakeRequestV1());
-            $connection->readMessage();
-
-            $connection->sendMessage(new SaslAuthenticateRequestV1('PLAIN', 'guest', 'guest'));
-            $connection->readMessage();
-
-            $tune = $connection->readMessage();
-            if (!$tune instanceof TuneRequestV1) {
-                throw new \RuntimeException('Expected TuneRequestV1');
-            }
-            $connection->sendMessage(new TuneResponseV1($tune->getFrameMax(), $tune->getHeartbeat()));
-
-            $connection->sendMessage(new OpenRequestV1('/'));
-            $connection->readMessage();
-
-            // Query supported commands
-            $request = new ExchangeCommandVersionsRequestV1([]);
-            $request->withCorrelationId(999);
-            $connection->sendMessage($request);
-            $response = $connection->readMessage();
-
-            if ($response instanceof ExchangeCommandVersionsResponseV1) {
-                foreach ($response->getCommands() as $command) {
-                    if ($command->getKey() === 0x001f) {
-                        self::$commandSupported = true;
-                        break;
-                    }
-                }
-            }
-
+            $connection = Connection::create(host: self::$host, port: self::$port);
+            self::$commandSupported = isset(
+                $connection->getSupportedCommandVersions()[KeyEnum::RESOLVE_OFFSET_SPEC->value]
+            );
             $connection->close();
         } catch (\Throwable) {
-            // If we can't connect or check, assume not supported
             self::$commandSupported = false;
         }
     }
@@ -83,79 +43,128 @@ class ResolveOffsetSpecE2ETest extends E2ETestCase
         if (!self::$commandSupported) {
             $this->markTestSkipped(
                 'ResolveOffsetSpec command (0x001f) is not supported by the server. ' .
-                'This command requires RabbitMQ 4.3+. Current version does not support this command.'
+                'This command requires RabbitMQ 4.3+.'
             );
         }
     }
 
-    public function testResolveFirstOffset(): void
+    public function testResolveFirstLastAndNextOffset(): void
     {
-        $connection = $this->connectAndOpen();
-        $stream = 'test-resolve-first-stream-' . uniqid();
+        $connection = $this->createConnection();
+        $stream = 'test-resolve-offsets-stream-' . uniqid();
+        $connection->createStream($stream);
 
-        // Create stream first
-        $connection->sendMessage(new CreateRequestV1($stream));
-        $connection->readMessage();
+        try {
+            $this->publishMessages($connection, $stream, 20);
+            $stats = $connection->getStreamStats($stream);
 
-        $request = new ResolveOffsetSpecRequestV1(
-            $stream,
-            OffsetSpec::first()
-        );
-
-        $connection->sendMessage($request);
-        $response = $connection->readMessage();
-
-        $this->assertInstanceOf(ResolveOffsetSpecResponseV1::class, $response);
-        $this->assertGreaterThanOrEqual(0, $response->getOffset());
-
-        $connection->close();
+            $this->assertSame(
+                (int) $stats['first_chunk_id'],
+                $connection->resolveOffsetSpec($stream, OffsetSpec::first())
+            );
+            $this->assertSame(
+                (int) $stats['last_chunk_id'],
+                $connection->resolveOffsetSpec($stream, OffsetSpec::last())
+            );
+            $this->assertSame(
+                (int) $stats['committed_offset'] + 1,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::next())
+            );
+        } finally {
+            $connection->deleteStream($stream);
+            $connection->close();
+        }
     }
 
-    public function testResolveLastOffset(): void
+    public function testResolveOffsetAndTimestamp(): void
     {
-        $connection = $this->connectAndOpen();
-        $stream = 'test-resolve-last-stream-' . uniqid();
+        $connection = $this->createConnection();
+        $stream = 'test-resolve-offset-timestamp-stream-' . uniqid();
+        $connection->createStream($stream);
 
-        // Create stream (empty, so last should be 0 or similar)
-        $connection->sendMessage(new CreateRequestV1($stream));
-        $connection->readMessage();
+        try {
+            $this->publishMessages($connection, $stream, 20);
+            $stats = $connection->getStreamStats($stream);
+            $firstChunkId = (int) $stats['first_chunk_id'];
+            $lastChunkId = (int) $stats['last_chunk_id'];
+            $endOffset = (int) $stats['committed_offset'] + 1;
 
-        $request = new ResolveOffsetSpecRequestV1(
-            $stream,
-            OffsetSpec::last()
-        );
-        $request->withCorrelationId(2);
+            // An offset inside the stream resolves to the chunk that contains it.
+            $this->assertSame(
+                $firstChunkId,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::offset($firstChunkId))
+            );
+            $this->assertSame(
+                $lastChunkId,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::offset($endOffset - 1))
+            );
 
-        $connection->sendMessage($request);
-        $response = $connection->readMessage();
+            // At or past the end the answer is the next offset to be written.
+            $this->assertSame(
+                $endOffset,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::offset($endOffset))
+            );
+            $this->assertSame(
+                $endOffset,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::offset($endOffset + 100))
+            );
 
-        $this->assertInstanceOf(ResolveOffsetSpecResponseV1::class, $response);
-        $this->assertGreaterThanOrEqual(0, $response->getOffset());
-
-        $connection->close();
+            // A timestamp before every chunk resolves to the first chunk; one
+            // after the last chunk resolves to the next offset to be written.
+            $this->assertSame(
+                $firstChunkId,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::timestamp(0))
+            );
+            $this->assertSame(
+                $endOffset,
+                $connection->resolveOffsetSpec($stream, OffsetSpec::timestamp((time() + 60) * 1000))
+            );
+        } finally {
+            $connection->deleteStream($stream);
+            $connection->close();
+        }
     }
 
-    public function testResolveOffsetSpec(): void
+    public function testResolveOffsetSpecAcceptsProperties(): void
     {
-        $connection = $this->connectAndOpen();
-        $stream = 'test-resolve-offset-stream-' . uniqid();
+        $connection = $this->createConnection();
+        $stream = 'test-resolve-properties-stream-' . uniqid();
+        $connection->createStream($stream);
 
-        // Create stream
-        $connection->sendMessage(new CreateRequestV1($stream));
-        $connection->readMessage();
+        try {
+            $this->publishMessages($connection, $stream, 20);
 
-        $request = new ResolveOffsetSpecRequestV1(
-            $stream,
-            OffsetSpec::offset(100)
-        );
-        $request->withCorrelationId(3);
+            $defaults = $connection->resolveOffsetSpec($stream, OffsetSpec::last());
+            $chunkSelector = $connection->resolveOffsetSpec(
+                $stream,
+                OffsetSpec::last(),
+                ['chunk_selector' => 'all']
+            );
+            $filters = $connection->resolveOffsetSpec(
+                $stream,
+                OffsetSpec::last(),
+                ['filter.0' => 'important', 'match-unfiltered' => 'true']
+            );
 
-        $connection->sendMessage($request);
-        $response = $connection->readMessage();
+            $this->assertSame($defaults, $chunkSelector);
+            $this->assertSame($defaults, $filters);
+        } finally {
+            $connection->deleteStream($stream);
+            $connection->close();
+        }
+    }
 
-        $this->assertInstanceOf(ResolveOffsetSpecResponseV1::class, $response);
-        $this->assertGreaterThanOrEqual(0, $response->getOffset());
+    private function publishMessages(Connection $connection, string $stream, int $count): void
+    {
+        $producer = $connection->createProducer($stream);
 
-        $connection->close();
+        try {
+            for ($i = 0; $i < $count; $i++) {
+                $producer->send("message-{$i}");
+            }
+            $producer->waitForConfirms();
+        } finally {
+            $producer->close();
+        }
     }
 }

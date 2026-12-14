@@ -124,6 +124,14 @@ class ContractDocblockTest extends TestCase
             'DeserializationException',
             'TimeoutException',
         ],
+        'ConnectionInterface::resolveOffsetSpec' => [
+            'ProtocolException',
+            'UnexpectedResponseException',
+            'InvalidArgumentException',
+            'ConnectionException',
+            'DeserializationException',
+            'TimeoutException',
+        ],
         'ConnectionInterface::close' => [
             'ProtocolException',
             'UnexpectedResponseException',

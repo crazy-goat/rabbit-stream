@@ -9,8 +9,10 @@ use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
+use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Request\CloseRequestV1;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
@@ -22,6 +24,7 @@ use CrazyGoat\RabbitStream\Request\OpenRequestV1;
 use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1;
+use CrazyGoat\RabbitStream\Request\ResolveOffsetSpecRequestV1;
 use CrazyGoat\RabbitStream\Request\StoreOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
@@ -37,11 +40,13 @@ use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
 use CrazyGoat\RabbitStream\Response\PeerPropertiesResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1;
+use CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\Broker;
+use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use CrazyGoat\RabbitStream\VO\StreamMetadata;
@@ -781,6 +786,196 @@ class ConnectionTest extends TestCase
         $this->expectExceptionMessage('Expected CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1');
 
         $connection->queryOffset('ref', 'stream');
+    }
+
+    public function testResolveOffsetSpecSendsRequestAndReturnsOffset(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+
+        $response = ResolveOffsetSpecResponseV1::fromArray([
+            'correlationId' => 7,
+            'offset' => 4242,
+        ]);
+        $streamConnection->method('readMessage')->willReturn($response);
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $result = $connection->resolveOffsetSpec('test-stream', OffsetSpec::last());
+
+        $this->assertSame(4242, $result);
+        $this->assertGreaterThanOrEqual(1, count($capturedRequests));
+        $this->assertInstanceOf(ResolveOffsetSpecRequestV1::class, $capturedRequests[0]);
+        $this->assertSame('test-stream', $capturedRequests[0]->toArray()['stream']);
+        $this->assertSame(OffsetSpec::last()->toArray(), $capturedRequests[0]->toArray()['offsetSpec']);
+        $this->assertSame([], $capturedRequests[0]->toArray()['properties']);
+    }
+
+    public function testResolveOffsetSpecPassesPropertiesToTheRequest(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+
+        $response = ResolveOffsetSpecResponseV1::fromArray([
+            'correlationId' => 8,
+            'offset' => 100,
+        ]);
+        $streamConnection->method('readMessage')->willReturn($response);
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $properties = ['filter.0' => 'important', 'match-unfiltered' => 'true'];
+        $result = $connection->resolveOffsetSpec(
+            'test-stream',
+            OffsetSpec::timestamp(1_700_000_000_000),
+            $properties
+        );
+
+        $this->assertSame(100, $result);
+        $this->assertGreaterThanOrEqual(1, count($capturedRequests));
+        $this->assertInstanceOf(ResolveOffsetSpecRequestV1::class, $capturedRequests[0]);
+        $this->assertSame($properties, $capturedRequests[0]->toArray()['properties']);
+    }
+
+    public function testResolveOffsetSpecRejectsABrokerThatReportedNoSupport(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $streamConnection->method('getCommandVersions')->willReturn([
+            KeyEnum::PUBLISH->value => new CommandVersion(KeyEnum::PUBLISH->value, 1, 2),
+        ]);
+
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        try {
+            $this->expectException(ProtocolException::class);
+            $this->expectExceptionMessage('The broker does not support ResolveOffsetSpec');
+
+            $connection->resolveOffsetSpec('test-stream', OffsetSpec::first());
+        } finally {
+            $this->assertSame([], $capturedRequests, 'No frame may be written to an old broker');
+        }
+    }
+
+    public function testResolveOffsetSpecSendsWhenTheBrokerReportsV1Support(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $streamConnection->method('getCommandVersions')->willReturn([
+            KeyEnum::RESOLVE_OFFSET_SPEC->value => new CommandVersion(
+                KeyEnum::RESOLVE_OFFSET_SPEC->value,
+                1,
+                1
+            ),
+        ]);
+
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('readMessage')->willReturn(
+            ResolveOffsetSpecResponseV1::fromArray(['correlationId' => 10, 'offset' => 77])
+        );
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $this->assertSame(77, $connection->resolveOffsetSpec('test-stream', OffsetSpec::last()));
+        $this->assertGreaterThanOrEqual(1, count($capturedRequests));
+        $this->assertInstanceOf(ResolveOffsetSpecRequestV1::class, $capturedRequests[0]);
+    }
+
+    public function testResolveOffsetSpecRejectsABrokerThatReportsNoV1Range(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $streamConnection->method('getCommandVersions')->willReturn([
+            KeyEnum::RESOLVE_OFFSET_SPEC->value => new CommandVersion(
+                KeyEnum::RESOLVE_OFFSET_SPEC->value,
+                2,
+                3
+            ),
+        ]);
+
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        try {
+            $this->expectException(ProtocolException::class);
+            $this->expectExceptionMessage('The broker does not support ResolveOffsetSpec v1');
+
+            $connection->resolveOffsetSpec('test-stream', OffsetSpec::first());
+        } finally {
+            $this->assertSame([], $capturedRequests, 'No v1 frame may be written');
+        }
+    }
+
+    public function testResolveOffsetSpecSendsWhenNegotiationReportedNothing(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $streamConnection->method('getCommandVersions')->willReturn([]);
+
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('readMessage')->willReturn(
+            ResolveOffsetSpecResponseV1::fromArray(['correlationId' => 9, 'offset' => 5])
+        );
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $this->assertSame(5, $connection->resolveOffsetSpec('test-stream', OffsetSpec::first()));
+        $this->assertInstanceOf(ResolveOffsetSpecRequestV1::class, $capturedRequests[0]);
+    }
+
+    public function testResolveOffsetSpecThrowsOnWrongResponseType(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+
+        $streamConnection->method('sendMessage');
+        $streamConnection->method('readMessage')
+            ->willReturnCallback(fn(): CreateResponseV1 => new CreateResponseV1());
+
+        $streamConnection->method('close');
+
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $this->expectException(UnexpectedResponseException::class);
+        $this->expectExceptionMessage(
+            'Expected CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1'
+        );
+
+        $connection->resolveOffsetSpec('test-stream', OffsetSpec::first());
     }
 
     public function testStoreOffsetSendsCorrectRequest(): void

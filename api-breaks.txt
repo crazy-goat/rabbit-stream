@@ -1,0 +1,1 @@
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::resolveOffsetSpec interface method added for 2.0.0 (#922)

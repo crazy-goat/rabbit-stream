@@ -33,6 +33,7 @@ use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Request\PeerPropertiesRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1;
+use CrazyGoat\RabbitStream\Request\ResolveOffsetSpecRequestV1;
 use CrazyGoat\RabbitStream\Request\RouteRequestV1;
 use CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1;
 use CrazyGoat\RabbitStream\Request\SaslHandshakeRequestV1;
@@ -51,6 +52,7 @@ use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
 use CrazyGoat\RabbitStream\Response\PeerPropertiesResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1;
+use CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1;
 use CrazyGoat\RabbitStream\Response\RouteResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
@@ -442,6 +444,13 @@ class Connection implements ConnectionInterface
      * full list, which is why the single modern CI image did not catch it (R2-1).
      * The reference Go client advertises only Publish for exactly this reason.
      *
+     * ResolveOffsetSpec is implemented ({@see Connection::resolveOffsetSpec()})
+     * but v1-only, so it is sent unadvertised like every other v1 command. A
+     * broker needs no advertisement for a key it already knows, and on a
+     * release that predates 4.3 the advertisement itself is what crashes the
+     * connection process. tests/E2E/ResolveOffsetSpecE2ETest.php proves the
+     * unadvertised frame works on a broker that supports the command.
+     *
      * Publish is the only multi-version command today: v2 adds the per-message
      * filter value and was introduced in RabbitMQ 3.13. Every broker the version
      * gate admits (>= 3.11) already knows the Publish key (`0x0002`), so
@@ -790,6 +799,75 @@ class Connection implements ConnectionInterface
         $response = $this->streamConnection->request(new QueryOffsetRequestV1($reference, $stream));
         if (!$response instanceof QueryOffsetResponseV1) {
             throw UnexpectedResponseException::create(QueryOffsetResponseV1::class, $response);
+        }
+        return $response->getOffset();
+    }
+
+    /**
+     * Resolve an offset specification to a concrete offset in a stream.
+     *
+     * The answer is usually a chunk id, not a message offset. `first()` answers
+     * with the first chunk id, `last()` with the last chunk id, `offset($n)`
+     * with the id of the chunk that contains offset `n` (the offset of that
+     * chunk's first message), and `timestamp($ms)` with the first chunk whose
+     * chunk timestamp is at or after `$ms`. When the specification points at or
+     * past the end of the stream — `next()`, an offset above the last message,
+     * or a timestamp later than the last chunk's timestamp — the answer is the
+     * next offset to be written (the committed offset + 1). On a stream with
+     * several chunks an inside-stream answer can therefore be lower than a
+     * requested offset. On an empty stream, `first()`, `last()` and `next()`
+     * all answer `0`.
+     *
+     * The command was added in RabbitMQ 4.3. The client sends it without
+     * advertising it in ExchangeCommandVersions, because advertising
+     * `RESOLVE_OFFSET_SPEC` (`0x001f`) crashes RabbitMQ 3.13–4.2, which
+     * never defined the key. When the handshake reported the broker's command
+     * versions and the list has no ResolveOffsetSpec v1 range, this method
+     * throws a ProtocolException before writing, so an old broker does not lose
+     * the connection. When the optional ExchangeCommandVersions exchange did
+     * not complete — RabbitMQ older than 3.11, a timeout, a non-OK reply or a
+     * malformed reply — no range is known and the frame is sent; on a broker
+     * that predates 4.3 its unknown-frame close then surfaces as a
+     * ConnectionException.
+     *
+     * @param string $stream Stream name.
+     * @param OffsetSpec $offsetSpec Position to resolve.
+     * @param array<string, string> $properties Optional ResolveOffsetSpec request
+     *                                 properties, sent verbatim. The broker understands `chunk_selector`
+     *                                 (`user_data` or `all`), `filter.` keys such as `filter.0`,
+     *                                 and `match-unfiltered`; the client does not validate them.
+     * @return int The resolved offset: a chunk id, or the next offset to be written for a
+     *                                 specification at or past the end of the stream.
+     * @throws ProtocolException If the broker reported no ResolveOffsetSpec v1 support
+     *                                 (RabbitMQ < 4.3), returns a non-OK response code (for
+     *                                 example STREAM_NOT_EXIST or NO_OFFSET), or the response
+     *                                 has an unexpected command or version.
+     * @throws UnexpectedResponseException If the server replies with something other than a
+     *                                 ResolveOffsetSpec response.
+     * @throws InvalidArgumentException If the serialized request exceeds the negotiated
+     *                                 outgoing frame size.
+     * @throws ConnectionException If the socket is not connected or a write or read fails; a
+     *                                 broker whose command versions were not negotiated closes
+     *                                 the connection on the unknown frame.
+     * @throws DeserializationException If the response frame cannot be deserialized.
+     * @throws TimeoutException If the response does not arrive in time.
+     */
+    public function resolveOffsetSpec(string $stream, OffsetSpec $offsetSpec, array $properties = []): int
+    {
+        $brokerVersions = $this->streamConnection->getCommandVersions();
+        $range = $brokerVersions[KeyEnum::RESOLVE_OFFSET_SPEC->value] ?? null;
+        $v1Supported = $range !== null && $range->getMinVersion() <= 1 && $range->getMaxVersion() >= 1;
+        if ($brokerVersions !== [] && !$v1Supported) {
+            throw new ProtocolException(
+                'The broker does not support ResolveOffsetSpec v1; RabbitMQ 4.3 or later is required'
+            );
+        }
+
+        $response = $this->streamConnection->request(
+            new ResolveOffsetSpecRequestV1($stream, $offsetSpec, $properties)
+        );
+        if (!$response instanceof ResolveOffsetSpecResponseV1) {
+            throw UnexpectedResponseException::create(ResolveOffsetSpecResponseV1::class, $response);
         }
         return $response->getOffset();
     }

@@ -338,6 +338,8 @@ $concreteOffset = $response->getOffset();
 echo "Resolved offset: $concreteOffset\n";
 ```
 
+The high-level API exposes the same round trip as `Connection::resolveOffsetSpec()`.
+
 ## Server-Push Frames
 
 These frames are sent by the server without a corresponding client request:
