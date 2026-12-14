@@ -13,13 +13,10 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
-use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;
+use CrazyGoat\RabbitStream\Internal\ProducerDeclaration;
 use CrazyGoat\RabbitStream\Request\DeletePublisherRequestV1;
 use CrazyGoat\RabbitStream\Request\PublishRequestV1;
 use CrazyGoat\RabbitStream\Request\PublishRequestV2;
-use CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1;
-use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
-use CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Util\ReferenceLength;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
@@ -74,8 +71,6 @@ class Producer implements ProducerInterface
     public const DEFAULT_REDECLARE_TIMEOUT = 5.0;
     public const DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT = 2.0;
     private const DEFAULT_BACKPRESSURE_TIMEOUT = 30.0;
-    private const REDECLARE_INITIAL_BACKOFF = 0.05;
-    private const REDECLARE_MAX_BACKOFF = 1.0;
     /** Maximum records a sub-batch entry can declare (uint16 field). */
     private const MAX_SUB_BATCH_RECORDS = 65535;
     /**
@@ -120,10 +115,12 @@ class Producer implements ProducerInterface
 
     private readonly LoggerInterface $logger;
 
-    /** Set by a MetadataUpdate for our stream (or a fatal PublishError): the broker no longer knows this publisher. */
-    private bool $stale = false;
-    private ?int $staleCode = null;
-    private int $redeclareCount = 0;
+    /**
+     * Declaration state and exchange (stale flag, re-declarations, sequence
+     * query; #917 stage 4). One instance per producer; pending-confirm
+     * accounting stays in this class.
+     */
+    private readonly ProducerDeclaration $declaration;
 
     /**
      * Create a producer and immediately declare it on the broker.
@@ -213,11 +210,22 @@ class Producer implements ProducerInterface
         $this->onConfirm = $onConfirm !== null ? \Closure::fromCallable($onConfirm) : null;
         $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
         $this->logger = $logger ?? new NullLogger();
+        $this->declaration = new ProducerDeclaration(
+            $this->connection,
+            $this->stream,
+            $this->publisherId,
+            $this->name,
+            $this->sequenceFloor,
+            $this->redeclareTimeout,
+            self::CONNECTION_LOST_ERROR_CODE,
+            $this->failAllPending(...),
+        );
         $declared = false;
         try {
-            $this->declare();
+            $this->registerPublisherCallbacks();
+            $this->declaration->declare();
             $declared = true;
-            $this->initializePublishingId();
+            $this->publishingId = $this->declaration->initializePublishingId() ?? $this->publishingId;
         } catch (\Throwable $e) {
             try {
                 $this->connection->unregisterPublisher($this->publisherId);
@@ -257,7 +265,7 @@ class Producer implements ProducerInterface
      */
     public function isStale(): bool
     {
-        return $this->stale;
+        return $this->declaration->isStale();
     }
 
     /**
@@ -268,15 +276,7 @@ class Producer implements ProducerInterface
      */
     public function getRedeclareCount(): int
     {
-        return $this->redeclareCount;
-    }
-
-    private function markStale(int $code): void
-    {
-        $this->stale = true;
-        $this->staleCode = $code;
-        // Reporting only outstanding ids avoids replaying confirms already handled.
-        $this->failAllPending($code, 'the broker forgot the publisher');
+        return $this->declaration->getRedeclareCount();
     }
 
     /**
@@ -358,83 +358,15 @@ class Producer implements ProducerInterface
         return $failure;
     }
 
-    /**
-     * Re-declare the publisher after the broker dropped it. Retries with
-     * exponential back-off while the stream does not exist / is not available
-     * (it is typically being recreated), for up to $redeclareTimeout seconds.
-     *
-     * @throws ProtocolException with the broker's last response code when the stream is still gone
-     */
     private function ensureDeclared(): void
     {
-        // With opt-in automatic reconnect this reopens a socket that was already
-        // found dead, and marks this producer stale through the owning
-        // Connection, so the declare below runs on a live connection (#916).
-        $this->connection->ensureConnected();
-        if (!$this->stale) {
-            return;
-        }
-
-        $deadline = microtime(true) + $this->redeclareTimeout;
-        $backoff = self::REDECLARE_INITIAL_BACKOFF;
-        while (true) {
-            try {
-                $this->connection->request(new DeclarePublisherRequestV1(
-                    $this->publisherId,
-                    $this->name,
-                    $this->stream
-                ));
-                break;
-            } catch (ProtocolException $e) {
-                $retryable = in_array(
-                    $e->getResponseCode(),
-                    [ResponseCodeEnum::STREAM_NOT_EXIST, ResponseCodeEnum::STREAM_NOT_AVAILABLE],
-                    true
-                );
-                if (!$retryable || microtime(true) + $backoff > $deadline) {
-                    throw new ProtocolException(
-                        sprintf(
-                            'Publisher %d on stream "%s" was dropped by the broker (code 0x%04x) and could not be '
-                            . 're-declared within %.1fs: %s',
-                            $this->publisherId,
-                            $this->stream,
-                            $this->staleCode ?? 0,
-                            $this->redeclareTimeout,
-                            $e->getMessage()
-                        ),
-                        previous: $e,
-                        responseCode: $e->getResponseCode()
-                    );
-                }
-                usleep((int) ($backoff * 1_000_000));
-                $backoff = min($backoff * 2, self::REDECLARE_MAX_BACKOFF);
-            }
-        }
-
-        $this->stale = false;
-        $this->staleCode = null;
-        $this->redeclareCount++;
-        // A recreated stream starts its dedup sequence from scratch; a leader
-        // move keeps it. Either way the broker knows best, except for the
-        // migration floor of a super-stream partition producer, which only
-        // ever raises the ids (#931).
-        $this->initializePublishingId();
-    }
-
-    private function initializePublishingId(): void
-    {
-        if ($this->name !== null && $this->name !== '') {
-            $sequence = $this->querySequence();
-            // A super-stream partition producer may have a 1.x sequence stored
-            // under a different reference; continue above both (#931).
-            if ($this->sequenceFloor !== null && $this->sequenceFloor > $sequence) {
-                $sequence = $this->sequenceFloor;
-            }
-            $this->publishingId = $sequence + 1;
+        $publishingId = $this->declaration->ensureDeclared();
+        if ($publishingId !== null) {
+            $this->publishingId = $publishingId;
         }
     }
 
-    private function declare(): void
+    private function registerPublisherCallbacks(): void
     {
         $this->connection->registerPublisher(
             $this->publisherId,
@@ -523,9 +455,9 @@ class Producer implements ProducerInterface
                 // missed the MetadataUpdate, e.g. it arrived on a frame nobody
                 // read yet): re-declare before the next publish. This runs before
                 // the rethrow, so a throwing callback cannot skip it.
-                if ($fatal !== null && !$this->stale) {
+                if ($fatal !== null && !$this->declaration->isStale()) {
                     try {
-                        $this->markStale($fatal);
+                        $this->declaration->markStale($fatal);
                     } catch (\Throwable $exception) {
                         // The lost-publish callbacks have all run. Keep the
                         // first exception, as for the publish error callbacks.
@@ -535,52 +467,6 @@ class Producer implements ProducerInterface
                 if ($failure instanceof \Throwable) {
                     throw $failure;
                 }
-            }
-        );
-
-        $this->connection->registerMetadataUpdateHandler(
-            $this->stream,
-            "publisher-{$this->publisherId}",
-            function (MetadataUpdateResponseV1 $update): void {
-                $this->markStale($update->getCode());
-            }
-        );
-        $this->registerConnectionLostHandler();
-
-        $this->connection->request(new DeclarePublisherRequestV1(
-            $this->publisherId,
-            $this->name,
-            $this->stream
-        ));
-    }
-
-    /**
-     * Arm the handler that reports every unconfirmed publish when the socket goes away.
-     *
-     * The handler is consumed by StreamConnection::notifyConnectionLost(), so
-     * it is registered again after every successful reconnect. Its reason is
-     * not logged twice: the handler logs the lost ids once.
-     */
-    private function registerConnectionLostHandler(): void
-    {
-        $this->connection->registerConnectionLostHandler(
-            $this->publisherId,
-            function (string $reason): void {
-                if ($this->connection->isReconnectEnabled()) {
-                    // The publisher was declared on the lost socket, so the
-                    // broker forgot it. Marking it stale reports every
-                    // unconfirmed publish with CONNECTION_LOST_ERROR_CODE (once),
-                    // makes the next publish re-declare the same name, and keeps
-                    // close() from redialling just to delete a publisher the
-                    // broker no longer knows. Nothing is resent here.
-                    $this->markStale(self::CONNECTION_LOST_ERROR_CODE);
-
-                    return;
-                }
-
-                // Without automatic reconnect the connection is single-use;
-                // keep the previous behaviour byte for byte.
-                $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $reason);
             }
         );
     }
@@ -605,8 +491,7 @@ class Producer implements ProducerInterface
             return;
         }
 
-        $this->stale = true;
-        $this->staleCode = self::CONNECTION_LOST_ERROR_CODE;
+        $this->declaration->setStale(self::CONNECTION_LOST_ERROR_CODE);
         // Pending ids are normally empty here — the loss handler already
         // reported them — but a loss path that never ran the handler must not
         // leave them counted forever.
@@ -619,7 +504,7 @@ class Producer implements ProducerInterface
             ]);
         }
 
-        $this->registerConnectionLostHandler();
+        $this->declaration->registerConnectionLostHandler();
     }
 
     /**
@@ -992,7 +877,7 @@ class Producer implements ProducerInterface
             // without automatic reconnect keeps the previous behaviour of
             // attempting the release and reporting its failure.
             $canRelease = $this->connection->isConnected() || !$this->connection->isReconnectEnabled();
-            if (!$this->stale && $canRelease) {
+            if (!$this->declaration->isStale() && $canRelease) {
                 // A stale publisher is already gone on the broker;
                 // DeletePublisher would only earn a PUBLISHER_NOT_EXIST error.
                 // The confirm callback must stay registered until the
@@ -1260,8 +1145,8 @@ class Producer implements ProducerInterface
      *
      * Used for deduplication: on reconnect a named producer resumes from the
      * returned id + 1, and the broker drops any publish whose id is <= the
-     * stored sequence. Also called during construction
-     * (initializePublishingId()), which is why a named producer's publishing id
+     * stored sequence. Also called during construction (when the publishing
+     * id is initialized), which is why a named producer's publishing id
      * — and therefore getLastPublishingId() — is set before the first send().
      *
      * @return int Highest publishing id the broker has confirmed for this
@@ -1280,15 +1165,6 @@ class Producer implements ProducerInterface
      */
     public function querySequence(): int
     {
-        if ($this->name === null || $this->name === '') {
-            throw new InvalidArgumentException('Cannot query sequence for unnamed producer');
-        }
-        $response = $this->connection->request(
-            new QueryPublisherSequenceRequestV1($this->name, $this->stream)
-        );
-        if (!$response instanceof QueryPublisherSequenceResponseV1) {
-            throw UnexpectedResponseException::create(QueryPublisherSequenceResponseV1::class, $response);
-        }
-        return $response->getSequence();
+        return $this->declaration->querySequence();
     }
 }

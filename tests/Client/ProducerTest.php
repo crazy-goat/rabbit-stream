@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Internal\ProducerDeclaration;
 use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;
 use CrazyGoat\RabbitStream\Request\DeletePublisherRequestV1;
 use CrazyGoat\RabbitStream\Request\PublishRequestV1;
@@ -2712,9 +2713,11 @@ class ProducerTest extends TestCase
         }
 
         $this->assertSame(["0:$code", "1:$code", "2:$code"], $seen, 'every failed id must reach the callback');
-        $stale = new \ReflectionProperty($producer, 'stale');
+        $declaration = (new \ReflectionProperty($producer, 'declaration'))->getValue($producer);
+        $this->assertInstanceOf(ProducerDeclaration::class, $declaration);
+        $stale = new \ReflectionProperty($declaration, 'stale');
         $this->assertTrue(
-            $stale->getValue($producer),
+            $stale->getValue($declaration),
             'a fatal error must mark the publisher stale before the rethrow'
         );
     }
@@ -2762,9 +2765,11 @@ class ProducerTest extends TestCase
         }
 
         $this->assertSame(["0:$code", "1:$code", "2:$code"], $seen, 'every id must reach the callback');
-        $stale = new \ReflectionProperty($producer, 'stale');
+        $declaration = (new \ReflectionProperty($producer, 'declaration'))->getValue($producer);
+        $this->assertInstanceOf(ProducerDeclaration::class, $declaration);
+        $stale = new \ReflectionProperty($declaration, 'stale');
         $this->assertTrue(
-            $stale->getValue($producer),
+            $stale->getValue($declaration),
             'a fatal error must mark the publisher stale before the rethrow'
         );
     }
