@@ -14,6 +14,7 @@ class Producer
     public function send(string $message, ?float $timeout = null): void;
     public function sendWithFilter(string $message, ?string $filterValue, ?float $timeout = null): void;
     public function sendBatch(array $messages, ?float $timeout = null): void;
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
     public function close(): void;
     public function isClosed(): bool;
     public function waitForConfirms(float $timeout = 5.0): void;
@@ -174,6 +175,59 @@ $producer->sendBatch($messages);
 - Each message is a plain payload string, automatically wrapped in an AMQP 1.0 Data section (same encoding as `send()`)
 - Each message still gets its own publishing ID and confirmation
 - Empty arrays are silently ignored (no-op)
+
+---
+
+### sendBatchCompressed()
+
+Publish multiple messages as one gzip-compressed sub-batch entry (codec 1).
+
+```php
+/**
+ * @param string[] $messages
+ */
+public function sendBatchCompressed(array $messages, ?float $timeout = null): void
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$messages` | `array<string>` | Yes | Array of message strings |
+| `$timeout` | `?float` | No | Socket write timeout in seconds |
+
+#### Return Value
+
+`void`
+
+#### Exceptions
+
+- `ConnectionException` - If the socket is not connected or the write/read fails
+- `DeserializationException` - If a response or server-push frame read while draining back-pressure cannot be deserialized
+- `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed 32 MiB (33 554 432 bytes), or the batch exceeds a positive `maxPendingConfirms` limit
+- `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
+- `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+
+#### Example
+
+```php
+$messages = array_fill(0, 1000, 'small repetitive payload');
+
+$producer->sendBatchCompressed($messages);
+$producer->waitForConfirms();
+```
+
+#### Notes
+
+- Requires the PHP `ext-zlib` extension, both to publish and to consume gzip sub-batches
+- Each payload is wrapped in an AMQP 1.0 Data section (same encoding as `send()`), prefixed with its uint32 length, concatenated and gzip-compressed into one sub-batch entry; the broker stores one compressed Osiris sub-batch, and a consumer reads the messages back with the same contents, offsets and order
+- Each message still gets its own publishing id, `pendingConfirms` slot and `onConfirm` outcome, like `sendBatch()`. The wire entry carries the first message id and the broker confirms only that lead id; the producer fans the confirmation or publish error out to every id of the batch
+- The 32 MiB uncompressed limit matches the consumer's per-chunk gzip budget; a batch over the limit would make the library's own consumer reject the chunk. The consumer budget is per chunk, so keep concurrently written compressed batches below 32 MiB total per chunk
+- The outgoing frame-size limit is checked against the actual compressed frame, before the send
+- Empty arrays are silently ignored (no-op)
+- This uses Publish v1 with no filter value; use `sendBatch()` or `sendWithFilter()` when per-message filtering is needed
+- With a named producer the broker stores the sub-batch's lead publishing id as the stream sequence, not the highest id of its inner messages; a later restart resumes above that lead id
+- `SuperStreamProducer` has no compressed batch method yet; a partition producer can be used directly for compressed publishing
 
 ---
 
@@ -417,7 +471,7 @@ echo $producer->getPendingConfirms(); // 0
 
 #### Notes
 
-- Decremented as `onConfirm`/publish-error frames arrive, whether observed via `waitForConfirms()`, the `onConfirm` callback, or the `maxPendingConfirms` back-pressure drain in `send()`/`sendBatch()`
+- Decremented as `onConfirm`/publish-error frames arrive, whether observed via `waitForConfirms()`, the `onConfirm` callback, or the `maxPendingConfirms` back-pressure drain in `send()`/`sendBatch()`/`sendBatchCompressed()`
 - Incremented only once the frame has actually been written: a `send()` that throws leaves the count (and the publishing ID) untouched, so a later `waitForConfirms()` is never blocked by a message the broker never received
 - Tracked per publishing id, not as a bare counter (since #521): a duplicate or late `PublishConfirm`/`PublishError` for an id that has already been retired is ignored, so `waitForConfirms()` cannot return while messages are still unconfirmed and a `MetadataUpdate` that makes the producer stale (`isStale()` returns `true`) reports exactly the still-outstanding ids as failed
 - Tracked as a set, so bookkeeping is O(outstanding) rather than O(1): with `maxPendingConfirms: 0` it grows until confirms are drained (see [Performance Tuning](../advanced/performance-tuning.md#producer-flow-control-maxpendingconfirms))
@@ -496,8 +550,8 @@ Whether the broker has dropped this publisher — it pushed a `MetadataUpdate`
 for the stream, answered a publish with `PUBLISHER_NOT_EXIST` /
 `STREAM_NOT_AVAILABLE`, or the connection was lost while automatic reconnect
 is enabled (the next publish then re-declares it on the new socket). The next
-`send()`, `sendBatch()` or
-`sendWithFilter()` re-runs `DeclarePublisher` before publishing, retrying with
+`send()`, `sendBatch()`,
+`sendBatchCompressed()` or `sendWithFilter()` re-runs `DeclarePublisher` before publishing, retrying with
 exponential back-off for up to `$redeclareTimeout` seconds and throwing a
 `ProtocolException` if the stream is still gone.
 

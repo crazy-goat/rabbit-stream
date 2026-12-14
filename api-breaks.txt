@@ -2,3 +2,5 @@ M|CrazyGoat\RabbitStream\Client\Connection::create optional $addressResolver and
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::getAdvertisedHost interface method added for 2.0.0 (#914)
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::getAdvertisedPort interface method added for 2.0.0 (#914)
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::resolveOffsetSpec interface method added for 2.0.0 (#922)
+M|CrazyGoat\RabbitStream\Contract\ProducerInterface::sendBatchCompressed interface method added for 2.0.0 (#935)
+M|CrazyGoat\RabbitStream\Request\PublishRequestV1::__construct widens the entry type to PublishedSubBatch for 2.0.0 (#935)

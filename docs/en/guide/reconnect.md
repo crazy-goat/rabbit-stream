@@ -60,8 +60,8 @@ new `Connection`.
 Then the application state on that connection is repaired lazily, through the
 same paths that already handle a `MetadataUpdate`:
 
-- **Producers** are marked stale. The next `send()`, `sendBatch()` or
-  `sendWithFilter()` re-runs `DeclarePublisher` with the same name, so a
+- **Producers** are marked stale. The next `send()`, `sendBatch()`,
+  `sendBatchCompressed()` or `sendWithFilter()` re-runs `DeclarePublisher` with the same name, so a
   named producer continues above the sequence stored by the broker.
 - **Consumers** are marked subscription-lost. The next `read()` or `readOne()`
   re-subscribes from the last processed offset. A `read()` that discovers the

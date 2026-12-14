@@ -44,6 +44,33 @@ interface ProducerInterface
     public function sendBatch(array $messages, ?float $timeout = null): void;
 
     /**
+     * Publish multiple messages as one gzip-compressed sub-batch entry (codec 1).
+     *
+     * Each message is wrapped in an AMQP 1.0 Data section, prefixed with its
+     * uint32 length, concatenated and gzip-compressed. The broker stores the
+     * batch as one compressed Osiris sub-batch; the library's consumer reads it
+     * back with the same messages, offsets and order. Requires ext-zlib.
+     *
+     * Each message keeps its own publishing id and confirmation outcome, exactly
+     * like sendBatch(): the wire entry carries the first id and the producer
+     * fans the broker's confirmation (or error) out to every id of the batch.
+     *
+     * @param string[] $messages plain payloads; each one is automatically wrapped in an
+     *                           AMQP 1.0 Data section on the wire (see send())
+     * @param ?float $timeout socket write timeout in seconds; null uses connection default
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                           cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized compressed request exceeds the
+     *                           frame size limit, ext-zlib is not loaded, the batch holds
+     *                           more than 65535 messages, its uncompressed records exceed
+     *                           32 MiB, or it is larger than a positive maxPendingConfirms.
+     * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     */
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
+
+    /**
      * Publish a single message tagged with a stream-filtering value (Publish v2).
      * See Producer::sendWithFilter() for filtering semantics/caveats.
      *

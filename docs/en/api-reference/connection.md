@@ -248,7 +248,7 @@ in one place:
   and the optional `ExchangeCommandVersions` — so authentication, frame caps,
   heartbeat and command versions match the first connection.
 - **Producers:** every producer is marked stale. The next `send()`,
-  `sendBatch()` or `sendWithFilter()` re-runs `DeclarePublisher` with the same
+  `sendBatch()`, `sendBatchCompressed()` or `sendWithFilter()` re-runs `DeclarePublisher` with the same
   name, so a named producer continues above its stored sequence.
 - **Consumers:** every subscription is marked lost. The next `read()` or
   `readOne()` re-subscribes from the last processed offset. A `read()` that

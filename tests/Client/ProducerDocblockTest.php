@@ -85,6 +85,13 @@ class ProducerDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
+        'sendBatchCompressed' => [
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
         'sendWithFilter' => [
             'ConnectionException',
             'DeserializationException',

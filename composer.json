@@ -25,7 +25,7 @@
         "psr/log": "^3.0"
     },
     "suggest": {
-        "ext-zlib": "Needed to read gzip-compressed sub-batches (codec 1) in Osiris chunks"
+        "ext-zlib": "Needed to read and publish gzip-compressed sub-batches (codec 1)"
     },
     "require-dev": {
         "ext-sockets": "*",

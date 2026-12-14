@@ -301,6 +301,459 @@ class ProducerTest extends TestCase
         );
     }
 
+    public function testSendBatchCompressedAcceptsOptionalWriteTimeout(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+
+        $capturedTimeout = null;
+        $connection->expects($this->once())
+            ->method('sendMessage')
+            ->willReturnCallback(function ($request, $timeout) use (&$capturedTimeout) {
+                $capturedTimeout = $timeout;
+                return null;
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1);
+
+        $reflection = new \ReflectionMethod($producer, 'sendBatchCompressed');
+        $params = $reflection->getParameters();
+
+        $this->assertCount(2, $params);
+        $this->assertEquals('messages', $params[0]->getName());
+        $this->assertEquals('timeout', $params[1]->getName());
+        $this->assertTrue($params[1]->isOptional());
+        $this->assertNull($params[1]->getDefaultValue());
+
+        $producer->sendBatchCompressed(['test1', 'test2'], 1.0);
+        $this->assertEquals(1.0, $capturedTimeout);
+    }
+
+    public function testSendBatchCompressedWithEmptyArrayDoesNotSend(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 1);
+        $producer->sendBatchCompressed([]);
+    }
+
+    public function testSendBatchCompressedBuildsGzipSubBatchEntry(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+
+        $capturedRequest = null;
+        $connection->expects($this->once())
+            ->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequest): void {
+                if ($request instanceof PublishRequestV1) {
+                    $capturedRequest = $request;
+                }
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1);
+        $producer->sendBatchCompressed(['alpha', 'beta', 'gamma']);
+
+        $this->assertInstanceOf(PublishRequestV1::class, $capturedRequest);
+        /** @var PublishRequestV1 $capturedRequest */
+        $bytes = $capturedRequest->toStreamBuffer()->getContents();
+
+        $header = unpack('nkey/nversion/Cpublisher/Nentries', substr($bytes, 0, 9));
+        $this->assertIsArray($header);
+        $this->assertSame(0x0002, $header['key']);
+        $this->assertSame(1, $header['version']);
+        $this->assertSame(1, $header['publisher']);
+        $this->assertSame(1, $header['entries'], 'one sub-batch entry carries the whole batch');
+
+        $offset = 9;
+        $publishingId = unpack('J', substr($bytes, $offset, 8));
+        $this->assertIsArray($publishingId);
+        $this->assertSame(0, $publishingId[1], 'the sub-batch carries the first message id');
+        $offset += 8;
+
+        $entryType = ord($bytes[$offset]);
+        $offset++;
+        $this->assertSame(0x80, $entryType & 0x80, 'bit 7 marks a sub-batch entry');
+        $this->assertSame(1, ($entryType >> 4) & 0x07, 'bits 6-4 carry the gzip codec');
+        $this->assertSame(0, $entryType & 0x0F, 'reserved bits are zero');
+
+        $messageCount = unpack('n', substr($bytes, $offset, 2));
+        $this->assertIsArray($messageCount);
+        $this->assertSame(3, $messageCount[1]);
+        $offset += 2;
+        $uncompressedSize = unpack('N', substr($bytes, $offset, 4));
+        $this->assertIsArray($uncompressedSize);
+        $offset += 4;
+        $compressedSize = unpack('N', substr($bytes, $offset, 4));
+        $this->assertIsArray($compressedSize);
+        $offset += 4;
+
+        $compressed = substr($bytes, $offset);
+        $this->assertSame($compressedSize[1], strlen($compressed));
+        $this->assertSame(strlen($bytes), $offset + strlen($compressed));
+
+        $expectedInner = '';
+        foreach (['alpha', 'beta', 'gamma'] as $message) {
+            $encoded = AmqpMessageEncoder::encodeDataSection($message);
+            $expectedInner .= pack('N', strlen($encoded)) . $encoded;
+        }
+        $this->assertSame(strlen($expectedInner), $uncompressedSize[1]);
+
+        $inflated = gzdecode($compressed);
+        $this->assertIsString($inflated);
+        $this->assertSame($expectedInner, $inflated);
+
+        $array = $capturedRequest->toArray();
+        $messages = is_array($array['messages']) ? $array['messages'] : [];
+        $this->assertCount(1, $messages);
+        $this->assertIsArray($messages[0]);
+        $this->assertSame(0, $messages[0]['publishingId']);
+        $this->assertSame(3, $messages[0]['messageCount']);
+        $this->assertSame(1, $messages[0]['codec']);
+    }
+
+    public function testSendBatchCompressedConfirmsEveryMessageWhenLeadIdIsConfirmed(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        /** @var array{onConfirm: callable, onError: callable}|null $registeredCallbacks */
+        $registeredCallbacks = null;
+        $connection->expects($this->once())
+            ->method('registerPublisher')
+            ->willReturnCallback(function ($id, $onConfirm, $onError) use (&$registeredCallbacks): void {
+                $registeredCallbacks = ['onConfirm' => $onConfirm, 'onError' => $onError];
+            });
+        $connection->expects($this->any())->method('sendMessage');
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+        );
+
+        $producer->sendBatchCompressed(['a', 'b', 'c']);
+
+        $this->assertSame(3, $producer->getPendingConfirms());
+        $this->assertSame(2, $producer->getLastPublishingId());
+        $this->assertNotNull($registeredCallbacks);
+
+        $registeredCallbacks['onConfirm']([0]);
+
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertSame([0, 1, 2], array_map(
+            static fn(ConfirmationStatus $status): ?int => $status->getPublishingId(),
+            $statuses
+        ));
+        foreach ($statuses as $status) {
+            $this->assertTrue($status->isConfirmed());
+        }
+
+        // A duplicate lead confirm after the group retired is ignored.
+        $registeredCallbacks['onConfirm']([0]);
+        $this->assertCount(3, $statuses);
+
+        // The next publish continues after the whole batch id range.
+        $producer->send('d');
+        $this->assertSame(3, $producer->getLastPublishingId());
+    }
+
+
+    public function testSendBatchCompressedConfirmCallbackRunsForEveryIdWhenOneThrows(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        /** @var callable|null $onConfirm */
+        $onConfirm = null;
+        $connection->expects($this->once())
+            ->method('registerPublisher')
+            ->willReturnCallback(function ($id, $confirm) use (&$onConfirm): void {
+                $onConfirm = $confirm;
+            });
+        $connection->expects($this->any())->method('sendMessage');
+
+        /** @var int[] $seen */
+        $seen = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
+                $id = $status->getPublishingId();
+                $seen[] = $id ?? -1;
+                if ($id === 0) {
+                    throw new \RuntimeException('user callback failed on the first confirm');
+                }
+            },
+        );
+        $producer->sendBatchCompressed(['m0', 'm1', 'm2']);
+
+        $this->assertNotNull($onConfirm, 'registerPublisher callback must have been called');
+        try {
+            $onConfirm([0]);
+            self::fail('The exception of the first callback must reach the caller.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('user callback failed on the first confirm', $exception->getMessage());
+        }
+
+        $this->assertSame([0, 1, 2], $seen, 'every id of the compressed batch must reach the callback');
+        $this->assertSame(0, $producer->getPendingConfirms());
+    }
+
+    public function testSendBatchCompressedPublishErrorFansOutToEveryMessage(): void
+    {
+        [$connection, , $errorCallbacks] = $this->connectionCapturingHandlers();
+        $connection->expects($this->any())->method('sendMessage');
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+        );
+        $producer->sendBatchCompressed(['a', 'b', 'c']);
+
+        $code = ResponseCodeEnum::PUBLISHER_NOT_EXIST->value;
+        $errorCallbacks->at()([new PublishingError(0, $code)]);
+
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertCount(3, $statuses);
+        foreach ($statuses as $index => $status) {
+            $this->assertFalse($status->isConfirmed());
+            $this->assertSame($index, $status->getPublishingId());
+            $this->assertSame($code, $status->getErrorCode());
+        }
+        $this->assertTrue($producer->isStale(), 'the fatal publish error still marks the producer stale');
+    }
+
+    public function testSendBatchCompressedFrameSizeCheckUsesCompressedFrame(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('getOutgoingMaxFrameSize')->willReturn(40);
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 1);
+
+        try {
+            $producer->sendBatchCompressed(['hello', 'world']);
+            self::fail('An oversized compressed frame must be rejected before the send.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertMatchesRegularExpression(
+                '/^Frame size \d+ exceeds negotiated maximum frame size of 40$/',
+                $exception->getMessage()
+            );
+        }
+
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertNull($producer->getLastPublishingId());
+    }
+
+    public function testSendBatchCompressedFrameSizeCheckAcceptsCompressedFrameBelowLimit(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        // The compressed frame is tiny, while the uncompressed simple-entry
+        // frame for this batch would be several hundred kilobytes.
+        $connection->expects($this->any())->method('getOutgoingMaxFrameSize')->willReturn(4096);
+        $connection->expects($this->once())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 1);
+        $messages = array_fill(0, 2000, str_repeat('A', 100));
+
+        $producer->sendBatchCompressed($messages);
+
+        $this->assertSame(2000, $producer->getPendingConfirms());
+        $this->assertSame(1999, $producer->getLastPublishingId());
+    }
+
+
+    public function testCompressedBatchPendingIdsFailOnceOnBulkLossAndGroupsClear(): void
+    {
+        [$connection, $metadataHandlers, , $confirmCallbacks, $connectionLostHandlers] =
+            $this->connectionCapturingHandlers();
+        $connection->expects($this->any())->method('sendMessage');
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+        );
+        $producer->sendBatchCompressed(['a', 'b', 'c']);
+        $this->assertSame(3, $producer->getPendingConfirms());
+        $linkedGroups = new \ReflectionProperty($producer, 'linkedConfirmGroups');
+        $this->assertNotSame([], $linkedGroups->getValue($producer));
+
+        $metadataHandlers->at()(
+            new MetadataUpdateResponseV1(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, 'test-stream')
+        );
+
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertSame(3, $producer->getLostConfirmCount());
+        $this->assertTrue($producer->isStale());
+        $this->assertSame([], $linkedGroups->getValue($producer));
+        $this->assertCount(3, $statuses);
+        foreach ($statuses as $index => $status) {
+            $this->assertFalse($status->isConfirmed());
+            $this->assertSame($index, $status->getPublishingId());
+            $this->assertSame(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, $status->getErrorCode());
+        }
+
+        // A second bulk-failure path must not report any id again.
+        $connectionLostHandlers->at()('Connection was closed');
+        $this->assertCount(3, $statuses);
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertSame(3, $producer->getLostConfirmCount());
+
+        // The next compressed batch re-declares and starts a fresh group; its
+        // lead confirm retires only its own ids.
+        $producer->sendBatchCompressed(['d', 'e']);
+        $this->assertSame(2, $producer->getPendingConfirms());
+        $this->assertSame(4, $producer->getLastPublishingId());
+        $confirmCallbacks->at()([3]);
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertCount(5, $statuses);
+        $this->assertTrue($statuses[3]->isConfirmed());
+        $this->assertSame(3, $statuses[3]->getPublishingId());
+        $this->assertTrue($statuses[4]->isConfirmed());
+        $this->assertSame(4, $statuses[4]->getPublishingId());
+    }
+
+    public function testSendBatchCompressedRejectsMoreThanSubBatchRecordLimit(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 1, maxPendingConfirms: 0);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Compressed batch size 65536 exceeds the sub-batch record limit of 65535');
+
+        $producer->sendBatchCompressed(array_fill(0, 65536, ''));
+    }
+
+
+    public function testSendBatchCompressedAcceptsExactly65535Records(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+
+        $capturedRequest = null;
+        $connection->expects($this->once())
+            ->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$capturedRequest): void {
+                if ($request instanceof PublishRequestV1) {
+                    $capturedRequest = $request;
+                }
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, maxPendingConfirms: 0);
+        $producer->sendBatchCompressed(array_fill(0, 65535, ''));
+
+        $this->assertInstanceOf(PublishRequestV1::class, $capturedRequest);
+        /** @var PublishRequestV1 $capturedRequest */
+        $bytes = $capturedRequest->toStreamBuffer()->getContents();
+        $header = unpack('nkey/nversion/Cpublisher/Nentries', substr($bytes, 0, 9));
+        $this->assertIsArray($header);
+        $this->assertSame(1, $header['entries']);
+        $this->assertSame(0x90, ord($bytes[17]), 'sub-batch entry with gzip codec');
+
+        $messageCount = unpack('n', substr($bytes, 18, 2));
+        $this->assertIsArray($messageCount);
+        $this->assertSame(65535, $messageCount[1]);
+        $this->assertSame(65535, $producer->getPendingConfirms());
+        $this->assertSame(65534, $producer->getLastPublishingId());
+    }
+
+    public function testSendBatchCompressedRejectsMoreThanMaxPendingConfirmsBeforeRedeclare(): void
+    {
+        [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();
+        $declares = 0;
+        $connection->expects($this->any())
+            ->method('request')
+            ->willReturnCallback(function (object $request) use (&$declares): object {
+                if ($request instanceof DeclarePublisherRequestV1) {
+                    $declares++;
+                }
+                return new \stdClass();
+            });
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 1, maxPendingConfirms: 2);
+        $declaresBefore = $declares;
+        $metadataHandlers->at()(
+            new MetadataUpdateResponseV1(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, 'test-stream')
+        );
+
+        try {
+            $producer->sendBatchCompressed(['a', 'b', 'c']);
+            self::fail('The batch must be rejected.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('Batch size 3 exceeds maxPendingConfirms limit 2', $exception->getMessage());
+        }
+        $this->assertSame($declaresBefore, $declares, 'the stale producer must not re-declare');
+    }
+
+    public function testSendBatchCompressedRejectsUncompressedBatchOver32MiB(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 1);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('exceed the 33554432-byte (32 MiB) limit');
+
+        $producer->sendBatchCompressed([str_repeat('a', 32 * 1024 * 1024 + 1)]);
+    }
+
+    public function testFailedCompressedBatchSendDoesNotLeavePendingConfirmsBehind(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())
+            ->method('sendMessage')
+            ->willThrowException(new ConnectionException('short write'));
+
+        $producer = new Producer($connection, 'test-stream', 1);
+
+        try {
+            $producer->sendBatchCompressed(['a', 'b', 'c']);
+            self::fail('The write failure must surface.');
+        } catch (ConnectionException) {
+            // expected
+        }
+
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $this->assertNull($producer->getLastPublishingId());
+
+        // A later successful send reuses the ids the failed write never sent.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->once())->method('sendMessage');
+        $producer = new Producer($connection, 'test-stream', 1);
+        $producer->sendBatchCompressed(['x', 'y']);
+        $this->assertSame(2, $producer->getPendingConfirms());
+        $this->assertSame(1, $producer->getLastPublishingId());
+    }
+
     public function testWaitForConfirmsThrowsOnTimeout(): void
     {
         $connection = $this->createProducerStreamConnectionMock();

@@ -56,19 +56,59 @@ $producer->sendBatch($messages);
 
 Batch publishing reduces network overhead and improves throughput significantly.
 
+### Sending a Compressed Batch
+
+To store a batch as a compressed Osiris sub-batch, use `sendBatchCompressed()`:
+
+```php
+$producer->sendBatchCompressed($messages);
+$producer->waitForConfirms();
+```
+
+The messages are encoded exactly as in `sendBatch()` (each payload wrapped in an
+AMQP 1.0 Data section), framed with their uint32 lengths, concatenated and
+gzip-compressed into one Publish v1 sub-batch entry (codec 1, GZIP). The broker
+stores it as one compressed sub-batch; a consumer reads back the same messages,
+offsets and order. Compression pays off for batches of many small or repetitive
+messages; a batch that is already incompressible gains little and pays the gzip
+cost.
+
+Requirements and limits:
+
+- Requires the PHP `ext-zlib` extension, both to publish and to consume gzip
+  sub-batches.
+- A sub-batch entry holds at most 65535 records.
+- The uncompressed inner records must be at most 32 MiB (33 554 432 bytes), the
+  same per-chunk gzip budget the library's consumer enforces on decode. A larger
+  batch throws `InvalidArgumentException` before anything is sent.
+- The negotiated outgoing `frame_max` is checked against the serialized
+  compressed frame before the send, not against the uncompressed messages.
+- Confirmation and back-pressure semantics match `sendBatch()`: each message
+  has its own publishing id, `pendingConfirms` slot and `onConfirm` result.
+  On the wire the sub-batch entry carries the first message's id and the broker
+  confirms only that lead id; the producer fans the confirmation (or publish
+  error) out to every message in the batch.
+- Empty arrays are a no-op. Like `sendBatch()`, this uses Publish v1, so there
+  is no per-message filter value; use `sendBatch()` or `sendWithFilter()` when
+  filtering is needed.
+- If a broker merges several compressed batches into one chunk, the consumer's
+  per-chunk gzip budget sums their declared uncompressed sizes. Keep the total
+  uncompressed size of concurrently written compressed batches below 32 MiB per
+  chunk.
+
 ### Message Encoding
 
 RabbitStream consumers expect every delivered entry to be an AMQP 1.0 message
 (the consumer decodes each delivery with `AmqpDecoder::decodeMessage()`). To
-keep the high-level API simple, `Producer::send()` and `Producer::sendBatch()`
-automatically wrap each payload in an AMQP 1.0 **Data section** (descriptor
+keep the high-level API simple, `Producer::send()`, `Producer::sendBatch()`
+and `Producer::sendBatchCompressed()` automatically wrap each payload in an AMQP 1.0 **Data section** (descriptor
 `0x75`) before putting it on the wire:
 
 ```
 0x00 0x53 0x75 0xb0 <uint32 length> <payload>
 ```
 
-This means you always pass a **plain string** to `send()` / `sendBatch()` —
+This means you always pass a **plain string** to `send()` / `sendBatch()` / `sendBatchCompressed()` —
 UTF-8 text, binary data and null bytes are all safe (the payload is
 length-prefixed) — and the consumer's `Message::getBody()` returns exactly
 the same string, without any AMQP framing:
@@ -472,7 +512,7 @@ When publishing fails, you may receive these error codes:
 
 ### A Failed send() Publishes Nothing
 
-`send()`, `sendWithFilter()` and `sendBatch()` count a message as pending —
+`send()`, `sendWithFilter()`, `sendBatch()` and `sendBatchCompressed()` count a message as pending —
 and consume its publishing ID — only after the frame has been written. If the
 write throws (`ConnectionException`, `TimeoutException`), nothing is pending
 and the IDs stay contiguous, so the message can simply be sent again:
@@ -561,7 +601,7 @@ publisher declared on that stream. The `Producer` handles this for you:
 2. Messages that were still unconfirmed are reported to the `onConfirm`
    callback as failed, with the `MetadataUpdate` response code. They will never
    be confirmed, so this is your cue to resend them.
-3. The next `send()`/`sendBatch()`/`sendWithFilter()` re-runs
+3. The next `send()`/`sendBatch()`/`sendBatchCompressed()`/`sendWithFilter()` re-runs
    `DeclarePublisher` before publishing, retrying with exponential back-off
    while the stream is missing (it is usually being recreated). A named
    producer resumes above the broker's current publishing sequence, avoiding

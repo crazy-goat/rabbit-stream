@@ -24,6 +24,7 @@ use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Util\ReferenceLength;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
 use CrazyGoat\RabbitStream\VO\PublishedMessageV2;
+use CrazyGoat\RabbitStream\VO\PublishedSubBatch;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -34,7 +35,7 @@ use Psr\Log\NullLogger;
  * unavailable (deleted, leader moved) it also forgets every publisher declared
  * on it. The producer registers a per-stream handler on the connection
  * ({@see StreamConnection::registerMetadataUpdateHandler()}) and marks itself
- * stale; the next send()/sendBatch()/sendWithFilter() re-runs DeclarePublisher
+ * stale; the next send()/sendBatch()/sendBatchCompressed()/sendWithFilter() re-runs DeclarePublisher
  * (retrying with back-off for up to $redeclareTimeout seconds while the stream
  * is being recreated) before publishing. A PublishError with
  * PUBLISHER_NOT_EXIST or STREAM_NOT_AVAILABLE is treated the same way.
@@ -75,6 +76,13 @@ class Producer implements ProducerInterface
     private const DEFAULT_BACKPRESSURE_TIMEOUT = 30.0;
     private const REDECLARE_INITIAL_BACKOFF = 0.05;
     private const REDECLARE_MAX_BACKOFF = 1.0;
+    /** Maximum records a sub-batch entry can declare (uint16 field). */
+    private const MAX_SUB_BATCH_RECORDS = 65535;
+    /**
+     * Maximum uncompressed record bytes of one compressed batch: the same
+     * 32 MiB per-chunk gzip budget that OsirisChunkParser enforces on decode.
+     */
+    private const MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE = 33554432;
     private int $publishingId = 0;
 
     /**
@@ -85,6 +93,15 @@ class Producer implements ProducerInterface
      * @var array<int, true>
      */
     private array $pendingConfirms = [];
+
+    /**
+     * Publishing ids of a compressed sub-batch grouped under the lead id that
+     * the broker confirms. The broker sees one entry and confirms only its lead
+     * id; the producer fans that result out to every message id in the batch.
+     *
+     * @var array<int, list<int>>
+     */
+    private array $linkedConfirmGroups = [];
 
     private readonly ?\Closure $onConfirm;
 
@@ -276,6 +293,7 @@ class Producer implements ProducerInterface
         }
 
         $this->pendingConfirms = [];
+        $this->linkedConfirmGroups = [];
         $this->lostConfirmCount += $lostCount;
 
         $message = sprintf(
@@ -431,19 +449,26 @@ class Producer implements ProducerInterface
                     if (!isset($this->pendingConfirms[$id])) {
                         continue;
                     }
-                    unset($this->pendingConfirms[$id]);
-                    if ($this->onConfirm instanceof \Closure) {
-                        try {
-                            ($this->onConfirm)(new ConfirmationStatus(true, publishingId: $id));
-                        } catch (\Throwable $exception) {
-                            // A throwing callback must not skip the confirms
-                            // of the other ids in this frame.
-                            $this->logger->error('Publish confirm callback failed', [
-                                'publisherId' => $this->publisherId,
-                                'publishingId' => $id,
-                                'exception' => $exception,
-                            ]);
-                            $failure ??= $exception;
+                    $linkedIds = $this->linkedConfirmGroups[$id] ?? [$id];
+                    unset($this->linkedConfirmGroups[$id]);
+                    foreach ($linkedIds as $linkedId) {
+                        if (!isset($this->pendingConfirms[$linkedId])) {
+                            continue;
+                        }
+                        unset($this->pendingConfirms[$linkedId]);
+                        if ($this->onConfirm instanceof \Closure) {
+                            try {
+                                ($this->onConfirm)(new ConfirmationStatus(true, publishingId: $linkedId));
+                            } catch (\Throwable $exception) {
+                                // A throwing callback must not skip the confirms
+                                // of the other ids in this frame.
+                                $this->logger->error('Publish confirm callback failed', [
+                                    'publisherId' => $this->publisherId,
+                                    'publishingId' => $linkedId,
+                                    'exception' => $exception,
+                                ]);
+                                $failure ??= $exception;
+                            }
                         }
                     }
                 }
@@ -467,23 +492,30 @@ class Producer implements ProducerInterface
                     if (!isset($this->pendingConfirms[$publishingId])) {
                         continue;
                     }
-                    unset($this->pendingConfirms[$publishingId]);
-                    if ($this->onConfirm instanceof \Closure) {
-                        try {
-                            ($this->onConfirm)(new ConfirmationStatus(
-                                false,
-                                errorCode: $error->getCode(),
-                                publishingId: $publishingId
-                            ));
-                        } catch (\Throwable $exception) {
-                            // A throwing callback must not skip the errors of
-                            // the other ids in this frame.
-                            $this->logger->error('Publish error callback failed', [
-                                'publisherId' => $this->publisherId,
-                                'publishingId' => $publishingId,
-                                'exception' => $exception,
-                            ]);
-                            $failure ??= $exception;
+                    $linkedIds = $this->linkedConfirmGroups[$publishingId] ?? [$publishingId];
+                    unset($this->linkedConfirmGroups[$publishingId]);
+                    foreach ($linkedIds as $linkedId) {
+                        if (!isset($this->pendingConfirms[$linkedId])) {
+                            continue;
+                        }
+                        unset($this->pendingConfirms[$linkedId]);
+                        if ($this->onConfirm instanceof \Closure) {
+                            try {
+                                ($this->onConfirm)(new ConfirmationStatus(
+                                    false,
+                                    errorCode: $error->getCode(),
+                                    publishingId: $linkedId
+                                ));
+                            } catch (\Throwable $exception) {
+                                // A throwing callback must not skip the errors of
+                                // the other ids in this frame.
+                                $this->logger->error('Publish error callback failed', [
+                                    'publisherId' => $this->publisherId,
+                                    'publishingId' => $linkedId,
+                                    'exception' => $exception,
+                                ]);
+                                $failure ??= $exception;
+                            }
                         }
                     }
                 }
@@ -558,7 +590,7 @@ class Producer implements ProducerInterface
      *
      * The redial opened a new socket on which this publisher was not declared.
      * The producer is marked stale, so the next send()/sendBatch()/
-     * sendWithFilter() re-runs DeclarePublisher (with the same name, so the
+     * sendBatchCompressed()/sendWithFilter() re-runs DeclarePublisher (with the same name, so the
      * broker resumes the publishing sequence), and the connection-lost handler
      * is armed again for the next loss. Publishes that were in flight were
      * already reported through onConfirm by the loss handler; they are never
@@ -751,6 +783,136 @@ class Producer implements ProducerInterface
             $this->pendingConfirms[$id] = true;
         }
         $this->publishingId = $publishingId;
+    }
+
+    /**
+     * Publish multiple messages as one gzip-compressed sub-batch entry.
+     *
+     * Every message is wrapped in an AMQP 1.0 Data section (see send()), framed
+     * with a uint32 length prefix, concatenated and gzip-compressed (sub-batch
+     * codec 1) into one Publish v1 sub-batch entry. The broker stores it as one
+     * compressed Osiris sub-batch; this library's consumer reads it back with
+     * the same messages, offsets and order.
+     *
+     * Confirmation semantics match sendBatch(): each message gets its own
+     * publishing id, pendingConfirms slot and onConfirm outcome. The wire entry
+     * carries the first id and the broker confirms only that lead id, so the
+     * producer fans its confirmation (or error) out to every id in the batch.
+     *
+     * Empty arrays are a no-op. The batch is limited to 65535 messages (the
+     * sub-batch record count is a uint16), an uncompressed inner payload of
+     * 32 MiB (the consumer's per-chunk gzip budget) and the connection's
+     * negotiated outgoing frame size, all checked before the frame is sent.
+     * Needs the ext-zlib extension.
+     *
+     * @param string[] $messages plain payloads; each one is automatically wrapped in an
+     *                           AMQP 1.0 Data section on the wire (see send())
+     * @param ?float $timeout socket write timeout in seconds; null uses connection default
+     * @throws ConnectionException If the socket is not connected or the
+     *                           Publish/DeclarePublisher write or read fails.
+     * @throws DeserializationException If a response or server-push frame read
+     *                           while draining back-pressure cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized compressed Publish
+     *                           request exceeds the negotiated outgoing frame size, ext-zlib
+     *                           is not loaded, the batch contains more than 65535 messages,
+     *                           its uncompressed records exceed 32 MiB, or the batch contains
+     *                           more messages than a positive maxPendingConfirms limit.
+     * @throws ProtocolException If the broker rejects a re-declare with a
+     *                           non-OK response code, or a frame has an unexpected
+     *                           version or command.
+     * @throws TimeoutException If the write, a re-declare, or the
+     *                           maxPendingConfirms back-pressure drain times out.
+     */
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void
+    {
+        if ($messages === []) {
+            return;
+        }
+        $count = count($messages);
+        if ($this->maxPendingConfirms > 0 && $count > $this->maxPendingConfirms) {
+            throw new InvalidArgumentException(
+                sprintf(
+                    'Batch size %d exceeds maxPendingConfirms limit %d',
+                    $count,
+                    $this->maxPendingConfirms
+                )
+            );
+        }
+        if ($count > self::MAX_SUB_BATCH_RECORDS) {
+            throw new InvalidArgumentException(
+                sprintf(
+                    'Compressed batch size %d exceeds the sub-batch record limit of %d',
+                    $count,
+                    self::MAX_SUB_BATCH_RECORDS
+                )
+            );
+        }
+        if (!function_exists('gzencode')) {
+            throw new InvalidArgumentException(
+                'Publishing a compressed batch needs the ext-zlib PHP extension, which is not loaded'
+            );
+        }
+
+        $this->ensureDeclared();
+        $this->applyBackpressure($timeout, $count);
+
+        $uncompressed = '';
+        foreach ($messages as $message) {
+            // Reject an oversized raw payload before paying for AMQP encoding
+            // and another copy; the exact encoded check below still applies.
+            if (strlen($uncompressed) + 4 + strlen($message) > self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE) {
+                throw new InvalidArgumentException(sprintf(
+                    'Compressed batch uncompressed records exceed the %d-byte (32 MiB) limit',
+                    self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE
+                ));
+            }
+            $encoded = AmqpMessageEncoder::encodeDataSection($message);
+            $uncompressed .= pack('N', strlen($encoded)) . $encoded;
+            if (strlen($uncompressed) > self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE) {
+                throw new InvalidArgumentException(sprintf(
+                    'Compressed batch uncompressed records exceed the %d-byte (32 MiB) limit',
+                    self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE
+                ));
+            }
+        }
+
+        $compressed = gzencode($uncompressed);
+        if ($compressed === false) {
+            throw new InvalidArgumentException('Failed to gzip-compress the batch');
+        }
+
+        $leadId = $this->publishingId;
+        $request = new PublishRequestV1(
+            $this->publisherId,
+            new PublishedSubBatch($leadId, $count, strlen($uncompressed), $compressed)
+        );
+
+        // Check the negotiated limit against the actual serialized compressed
+        // frame before sending; the uncompressed batch size can be very
+        // different from the compressed one. StreamConnection::sendFrame()
+        // repeats the check as the backstop for every request.
+        $maxFrameSize = $this->connection->getOutgoingMaxFrameSize();
+        if ($maxFrameSize > 0) {
+            $payloadSize = strlen($request->toStreamBuffer()->getContents());
+            if ($payloadSize > $maxFrameSize) {
+                throw new InvalidArgumentException(
+                    "Frame size {$payloadSize} exceeds negotiated maximum frame size of {$maxFrameSize}"
+                );
+            }
+        }
+
+        // Counters advance only after a successful write — see send() (#395).
+        $this->connection->sendMessage($request, $timeout);
+        $linkedIds = [];
+        for ($offset = 0; $offset < $count; $offset++) {
+            $id = $leadId + $offset;
+            $this->pendingConfirms[$id] = true;
+            $linkedIds[] = $id;
+        }
+        if ($count > 1) {
+            $this->linkedConfirmGroups[$leadId] = $linkedIds;
+        }
+        $this->publishingId = $leadId + $count;
     }
 
     /**
@@ -1055,7 +1217,7 @@ class Producer implements ProducerInterface
     /**
      * Number of publishes sent but not yet confirmed or reported failed.
      *
-     * Grows on each successful send/sendBatch/sendWithFilter and shrinks as
+     * Grows on each successful send/sendBatch/sendBatchCompressed/sendWithFilter and shrinks as
      * PublishConfirm/PublishError frames are dispatched (via waitForConfirms(),
      * readLoop(), the maxPendingConfirms back-pressure drain or close()). On
      * connection loss, publisher loss (the stream was deleted or the broker

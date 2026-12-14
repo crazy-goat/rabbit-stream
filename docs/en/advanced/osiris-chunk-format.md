@@ -214,6 +214,7 @@ The library currently supports:
 - ✅ Simple entries (uncompressed single messages)
 - ✅ Sub-batches with codec = 0 (no compression)
 - ✅ Sub-batches with codec = 1 (gzip), when the ext-zlib extension is loaded
+- ✅ Publishing gzip sub-batches with `Producer::sendBatchCompressed()` (ext-zlib)
 - ❌ Sub-batches with snappy, lz4 or zstd compression
 
 ### Codec Values

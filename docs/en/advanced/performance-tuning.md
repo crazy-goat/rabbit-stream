@@ -531,7 +531,7 @@ try {
 
 ### Producer Flow Control (`maxPendingConfirms`)
 
-`Producer::send()`/`sendBatch()` do not read the socket by default beyond what
+`Producer::send()`/`sendBatch()`/`sendBatchCompressed()` do not read the socket by default beyond what
 is needed for back-pressure, so a long run of `send()` calls without
 `waitForConfirms()` can put an unbounded number of frames in flight. The
 broker then coalesces them into large chunks, which can slow down consumers
@@ -539,7 +539,7 @@ and spike broker-side memory.
 
 The `maxPendingConfirms` constructor parameter (default `10000`) is a hard cap
 on outstanding (unconfirmed) publishes. `send()`/`sendWithFilter()` wait for a
-slot before publishing, and `sendBatch()` waits until the entire batch fits,
+slot before publishing, and `sendBatch()`/`sendBatchCompressed()` wait until the entire batch fits,
 draining confirms off the socket (blocking, like `waitForConfirms()`) as needed.
 A batch larger than a positive cap is rejected with `InvalidArgumentException`
 since it can never fit. `0` disables the cap:

@@ -265,6 +265,13 @@ class ContractDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
+        'ProducerInterface::sendBatchCompressed' => [
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
         'ProducerInterface::sendWithFilter' => [
             'ConnectionException',
             'DeserializationException',

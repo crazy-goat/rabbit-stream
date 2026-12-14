@@ -13,25 +13,29 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Trait\CommandTrait;
 use CrazyGoat\RabbitStream\Trait\V1Trait;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
+use CrazyGoat\RabbitStream\VO\PublishedSubBatch;
 
 class PublishRequestV1 implements ToStreamBufferInterface, ToArrayInterface, KeyVersionInterface
 {
     use V1Trait;
     use CommandTrait;
 
-    /** @var array<int, PublishedMessage> */
+    /** @var array<int, PublishedMessage|PublishedSubBatch> */
     private array $messages;
 
-    public function __construct(private int $publisherId, PublishedMessage ...$messages)
+    public function __construct(private int $publisherId, PublishedMessage|PublishedSubBatch ...$messages)
     {
         $this->messages = array_values($messages);
     }
 
     /**
-     * Build the wire payload in a single pass: header + per-message
-     * publishingId/length/body, concatenated directly with pack() instead of
-     * routing every message through its own WriteBuffer object. This is the
-     * hot path for Producer::send()/sendBatch(); see PublishedMessage::toWire().
+     * Build the wire payload in a single pass: header plus each entry's
+     * publishingId/length/body (simple message) or
+     * publishingId/sub-batch header/body (PublishedSubBatch), concatenated
+     * directly with pack() instead of routing every entry through its own
+     * WriteBuffer object. This is the hot path for
+     * Producer::send()/sendBatch()/sendBatchCompressed()/sendWithFilter();
+     * see PublishedMessage::toWire() and PublishedSubBatch::toWire().
      */
     public function toStreamBuffer(): WriteBuffer
     {
@@ -58,7 +62,10 @@ class PublishRequestV1 implements ToStreamBufferInterface, ToArrayInterface, Key
     {
         return [
             'publisherId' => $this->publisherId,
-            'messages' => array_map(fn(PublishedMessage $m): array => $m->toArray(), $this->messages),
+            'messages' => array_map(
+                static fn(PublishedMessage|PublishedSubBatch $m): array => $m->toArray(),
+                $this->messages
+            ),
         ];
     }
 

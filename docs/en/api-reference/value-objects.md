@@ -420,6 +420,45 @@ $array = $message->toArray();
 
 ---
 
+## PublishedSubBatch
+
+Compressed (or uncompressed) sub-batch entry to be published in a Publish v1 frame. Located in `src/VO/PublishedSubBatch.php`.
+
+A sub-batch entry groups several records under one lead publishing id. The broker confirms only the lead id. The body is the concatenation of the inner records, each encoded as a uint32 length prefix followed by the record bytes. `Producer::sendBatchCompressed()` builds a gzip-coded instance; `PublishedSubBatch` is also accepted by `PublishRequestV1`.
+
+### Constructor
+
+```php
+public function __construct(
+    private readonly int $publishingId,
+    private readonly int $messageCount,
+    private readonly int $uncompressedSize,
+    private readonly string $compressedData,
+    private readonly int $codec = self::CODEC_GZIP,
+)
+```
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$publishingId` | `int` | Yes | Lead publishing id (uint64) |
+| `$messageCount` | `int` | Yes | Number of inner records (1 to 65535) |
+| `$uncompressedSize` | `int` | Yes | Length of the uncompressed inner records in bytes (uint32) |
+| `$compressedData` | `string` | Yes | Encoded sub-batch body (gzip stream for codec 1) |
+| `$codec` | `int` | No | Compression codec; defaults to `PublishedSubBatch::CODEC_GZIP` (1) |
+
+### Getters
+
+`getPublishingId()`, `getMessageCount()`, `getUncompressedSize()`, `getCompressedSize()` and `getCodec()` return the constructor values (the compressed size is the byte length of `$compressedData`).
+
+### Implements
+
+- `ToStreamBufferInterface` - Can be serialized to protocol buffer
+- `ToArrayInterface` - Can be converted to array
+
+---
+
 ## PublishingError
 
 Error information for failed publish operations. Located in `src/VO/PublishingError.php`.
@@ -1089,6 +1128,7 @@ Because the budget is separate from the timeout of the call that triggered the r
 #### Publishing
 - `PublishedMessage` - Single message for v1 protocol
 - `PublishedMessageV2` - Message with filter support for v2 protocol
+- `PublishedSubBatch` - Compressed sub-batch entry for Publish v1
 - `PublishingError` - Error details for failed publishes
 - `ConfirmationStatus` - Confirmation status for published messages
 
