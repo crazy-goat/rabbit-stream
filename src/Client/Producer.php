@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Client;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -507,6 +508,13 @@ class Producer implements ProducerInterface
         $this->declaration->registerConnectionLostHandler();
     }
 
+    private function assertNotClosed(): void
+    {
+        if ($this->closed) {
+            throw new ClosedProducerException('Producer is closed; create a new producer to publish again');
+        }
+    }
+
     /**
      * Publish a single message.
      *
@@ -533,9 +541,11 @@ class Producer implements ProducerInterface
      *                        version or command.
      * @throws TimeoutException If the write, a re-declare, or the
      *                        maxPendingConfirms back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function send(string $message, ?float $timeout = null): void
     {
+        $this->assertNotClosed();
         $this->ensureDeclared();
         $this->applyBackpressure($timeout);
         // Both counters are advanced only after a successful write: a throwing
@@ -584,9 +594,11 @@ class Producer implements ProducerInterface
      *                                 rejected with a non-OK response code.
      * @throws TimeoutException If the write, a re-declare, or the
      *                                 maxPendingConfirms back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendWithFilter(string $message, ?string $filterValue, ?float $timeout = null): void
     {
+        $this->assertNotClosed();
         $this->ensureDeclared();
         $this->applyBackpressure($timeout);
 
@@ -639,9 +651,11 @@ class Producer implements ProducerInterface
      *                           unexpected version or command.
      * @throws TimeoutException If the write, a re-declare, or the
      *                           maxPendingConfirms back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendBatch(array $messages, ?float $timeout = null): void
     {
+        $this->assertNotClosed();
         if ($messages === []) {
             return;
         }
@@ -707,9 +721,11 @@ class Producer implements ProducerInterface
      *                           version or command.
      * @throws TimeoutException If the write, a re-declare, or the
      *                           maxPendingConfirms back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendBatchCompressed(array $messages, ?float $timeout = null): void
     {
+        $this->assertNotClosed();
         if ($messages === []) {
             return;
         }

@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **Producer: publishing after `close()` throws `ClosedProducerException` and writes no frame (#1100)** — `send()`, `sendWithFilter()`, `sendBatch()` and `sendBatchCompressed()` never checked the closed flag. `close()` releases the publisher id to the connection pool, where the next producer normally reuses it, so a late publish wrote a frame for a deleted publisher and its confirmations were routed to the wrong producer, while the closed producers pending set grew forever. All four methods now throw the new `CrazyGoat\RabbitStream\Exception\ClosedProducerException` (a `RabbitStreamException`) before writing anything, including an empty batch. `tests/Client/ProducerTest.php` covers all four methods, the empty batches, and a second producer reusing the released id.
+
+### Fixed
 - **StreamConnection: `connect()` throws when already connected instead of leaking the open stream (#1130)** — a second `connect()` call used to open a new socket and overwrite the stream property without closing the previous resource, leaking its descriptor. `connect()` now throws `ConnectionException` before touching any state when the instance is connected; call `close()` first. `Connection::create()` and automatic reconnect (#916) already close before redialing and are unaffected.
 
 ## [2.0.0] - 2026-12-14

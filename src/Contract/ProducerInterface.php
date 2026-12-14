@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Contract;
 
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -25,6 +26,7 @@ interface ProducerInterface
      * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function send(string $message, ?float $timeout = null): void;
 
@@ -40,6 +42,7 @@ interface ProducerInterface
      * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendBatch(array $messages, ?float $timeout = null): void;
 
@@ -67,6 +70,7 @@ interface ProducerInterface
      *                           32 MiB, or it is larger than a positive maxPendingConfirms.
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
 
@@ -84,6 +88,7 @@ interface ProducerInterface
      * @throws ProtocolException If $filterValue is non-null but the broker lacks Publish v2,
      *                                 or a re-declare is rejected.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendWithFilter(string $message, ?string $filterValue, ?float $timeout = null): void;
 

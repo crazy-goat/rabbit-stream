@@ -107,6 +107,7 @@ public function send(string $message, ?float $timeout = null): void
 - `InvalidArgumentException` - If the serialized `Publish` request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 
@@ -154,6 +155,7 @@ public function sendBatch(array $messages, ?float $timeout = null): void
 - `InvalidArgumentException` - If the serialized `Publish` request exceeds the negotiated outgoing frame size, or the batch exceeds a positive `maxPendingConfirms` limit
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 
@@ -207,6 +209,7 @@ public function sendBatchCompressed(array $messages, ?float $timeout = null): vo
 - `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed 32 MiB (33 554 432 bytes), or the batch exceeds a positive `maxPendingConfirms` limit
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 
@@ -258,6 +261,7 @@ public function sendWithFilter(string $message, ?string $filterValue, ?float $ti
 - `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If `$filterValue` is not null but the broker did not negotiate `Publish` v2 (stream filtering requires RabbitMQ 3.13+), or a re-declare is rejected
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 

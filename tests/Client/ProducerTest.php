@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Client\AmqpMessageEncoder;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
@@ -1487,6 +1488,62 @@ class ProducerTest extends TestCase
         $this->assertTrue($producer->isClosed());
     }
 
+    public function testPublishMethodsThrowAfterCloseAndWriteNoFrame(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 3);
+        $producer->close();
+
+        foreach (
+            [
+            fn () => $producer->send('late'),
+            fn () => $producer->sendWithFilter('late', 'filter'),
+            fn () => $producer->sendBatch(['late']),
+            fn () => $producer->sendBatch([]),
+            fn () => $producer->sendBatchCompressed(['late']),
+            fn () => $producer->sendBatchCompressed([]),
+            ] as $publish
+        ) {
+            try {
+                $publish();
+                self::fail('Publishing on a closed producer must throw.');
+            } catch (ClosedProducerException $exception) {
+                self::assertStringContainsString('closed', $exception->getMessage());
+            }
+        }
+
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
+
+    public function testClosedProducerCannotPublishIntoANewProducerWithTheSameId(): void
+    {
+        [$connection] = $this->connectionCapturingHandlers();
+        $sentFrames = 0;
+        $connection->method('sendMessage')->willReturnCallback(
+            function () use (&$sentFrames): void {
+                $sentFrames++;
+            }
+        );
+
+        $first = new Producer($connection, 'test-stream', 1);
+        $first->close();
+        $second = new Producer($connection, 'test-stream', 1);
+        $second->send('ok');
+
+        try {
+            $first->send('late');
+            self::fail('A closed producer must not publish under a reused publisher id.');
+        } catch (ClosedProducerException) {
+        }
+
+        self::assertSame(1, $sentFrames, "Only the live producers frame may be written.");
+        self::assertSame(0, $first->getPendingConfirms());
+        self::assertSame(1, $second->getPendingConfirms());
+    }
     public function testStalePublisherStillReleasesItsIdOnClose(): void
     {
         [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();

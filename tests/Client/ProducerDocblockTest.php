@@ -72,6 +72,7 @@ class ProducerDocblockTest extends TestCase
             'UnexpectedResponseException',
         ],
         'send' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -79,6 +80,7 @@ class ProducerDocblockTest extends TestCase
             'TimeoutException',
         ],
         'sendBatch' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -86,6 +88,7 @@ class ProducerDocblockTest extends TestCase
             'TimeoutException',
         ],
         'sendBatchCompressed' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -93,6 +96,7 @@ class ProducerDocblockTest extends TestCase
             'TimeoutException',
         ],
         'sendWithFilter' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',

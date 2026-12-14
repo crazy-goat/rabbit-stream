@@ -252,6 +252,7 @@ class ContractDocblockTest extends TestCase
 
         // ProducerInterface
         'ProducerInterface::send' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -259,6 +260,7 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
         ],
         'ProducerInterface::sendBatch' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -266,6 +268,7 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
         ],
         'ProducerInterface::sendBatchCompressed' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -273,6 +276,7 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
         ],
         'ProducerInterface::sendWithFilter' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
