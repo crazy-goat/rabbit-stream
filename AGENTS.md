@@ -122,6 +122,7 @@ src/
 ├── Contract/     # Public Connection/Producer/Consumer contracts and protocol correlation/key-version interfaces
 ├── Enum/         # KeyEnum (protocol command keys), ResponseCodeEnum
 ├── Exception/    # Library exception hierarchy
+├── Internal/     # Internal implementation classes (final, @internal; outside the API freeze)
 ├── Request/      # Client-sent command classes (*RequestV1.php, *RequestV2.php)
 ├── Response/     # Server-sent response classes (*ResponseV1.php)
 ├── Serializer/   # Binary serializer interface and PHP implementation

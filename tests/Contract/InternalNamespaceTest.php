@@ -20,9 +20,8 @@ use SplFileInfo;
  * outside the library from depending on it. bin/check-api-signature.php skips the
  * directory, so a type that breaks a rule would leave the freeze unchecked.
  *
- * src/Internal/ holds only a placeholder today, so the loop runs zero times until
- * stage 1 adds the first class. The directory assertion still fails when the
- * placeholder is removed.
+ * The loop runs over every PHP file under src/Internal/ (first class landed in
+ * stage 1). The directory assertion still fails when the directory is removed.
  */
 class InternalNamespaceTest extends TestCase
 {

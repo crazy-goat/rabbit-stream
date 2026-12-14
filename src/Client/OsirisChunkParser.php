@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Client;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
+use CrazyGoat\RabbitStream\Internal\OsirisChunkBounds;
 
 /**
  * Parses RabbitMQ Stream chunk binary format (Osiris chunk format).
@@ -233,18 +234,18 @@ class OsirisChunkParser
 
         for ($i = 0; $i < $numEntries; $i++) {
             if ($entryCount >= $maxEntriesPerChunk) {
-                throw self::entryLimitExceeded($maxEntriesPerChunk);
+                throw OsirisChunkBounds::entryLimitExceeded($maxEntriesPerChunk);
             }
 
-            $entryType = self::readUint8At($chunkBytes, $dataEnd, $pos);
+            $entryType = OsirisChunkBounds::readUint8At($chunkBytes, $dataEnd, $pos);
             $isSubBatch = ($entryType & 0x80) !== 0;
 
             if (!$isSubBatch) {
                 $entrySize = (($entryType & 0x7F) << 24)
-                    | (self::readUint16At($chunkBytes, $dataEnd, $pos) << 8)
-                    | self::readUint8At($chunkBytes, $dataEnd, $pos);
-                $entryData = self::readBytesAt($chunkBytes, $dataEnd, $pos, $entrySize);
-                self::assertOffsetFits($recordCount, $chunkFirstOffset);
+                    | (OsirisChunkBounds::readUint16At($chunkBytes, $dataEnd, $pos) << 8)
+                    | OsirisChunkBounds::readUint8At($chunkBytes, $dataEnd, $pos);
+                $entryData = OsirisChunkBounds::readBytesAt($chunkBytes, $dataEnd, $pos, $entrySize);
+                OsirisChunkBounds::assertOffsetFits($recordCount, $chunkFirstOffset);
                 yield [$currentOffset, $entryData, $timestamp];
                 $entryCount++;
                 $recordCount++;
@@ -253,8 +254,8 @@ class OsirisChunkParser
                 $codec = ($entryType >> 4) & 0x07;
                 self::assertSupportedCodec($codec);
 
-                $subBatchRecords = self::readUint16At($chunkBytes, $dataEnd, $pos);
-                $uncompressedSize = self::readUint32At($chunkBytes, $dataEnd, $pos);
+                $subBatchRecords = OsirisChunkBounds::readUint16At($chunkBytes, $dataEnd, $pos);
+                $uncompressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
 
                 // Each record costs at least 4 bytes in the declared uncompressed size
                 // (a uint32 size prefix). The broker enforces that on publish
@@ -263,7 +264,7 @@ class OsirisChunkParser
                 // hold 4 bytes per record as well. A gzip body can be far smaller than
                 // its records, so that check does not apply to it. Equality of
                 // uncompressedSize and compressedSize is never required here.
-                $compressedSize = self::readUint32At($chunkBytes, $dataEnd, $pos);
+                $compressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
 
                 if ($codec === self::CODEC_NONE && $subBatchRecords * 4 > $compressedSize) {
                     throw new DeserializationException(sprintf(
@@ -285,7 +286,7 @@ class OsirisChunkParser
                 // The sub-batch payload IS message data (it holds the inner records
                 // read below), so this copy stays — unlike the outer data-section
                 // substr() removed above, it is proportional to real message bytes.
-                $subBatchData = self::readBytesAt($chunkBytes, $dataEnd, $pos, $compressedSize);
+                $subBatchData = OsirisChunkBounds::readBytesAt($chunkBytes, $dataEnd, $pos, $compressedSize);
 
                 if ($codec === self::CODEC_GZIP) {
                     $gzipDeclaredTotal = self::reserveGzipBudget($gzipDeclaredTotal, $uncompressedSize);
@@ -296,11 +297,11 @@ class OsirisChunkParser
                 $subPos = 0;
                 for ($j = 0; $j < $subBatchRecords; $j++) {
                     if ($entryCount >= $maxEntriesPerChunk) {
-                        throw self::entryLimitExceeded($maxEntriesPerChunk);
+                        throw OsirisChunkBounds::entryLimitExceeded($maxEntriesPerChunk);
                     }
-                    $innerSize = self::readUint32At($subBatchData, $subLen, $subPos);
-                    $innerData = self::readBytesAt($subBatchData, $subLen, $subPos, $innerSize);
-                    self::assertOffsetFits($recordCount, $chunkFirstOffset);
+                    $innerSize = OsirisChunkBounds::readUint32At($subBatchData, $subLen, $subPos);
+                    $innerData = OsirisChunkBounds::readBytesAt($subBatchData, $subLen, $subPos, $innerSize);
+                    OsirisChunkBounds::assertOffsetFits($recordCount, $chunkFirstOffset);
                     yield [$currentOffset, $innerData, $timestamp];
                     $entryCount++;
                     $recordCount++;
@@ -477,18 +478,18 @@ class OsirisChunkParser
 
         for ($i = 0; $i < $numEntries; $i++) {
             if ($entryCount >= $maxEntriesPerChunk) {
-                throw self::entryLimitExceeded($maxEntriesPerChunk);
+                throw OsirisChunkBounds::entryLimitExceeded($maxEntriesPerChunk);
             }
 
-            $entryType = self::readUint8At($chunkBytes, $dataEnd, $pos);
+            $entryType = OsirisChunkBounds::readUint8At($chunkBytes, $dataEnd, $pos);
             $isSubBatch = ($entryType & 0x80) !== 0;
 
             if (!$isSubBatch) {
                 $entrySize = (($entryType & 0x7F) << 24)
-                    | (self::readUint16At($chunkBytes, $dataEnd, $pos) << 8)
-                    | self::readUint8At($chunkBytes, $dataEnd, $pos);
-                $entryStart = self::checkBytesAt($dataEnd, $pos, $entrySize);
-                self::assertOffsetFits($recordCount, $chunkFirstOffset);
+                    | (OsirisChunkBounds::readUint16At($chunkBytes, $dataEnd, $pos) << 8)
+                    | OsirisChunkBounds::readUint8At($chunkBytes, $dataEnd, $pos);
+                $entryStart = OsirisChunkBounds::checkBytesAt($dataEnd, $pos, $entrySize);
+                OsirisChunkBounds::assertOffsetFits($recordCount, $chunkFirstOffset);
                 yield [$currentOffset, $timestamp, $chunkBytes, $entryStart, $entrySize];
                 $entryCount++;
                 $recordCount++;
@@ -497,9 +498,9 @@ class OsirisChunkParser
                 $codec = ($entryType >> 4) & 0x07;
                 self::assertSupportedCodec($codec);
 
-                $subBatchRecords = self::readUint16At($chunkBytes, $dataEnd, $pos);
-                $uncompressedSize = self::readUint32At($chunkBytes, $dataEnd, $pos);
-                $compressedSize = self::readUint32At($chunkBytes, $dataEnd, $pos);
+                $subBatchRecords = OsirisChunkBounds::readUint16At($chunkBytes, $dataEnd, $pos);
+                $uncompressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
+                $compressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
 
                 if ($codec === self::CODEC_NONE && $subBatchRecords * 4 > $compressedSize) {
                     throw new DeserializationException(sprintf(
@@ -521,7 +522,7 @@ class OsirisChunkParser
                 // $pos now sits past the whole sub-batch (checkBytesAt advances it), which
                 // is where the outer loop resumes once this inner loop is done. The inner
                 // loop uses its own cursor, $subPos, over $subBuffer up to $subEnd.
-                $subBatchStart = self::checkBytesAt($dataEnd, $pos, $compressedSize);
+                $subBatchStart = OsirisChunkBounds::checkBytesAt($dataEnd, $pos, $compressedSize);
 
                 if ($codec === self::CODEC_GZIP) {
                     // The inflated records are not in $chunkBytes, so they form their own
@@ -544,11 +545,11 @@ class OsirisChunkParser
 
                 for ($j = 0; $j < $subBatchRecords; $j++) {
                     if ($entryCount >= $maxEntriesPerChunk) {
-                        throw self::entryLimitExceeded($maxEntriesPerChunk);
+                        throw OsirisChunkBounds::entryLimitExceeded($maxEntriesPerChunk);
                     }
-                    $innerSize = self::readUint32At($subBuffer, $subEnd, $subPos);
-                    $innerStart = self::checkBytesAt($subEnd, $subPos, $innerSize);
-                    self::assertOffsetFits($recordCount, $chunkFirstOffset);
+                    $innerSize = OsirisChunkBounds::readUint32At($subBuffer, $subEnd, $subPos);
+                    $innerStart = OsirisChunkBounds::checkBytesAt($subEnd, $subPos, $innerSize);
+                    OsirisChunkBounds::assertOffsetFits($recordCount, $chunkFirstOffset);
                     yield [$currentOffset, $timestamp, $subBuffer, $innerStart, $innerSize];
                     $entryCount++;
                     $recordCount++;
@@ -651,144 +652,6 @@ class OsirisChunkParser
         return $decoded;
     }
 
-    /**
-     * Read a uint8 at $pos in $data (of known length $len), matching
-     * ReadBuffer::getUint8()'s bounds-check exception exactly, and advance $pos.
-     */
-    private static function readUint8At(string $data, int $len, int &$pos): int
-    {
-        $available = $len - $pos;
-        if ($available < 1) {
-            throw new DeserializationException(sprintf(
-                'Buffer underflow: need %d bytes at position %d, but only %d available',
-                1,
-                $pos,
-                $available
-            ));
-        }
-        $value = ord($data[$pos]);
-        $pos++;
-        return $value;
-    }
-
-    /**
-     * Read a big-endian uint16 at $pos in $data (of known length $len), matching
-     * ReadBuffer::getUint16()'s bounds-check exception exactly, and advance $pos.
-     */
-    private static function readUint16At(string $data, int $len, int &$pos): int
-    {
-        $available = $len - $pos;
-        if ($available < 2) {
-            throw new DeserializationException(sprintf(
-                'Buffer underflow: need %d bytes at position %d, but only %d available',
-                2,
-                $pos,
-                $available
-            ));
-        }
-        $unpacked = unpack('n', $data, $pos);
-        if ($unpacked === false) {
-            throw new DeserializationException('Failed to unpack uint16 at position ' . $pos);
-        }
-        $pos += 2;
-        return $unpacked[1];
-    }
-
-    /**
-     * Read a big-endian uint32 at $pos in $data (of known length $len), matching
-     * ReadBuffer::getUint32()'s bounds-check exception exactly, and advance $pos.
-     */
-    private static function readUint32At(string $data, int $len, int &$pos): int
-    {
-        $available = $len - $pos;
-        if ($available < 4) {
-            throw new DeserializationException(sprintf(
-                'Buffer underflow: need %d bytes at position %d, but only %d available',
-                4,
-                $pos,
-                $available
-            ));
-        }
-        $unpacked = unpack('N', $data, $pos);
-        if ($unpacked === false) {
-            throw new DeserializationException('Failed to unpack uint32 at position ' . $pos);
-        }
-        $pos += 4;
-        return $unpacked[1];
-    }
-
-    /**
-     * Read $length bytes at $pos in $data (of known length $len), matching
-     * ReadBuffer::readBytes()'s exceptions exactly, and advance $pos.
-     */
-    private static function readBytesAt(string $data, int $len, int &$pos, int $length): string
-    {
-        if ($length < 0) {
-            throw new DeserializationException(
-                sprintf('Invalid read length %d at position %d', $length, $pos)
-            );
-        }
-        $available = $len - $pos;
-        if ($length > $available) {
-            throw new DeserializationException(
-                sprintf(
-                    'Buffer underflow: need %d bytes at position %d, but only %d available',
-                    $length,
-                    $pos,
-                    $available
-                )
-            );
-        }
-        $result = substr($data, $pos, $length);
-        $pos += $length;
-        return $result;
-    }
-
-    /**
-     * Same bounds-check and $pos advance as readBytesAt(), but returns the
-     * (pre-advance) start position instead of substr()-ing the bytes out — used by
-     * parseRawViews() to validate an entry's range without copying it.
-     */
-    private static function checkBytesAt(int $len, int &$pos, int $length): int
-    {
-        if ($length < 0) {
-            throw new DeserializationException(
-                sprintf('Invalid read length %d at position %d', $length, $pos)
-            );
-        }
-        $available = $len - $pos;
-        if ($length > $available) {
-            throw new DeserializationException(
-                sprintf(
-                    'Buffer underflow: need %d bytes at position %d, but only %d available',
-                    $length,
-                    $pos,
-                    $available
-                )
-            );
-        }
-        $start = $pos;
-        $pos += $length;
-        return $start;
-    }
-
-    /**
-     * Rejects the record at index $recordCount (0-based) when its offset,
-     * $chunkFirstOffset + $recordCount, does not fit in an int. Called before each
-     * yield, so a chunk that holds more records than it declares fails with a
-     * DeserializationException instead of a float offset.
-     */
-    private static function assertOffsetFits(int $recordCount, int $chunkFirstOffset): void
-    {
-        if ($recordCount > PHP_INT_MAX - $chunkFirstOffset) {
-            throw new DeserializationException(sprintf(
-                'Chunk record %d starting at offset %d exceeds PHP_INT_MAX',
-                $recordCount,
-                $chunkFirstOffset
-            ));
-        }
-    }
-
     private static function assertRecordCount(int $recordCount, int $numRecords): void
     {
         if ($recordCount !== $numRecords) {
@@ -798,13 +661,5 @@ class OsirisChunkParser
                 $recordCount
             ));
         }
-    }
-
-    private static function entryLimitExceeded(int $maxEntriesPerChunk): DeserializationException
-    {
-        return new DeserializationException(sprintf(
-            'Chunk contains more than %d entries (the maximum allowed per chunk)',
-            $maxEntriesPerChunk
-        ));
     }
 }
