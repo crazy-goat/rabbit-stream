@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Client;
 
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
+use CrazyGoat\RabbitStream\Internal\AmqpScalarReader;
 use CrazyGoat\RabbitStream\Platform;
 
 /**
@@ -190,33 +191,33 @@ class AmqpDecoder
             0x43 => 0, // uint zero
             0x44 => 0, // ulong zero
             0x45 => [], // list0 (empty list)
-            0x50 => self::readUint8($data, $position), // ubyte
-            0x51 => self::readInt8($data, $position), // byte
-            0x52 => self::readUint8($data, $position), // smalluint
-            0x53 => self::readUint8($data, $position), // smallulong
-            0x54 => self::readInt8($data, $position), // smallint
-            0x55 => self::readInt8($data, $position), // smalllong
-            0x56 => self::readBoolean($data, $position), // boolean
-            0x60 => self::readUint16($data, $position), // ushort
-            0x61 => self::readInt16($data, $position), // short
-            0x70 => self::readUint32($data, $position), // uint
-            0x71 => self::readInt32($data, $position), // int
-            0x72 => self::readFloat($data, $position), // float
-            0x80 => self::readUint64($data, $position), // ulong
-            0x81 => self::readInt64($data, $position), // long
-            0x82 => self::readDouble($data, $position), // double
-            0x83 => self::readTimestamp($data, $position), // timestamp
-            0x98 => self::readUuid($data, $position), // uuid
+            0x50 => AmqpScalarReader::readUint8($data, $position), // ubyte
+            0x51 => AmqpScalarReader::readInt8($data, $position), // byte
+            0x52 => AmqpScalarReader::readUint8($data, $position), // smalluint
+            0x53 => AmqpScalarReader::readUint8($data, $position), // smallulong
+            0x54 => AmqpScalarReader::readInt8($data, $position), // smallint
+            0x55 => AmqpScalarReader::readInt8($data, $position), // smalllong
+            0x56 => AmqpScalarReader::readBoolean($data, $position), // boolean
+            0x60 => AmqpScalarReader::readUint16($data, $position), // ushort
+            0x61 => AmqpScalarReader::readInt16($data, $position), // short
+            0x70 => AmqpScalarReader::readUint32($data, $position), // uint
+            0x71 => AmqpScalarReader::readInt32($data, $position), // int
+            0x72 => AmqpScalarReader::readFloat($data, $position), // float
+            0x80 => AmqpScalarReader::readUint64($data, $position), // ulong
+            0x81 => AmqpScalarReader::readInt64($data, $position), // long
+            0x82 => AmqpScalarReader::readDouble($data, $position), // double
+            0x83 => AmqpScalarReader::readTimestamp($data, $position), // timestamp
+            0x98 => AmqpScalarReader::readUuid($data, $position), // uuid
 
             // Variable-width types (8-bit length)
-            0xa0 => self::readBinary8($data, $position), // vbin8
-            0xa1 => self::readString8($data, $position), // str8-utf8
-            0xa3 => self::readSymbol8($data, $position), // sym8
+            0xa0 => AmqpScalarReader::readBinary8($data, $position), // vbin8
+            0xa1 => AmqpScalarReader::readString8($data, $position), // str8-utf8
+            0xa3 => AmqpScalarReader::readSymbol8($data, $position), // sym8
 
             // Variable-width types (32-bit length)
-            0xb0 => self::readBinary32($data, $position), // vbin32
-            0xb1 => self::readString32($data, $position), // str32-utf8
-            0xb3 => self::readSymbol32($data, $position), // sym32
+            0xb0 => AmqpScalarReader::readBinary32($data, $position), // vbin32
+            0xb1 => AmqpScalarReader::readString32($data, $position), // str32-utf8
+            0xb3 => AmqpScalarReader::readSymbol32($data, $position), // sym32
 
             // Compound types (8-bit length)
             0xc0 => self::readList8($data, $position, $depth, $maxDepth, $budget), // list8
@@ -459,300 +460,6 @@ class AmqpDecoder
         return $properties;
     }
 
-    // Fixed-width type readers
-
-    private static function readUint8(string $data, int &$position): int
-    {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading uint8');
-        }
-        $value = ord($data[$position]);
-        $position++;
-        return $value;
-    }
-
-    /**
-     * Unpack an integer at $position without slicing $data first (offset-form
-     * unpack()). $format must describe exactly one value.
-     */
-    private static function unpackIntAt(string $format, string $data, int $position, string $context): int
-    {
-        $result = unpack($format, $data, $position);
-        if ($result === false) {
-            throw new DeserializationException('Failed to unpack ' . $context);
-        }
-        return (int) $result[1];
-    }
-
-    /**
-     * Unpack a float/double at $position without slicing $data first. $format
-     * must be a big-endian format ('G' float, 'E' double) — 'f'/'d' are
-     * machine-endian and must never be used here.
-     */
-    private static function unpackFloatAt(string $format, string $data, int $position, string $context): float
-    {
-        $result = unpack($format, $data, $position);
-        if ($result === false) {
-            throw new DeserializationException('Failed to unpack ' . $context);
-        }
-        return (float) $result[1];
-    }
-
-    private static function readInt8(string $data, int &$position): int
-    {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading int8');
-        }
-        $value = self::unpackIntAt('c', $data, $position, 'int8');
-        $position++;
-        return $value;
-    }
-
-    private static function readUint16(string $data, int &$position): int
-    {
-        if ($position + 1 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading uint16');
-        }
-        $value = self::unpackIntAt('n', $data, $position, 'uint16');
-        $position += 2;
-        return $value;
-    }
-
-    private static function readInt16(string $data, int &$position): int
-    {
-        if ($position + 1 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading int16');
-        }
-        $value = self::unpackIntAt('n', $data, $position, 'int16');
-        $position += 2;
-        if ($value >= 0x8000) {
-            $value -= 0x10000;
-        }
-        return $value;
-    }
-
-    private static function readUint32(string $data, int &$position): int
-    {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading uint32');
-        }
-        $value = self::unpackIntAt('N', $data, $position, 'uint32');
-        $position += 4;
-        return $value;
-    }
-
-    private static function readInt32(string $data, int &$position): int
-    {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading int32');
-        }
-        $value = self::unpackIntAt('N', $data, $position, 'int32');
-        $position += 4;
-        if ($value >= 0x80000000) {
-            $value -= 0x100000000;
-        }
-        return $value;
-    }
-
-    private static function readFloat(string $data, int &$position): float
-    {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading float');
-        }
-        $value = self::unpackFloatAt('G', $data, $position, 'float');
-        $position += 4;
-        return $value;
-    }
-
-    private static function readUint64(string $data, int &$position): int
-    {
-        if ($position + 7 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading uint64');
-        }
-        $value = self::unpackIntAt('J', $data, $position, 'uint64');
-        if ($value < 0) {
-            throw new DeserializationException(sprintf(
-                'uint64 value 0x%s at position %d exceeds PHP_INT_MAX',
-                bin2hex(substr($data, $position, 8)),
-                $position
-            ));
-        }
-        $position += 8;
-        return $value;
-    }
-
-    private static function readInt64(string $data, int &$position): int
-    {
-        if ($position + 7 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading int64');
-        }
-        // 'J' unpacks as a native 64-bit PHP int, which is already signed (PHP has
-        // no unsigned 64-bit type), so no manual sign correction is needed here —
-        // unlike the 16/32-bit readers, where 'n'/'N' return an unsigned value.
-        $value = self::unpackIntAt('J', $data, $position, 'int64');
-        $position += 8;
-        return $value;
-    }
-
-    private static function readDouble(string $data, int &$position): float
-    {
-        if ($position + 7 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading double');
-        }
-        $value = self::unpackFloatAt('E', $data, $position, 'double');
-        $position += 8;
-        return $value;
-    }
-
-    private static function readTimestamp(string $data, int &$position): int
-    {
-        if ($position + 7 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading timestamp');
-        }
-        // Timestamp is milliseconds since Unix epoch (int64); see readInt64() for
-        // why no manual sign correction is needed for a 'J' unpack.
-        $value = self::unpackIntAt('J', $data, $position, 'timestamp');
-        $position += 8;
-        return $value;
-    }
-
-    private static function readUuid(string $data, int &$position): string
-    {
-        if ($position + 15 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading uuid');
-        }
-        // Format as UUID string: 8-4-4-4-12 hex digits
-        $p1 = self::unpackIntAt('N', $data, $position, 'uuid part1');
-        $p2 = self::unpackIntAt('n', $data, $position + 4, 'uuid part2');
-        $p3 = self::unpackIntAt('n', $data, $position + 6, 'uuid part3');
-        $p4 = self::unpackIntAt('n', $data, $position + 8, 'uuid part4');
-        $p5a = self::unpackIntAt('N', $data, $position + 10, 'uuid part5a');
-        $p5b = self::unpackIntAt('n', $data, $position + 14, 'uuid part5b');
-        $position += 16;
-        return sprintf(
-            '%08x-%04x-%04x-%04x-%012x',
-            $p1,
-            $p2,
-            $p3,
-            $p4,
-            $p5a * 65536 + $p5b
-        );
-    }
-
-    private static function readBoolean(string $data, int &$position): bool
-    {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading boolean');
-        }
-        $value = ord($data[$position]) !== 0;
-        $position++;
-        return $value;
-    }
-
-    // Variable-width type readers
-
-    private static function readBinary8(string $data, int &$position): string
-    {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading binary8 length');
-        }
-        $length = ord($data[$position]);
-        $position++;
-        if ($position + $length > strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading binary8 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
-    }
-
-    private static function readBinary32(string $data, int &$position): string
-    {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading binary32 length');
-        }
-        $length = self::unpackIntAt('N', $data, $position, 'binary32 length');
-        $position += 4;
-        // Written as a subtraction, never as $position + $length: on 32-bit PHP an
-        // attacker-supplied 32-bit $length near PHP_INT_MAX makes that addition
-        // overflow to a negative int and skip the check entirely (#451).
-        // strlen($data) - $position is always >= 0 here, so it cannot overflow.
-        if ($length < 0 || $length > strlen($data) - $position) {
-            throw new DeserializationException('Unexpected end of data reading binary32 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
-    }
-
-    private static function readString8(string $data, int &$position): string
-    {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading string8 length');
-        }
-        $length = ord($data[$position]);
-        $position++;
-        if ($position + $length > strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading string8 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
-    }
-
-    private static function readString32(string $data, int &$position): string
-    {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading string32 length');
-        }
-        $length = self::unpackIntAt('N', $data, $position, 'string32 length');
-        $position += 4;
-        // Written as a subtraction, never as $position + $length: on 32-bit PHP an
-        // attacker-supplied 32-bit $length near PHP_INT_MAX makes that addition
-        // overflow to a negative int and skip the check entirely (#451).
-        // strlen($data) - $position is always >= 0 here, so it cannot overflow.
-        if ($length < 0 || $length > strlen($data) - $position) {
-            throw new DeserializationException('Unexpected end of data reading string32 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
-    }
-
-    private static function readSymbol8(string $data, int &$position): string
-    {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading symbol8 length');
-        }
-        $length = ord($data[$position]);
-        $position++;
-        if ($position + $length > strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading symbol8 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
-    }
-
-    private static function readSymbol32(string $data, int &$position): string
-    {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading symbol32 length');
-        }
-        $length = self::unpackIntAt('N', $data, $position, 'symbol32 length');
-        $position += 4;
-        // Written as a subtraction, never as $position + $length: on 32-bit PHP an
-        // attacker-supplied 32-bit $length near PHP_INT_MAX makes that addition
-        // overflow to a negative int and skip the check entirely (#451).
-        // strlen($data) - $position is always >= 0 here, so it cannot overflow.
-        if ($length < 0 || $length > strlen($data) - $position) {
-            throw new DeserializationException('Unexpected end of data reading symbol32 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
-    }
-
     // Compound type readers
 
     /**
@@ -912,8 +619,8 @@ class AmqpDecoder
         if ($position + 7 >= strlen($data)) {
             throw new DeserializationException('Unexpected end of data reading list32 header');
         }
-        $size = self::unpackIntAt('N', $data, $position, 'list32 size');
-        $count = self::unpackIntAt('N', $data, $position + 4, 'list32 count');
+        $size = AmqpScalarReader::unpackIntAt('N', $data, $position, 'list32 size');
+        $count = AmqpScalarReader::unpackIntAt('N', $data, $position + 4, 'list32 count');
         $position += 8;
         $contentEnd = self::compoundContentEnd($data, $position, $size, 4, 'List32');
 
@@ -1081,8 +788,8 @@ class AmqpDecoder
         if ($position + 7 >= strlen($data)) {
             throw new DeserializationException('Unexpected end of data reading array32 header');
         }
-        $size = self::unpackIntAt('N', $data, $position, 'array32 size');
-        $count = self::unpackIntAt('N', $data, $position + 4, 'array32 count');
+        $size = AmqpScalarReader::unpackIntAt('N', $data, $position, 'array32 size');
+        $count = AmqpScalarReader::unpackIntAt('N', $data, $position + 4, 'array32 count');
         $position += 8;
         $contentEnd = self::compoundContentEnd($data, $position, $size, 4, 'Array32');
 
@@ -1110,8 +817,8 @@ class AmqpDecoder
         if ($position + 7 >= strlen($data)) {
             throw new DeserializationException('Unexpected end of data reading map32 header');
         }
-        $size = self::unpackIntAt('N', $data, $position, 'map32 size');
-        $count = self::unpackIntAt('N', $data, $position + 4, 'map32 count');
+        $size = AmqpScalarReader::unpackIntAt('N', $data, $position, 'map32 size');
+        $count = AmqpScalarReader::unpackIntAt('N', $data, $position + 4, 'map32 count');
         $position += 8;
         $contentEnd = self::compoundContentEnd($data, $position, $size, 4, 'Map32');
 
