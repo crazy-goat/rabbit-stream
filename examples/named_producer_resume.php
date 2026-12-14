@@ -9,7 +9,7 @@ use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 require_once __DIR__ . '/../vendor/autoload.php';
 
 /**
- * Named Producer Deduplication Example
+ * Named Producer Resume Example
  *
  * Demonstrates:
  * - Creating a named producer
@@ -17,8 +17,12 @@ require_once __DIR__ . '/../vendor/autoload.php';
  * - Simulating a process restart (disconnect/reconnect)
  * - Resuming from the broker's stored sequence instead of replaying
  * - Why the broker never sees a duplicate publishing ID from this client
+ *
+ * The broker's deduplication rule (drop a publish whose ID is at or below the
+ * stored sequence) is a different mechanism and is not shown here: the client
+ * always resumes above the stored sequence, so it never re-sends an old ID.
  */
-class NamedProducerDeduplicationExample
+class NamedProducerResumeExample
 {
     private string $producerName = 'order-producer';
     private string $streamName = 'orders-stream';
@@ -34,7 +38,7 @@ class NamedProducerDeduplicationExample
 
     public function run(): void
     {
-        echo "=== Named Producer Deduplication Example ===\n\n";
+        echo "=== Named Producer Resume Example ===\n\n";
 
         // Phase 1: Initial connection and publishing
         echo "PHASE 1: Initial Connection\n";
@@ -196,5 +200,5 @@ class NamedProducerDeduplicationExample
 }
 
 // Run the example
-$example = new NamedProducerDeduplicationExample();
+$example = new NamedProducerResumeExample();
 $example->run();
