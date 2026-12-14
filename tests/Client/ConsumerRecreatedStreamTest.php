@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
+use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
@@ -126,7 +127,9 @@ class ConsumerRecreatedStreamTest extends TestCase
         $metadataHandler();
 
         $this->assertFalse($consumer->resubscribeIfLost(), 'The re-subscribe must be retried after STREAM_NOT_EXIST');
-        (new \ReflectionProperty($consumer, 'nextResubscribeAt'))->setValue($consumer, 0.0);
+        $subscription = (new \ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
+        $this->assertInstanceOf(ConsumerSubscription::class, $subscription);
+        (new \ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
         $this->assertTrue($consumer->resubscribeIfLost());
 
         $this->assertCount(3, $subscribes);
