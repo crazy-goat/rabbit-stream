@@ -100,15 +100,11 @@ The script walks every `*.md` file below the docs root and reports:
   that case, so the script asks for a `use` statement or the fully qualified name.
 
 Only fenced blocks tagged `php` are parsed; other fences are ignored. A fence that shows
-deliberately illustrative code can opt out with either form:
+deliberately illustrative code can opt out by putting `<!-- docs-lint: ignore -->` on the
+line immediately before the opening fence.
 
-- put `<!-- docs-lint: ignore -->` on the line immediately before the opening fence, or
-- add `docs-lint-ignore` to the fence tag, for example ```` ```php docs-lint-ignore ````.
-
-The ignore applies to that fence only. Marker text appears in the fence tag, so the tag must
-still start with `php` for the fence to be recognised as PHP at all — the marker then
-suppresses the checks. Class references outside fences are always checked; only fence
-contents can be ignored.
+The ignore applies to that fence only. Class references outside fences are always checked;
+only fence contents can be ignored.
 
 ```bash
 php bin/check-docs-symbols.php                  # docs/en and the repository composer.json
