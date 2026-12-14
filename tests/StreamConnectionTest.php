@@ -314,6 +314,28 @@ class StreamConnectionTest extends TestCase
         self::assertNull((new \ReflectionProperty($connection, 'serverCloseReason'))->getValue($connection));
     }
 
+    public function testConnectThrowsWhenAlreadyConnectedAndKeepsTheOpenStream(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+
+        try {
+            $connection->connect();
+            self::fail('connect() on an already connected instance must throw.');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('already connected', $exception->getMessage());
+        }
+
+        self::assertTrue($connection->isConnected());
+        $streamProp = new \ReflectionProperty($connection, 'stream');
+        self::assertSame($clientSocket, $streamProp->getValue($connection));
+
+        fclose($serverSocket);
+        fclose($clientSocket);
+    }
+
     public function testReadFrameAcceptsFloatTimeout(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **StreamConnection: `connect()` throws when already connected instead of leaking the open stream (#1130)** — a second `connect()` call used to open a new socket and overwrite the stream property without closing the previous resource, leaking its descriptor. `connect()` now throws `ConnectionException` before touching any state when the instance is connected; call `close()` first. `Connection::create()` and automatic reconnect (#916) already close before redialing and are unaffected.
+
 ## [2.0.0] - 2026-12-14
 
 ### Added (BREAKING)

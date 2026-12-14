@@ -389,10 +389,17 @@ class StreamConnection
      * (GitHub #906). The stream is closed on every failure path.
      *
      * @throws ConnectionException If the socket cannot be created or connected,
-     *                             or the TLS handshake fails
+     *                             the TLS handshake fails, or the connection is
+     *                             already open (call close() before reconnecting)
      */
     public function connect(): void
     {
+        if ($this->connected) {
+            throw new ConnectionException(
+                'StreamConnection is already connected; call close() before calling connect() again'
+            );
+        }
+
         // A new connection has no close from an earlier connection.
         $this->serverCloseCode = null;
         $this->serverCloseReason = null;
