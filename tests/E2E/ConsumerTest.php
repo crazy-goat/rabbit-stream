@@ -74,6 +74,38 @@ class ConsumerTest extends E2ETestCase
         $this->assertSame([], $redelivered, 'Everything up to the stored offset was already processed');
     }
 
+    public function testPostFilterDropsRejectedMessages(): void
+    {
+        // GitHub #1155: messages the predicate rejects never reach read().
+        $connection = $this->connection;
+        $this->assertInstanceOf(Connection::class, $connection);
+
+        $producer = $connection->createProducer($this->streamName);
+        $producer->sendBatch(['keep-1', 'drop-1', 'keep-2', 'drop-2']);
+        $producer->waitForConfirms(timeout: 5);
+        $producer->close();
+
+        $consumer = $connection->createConsumer(
+            $this->streamName,
+            OffsetSpec::first(),
+            postFilter: static function (Message $message): bool {
+                $body = $message->getBody();
+                return is_string($body) && str_starts_with($body, 'keep');
+            },
+        );
+
+        $received = [];
+        $deadline = microtime(true) + 5.0;
+        while (count($received) < 2 && microtime(true) < $deadline) {
+            foreach ($consumer->read(timeout: 0.5) as $message) {
+                $received[] = $message->getBody();
+            }
+        }
+
+        $this->assertSame(['keep-1', 'keep-2'], $received);
+        $consumer->close();
+    }
+
     public function testReadReturnsEmptyOnTimeout(): void
     {
         $this->assertNotNull($this->connection);
