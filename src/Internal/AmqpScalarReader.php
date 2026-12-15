@@ -122,6 +122,25 @@ final class AmqpScalarReader
         return $value;
     }
 
+    /**
+     * Read an AMQP char: a uint32 Unicode code point (#1166). Surrogates and
+     * values above U+10FFFF are not valid scalar values and are rejected.
+     */
+    public static function readChar(string $data, int &$position): string
+    {
+        if ($position + 3 >= strlen($data)) {
+            throw new DeserializationException('Unexpected end of data reading char');
+        }
+        $codePoint = self::unpackIntAt('N', $data, $position, 'char');
+        $position += 4;
+        if ($codePoint > 0x10FFFF || ($codePoint >= 0xD800 && $codePoint <= 0xDFFF)) {
+            throw new DeserializationException(sprintf(
+                'Invalid AMQP char code point U+%04X',
+                $codePoint
+            ));
+        }
+        return mb_chr($codePoint, 'UTF-8');
+    }
     public static function readUint64(string $data, int &$position): int
     {
         if ($position + 7 >= strlen($data)) {

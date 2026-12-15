@@ -219,6 +219,40 @@ class AmqpDecoderTest extends TestCase
      *
      * @dataProvider numericBoundaryProvider
      */
+    public function testDecodeChar(): void
+    {
+        // GitHub #1166: 0x73 carries a uint32 Unicode code point.
+        [$value, $pos] = AmqpDecoder::decodeValue("\x73" . pack('N', 0x41), 0);
+        $this->assertSame('A', $value);
+        $this->assertSame(5, $pos);
+
+        [$value, $pos] = AmqpDecoder::decodeValue("\x73" . pack('N', 0x1F600), 0);
+        $this->assertSame(mb_chr(0x1F600, 'UTF-8'), $value);
+        $this->assertSame(5, $pos);
+    }
+
+    public function testDecodeCharRejectsSurrogatesAndTruncation(): void
+    {
+        try {
+            AmqpDecoder::decodeValue("\x73" . pack('N', 0xD800), 0);
+            $this->fail('Expected DeserializationException for a surrogate code point');
+        } catch (DeserializationException $exception) {
+            $this->assertStringContainsString('Invalid AMQP char code point', $exception->getMessage());
+        }
+
+        $this->expectException(DeserializationException::class);
+        AmqpDecoder::decodeValue("\x73\x00\x41", 0);
+    }
+
+    // ========== Numeric boundary widths (issue #406) ==========
+
+    /**
+     * Every fixed-width numeric format decoded at both ends of its range, so the
+     * offset-form unpack() (and its manual sign correction for the 16/32-bit
+     * types) is pinned down for min/max, not just one representative value.
+     *
+     * @dataProvider numericBoundaryProvider
+     */
     public function testDecodeNumericBoundary(string $what, string $encoded, int|float $expected): void
     {
         [$value, $pos] = AmqpDecoder::decodeValue($encoded, 0);

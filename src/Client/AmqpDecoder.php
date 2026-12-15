@@ -203,6 +203,7 @@ class AmqpDecoder
             0x70 => AmqpScalarReader::readUint32($data, $position), // uint
             0x71 => AmqpScalarReader::readInt32($data, $position), // int
             0x72 => AmqpScalarReader::readFloat($data, $position), // float
+            0x73 => AmqpScalarReader::readChar($data, $position), // char (#1166)
             0x80 => AmqpScalarReader::readUint64($data, $position), // ulong
             0x81 => AmqpScalarReader::readInt64($data, $position), // long
             0x82 => AmqpScalarReader::readDouble($data, $position), // double
