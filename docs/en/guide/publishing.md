@@ -92,6 +92,7 @@ Requirements and limits:
   On the wire the sub-batch entry carries the first message's id and the broker
   confirms only that lead id; the producer fans the confirmation (or publish
   error) out to every message in the batch.
+- Named producers cannot use it: the broker stores only the sub-batch lead publishing id, so inner messages would fall outside broker-side deduplication. `sendBatchCompressed()` on a named producer throws `InvalidArgumentException` before anything is sent (#1135); use `sendBatch()` there, or an anonymous producer here.
 - Empty arrays are a no-op. Like `sendBatch()`, this uses Publish v1, so there
   is no per-message filter value; use `sendBatch()` or `sendWithFilter()` when
   filtering is needed.

@@ -805,7 +805,9 @@ class Producer implements ProducerInterface
      *                           request exceeds the negotiated outgoing frame size, ext-zlib
      *                           is not loaded, the batch contains more than 65535 messages,
      *                           its uncompressed records exceed 32 MiB, or the batch contains
-     *                           more messages than a positive maxPendingConfirms limit.
+     *                           more messages than a positive maxPendingConfirms limit, or the
+     *                           producer is named (compressed batches would silently weaken
+     *                           deduplication, #1135).
      * @throws ProtocolException If the broker rejects a re-declare with a
      *                           non-OK response code, or a frame has an unexpected
      *                           version or command.
@@ -816,6 +818,17 @@ class Producer implements ProducerInterface
     public function sendBatchCompressed(array $messages, ?float $timeout = null): void
     {
         $this->assertNotClosed();
+        // A compressed sub-batch carries one lead publishing id and the broker
+        // stores only that id, so on a named producer every inner message
+        // would silently fall outside broker-side deduplication (#1135).
+        if ($this->name !== null && $this->name !== '') {
+            throw new InvalidArgumentException(
+                'sendBatchCompressed() cannot be used on a named producer: the broker stores only the ' .
+                'sub-batch lead publishing id, so deduplication would silently cover only the ' .
+                'first message of each batch. Use sendBatch() for a named producer, or an ' .
+                'anonymous producer for compressed batches'
+            );
+        }
         if ($messages === []) {
             return;
         }
