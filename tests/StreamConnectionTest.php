@@ -1000,7 +1000,7 @@ class StreamConnectionTest extends TestCase
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
         (new \ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
 
         // A late reply for id 1 must not match the next request, so id 2 is used.
         $connection->sendMessage(new CreateRequestV1('after-wrap'));
@@ -3297,6 +3297,12 @@ class StreamConnectionTest extends TestCase
         }
     }
 
+    /** Call the private abandonCorrelation() to set up abandoned-id scenarios (#1198). */
+    private function abandonCorrelation(StreamConnection $connection, int $correlationId): void
+    {
+        (new \ReflectionMethod($connection, 'abandonCorrelation'))->invoke($connection, $correlationId);
+    }
+
     /** @param resource $stream */
     private function injectSocket(StreamConnection $connection, $stream): void
     {
@@ -4100,7 +4106,7 @@ class StreamConnectionTest extends TestCase
         } catch (TimeoutException) {
             // expected
         }
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
 
         // The broker's late reply for correlation 1 must not be handed to the
         // next caller as if it were theirs; the reply for correlation 2 is.
@@ -4132,7 +4138,7 @@ class StreamConnectionTest extends TestCase
         } catch (TimeoutException) {
             // Expected: the id is then marked abandoned by the client layer.
         }
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
 
         fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1) . pack('n', 0x0005)));
         fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 2) . pack('n', 1)));
@@ -4224,7 +4230,7 @@ class StreamConnectionTest extends TestCase
         $connection = new StreamConnection('127.0.0.1', 5552);
         $property = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
 
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
         $this->assertSame([1 => true], $property->getValue($connection));
 
         // A closed connection can never read the late reply, so the id has no
@@ -4239,7 +4245,7 @@ class StreamConnectionTest extends TestCase
         $property = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
 
         for ($id = 1; $id <= 500; $id++) {
-            $connection->abandonCorrelation($id);
+            $this->abandonCorrelation($connection, $id);
         }
 
         $abandoned = $property->getValue($connection);
@@ -4398,7 +4404,7 @@ class StreamConnectionTest extends TestCase
 
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
-        $connection->abandonCorrelation(7);
+        $this->abandonCorrelation($connection, 7);
         $connection->registerConnectionLostHandler(1, function (): void {
             throw new RuntimeException('connection-lost handler failed');
         });

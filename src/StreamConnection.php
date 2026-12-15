@@ -819,7 +819,7 @@ class StreamConnection
      *
      * @param int $correlationId Correlation id of the timed-out request
      */
-    public function abandonCorrelation(int $correlationId): void
+    private function abandonCorrelation(int $correlationId): void
     {
         if (count($this->abandonedCorrelationIds) >= self::MAX_ABANDONED_CORRELATION_IDS) {
             // The set is non-empty whenever the cap is reached, so the first

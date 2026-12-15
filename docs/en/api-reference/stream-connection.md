@@ -830,14 +830,6 @@ Check whether the broker supports a command version. Version 1 is assumed when t
 public function supportsCommandVersion(KeyEnum $key, int $version): bool
 ```
 
-### abandonCorrelation()
-
-Mark a timed-out request correlation ID as abandoned so a late response is discarded.
-
-```php
-public function abandonCorrelation(int $correlationId): void
-```
-
 ### registerCreditErrorHandler()
 
 Register a handler for a rejected Credit request on a subscription.

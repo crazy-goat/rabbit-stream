@@ -6,3 +6,4 @@ M|CrazyGoat\RabbitStream\Client\Connection::create  #1153 appended optional $sas
 M|CrazyGoat\RabbitStream\Contract\ProducerInterface::flush  #1165 buffered publishing: flush() and appended $batchSize parameter
 M|CrazyGoat\RabbitStream\Client\Connection::createProducer  #1165 buffered publishing: flush() and appended $batchSize parameter
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createProducer  #1165 buffered publishing: flush() and appended $batchSize parameter
+M|CrazyGoat\RabbitStream\StreamConnection::abandonCorrelation  #1198 made private; internal-only bookkeeping with no in-library external caller
