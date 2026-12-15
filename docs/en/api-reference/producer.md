@@ -121,7 +121,7 @@ $producer->send('Urgent message', timeout: 1.0);
 #### Notes
 
 - `$message` is a plain payload string; it is automatically wrapped in a single AMQP 1.0 Data section on the wire, so a consumer's `Message::getBody()` returns the same string unchanged
-- To publish pre-encoded AMQP 1.0 bytes, use the low-level API with `AmqpMessageEncoder::encodeDataSection()` — `send()` would wrap them again
+- To publish pre-encoded AMQP 1.0 bytes, use the low-level API with `AmqpMessageEncoder::encodeDataSection()` — `send()` would wrap them again. For a typed body value instead of raw bytes, `AmqpMessageEncoder::encodeAmqpValueSection()` builds an AmqpValue section from a PHP value (#1166)
 - Messages are assigned an auto-incrementing publishing ID internally
 - The message is not immediately confirmed; use `waitForConfirms()` or the `onConfirm` callback
 - With a batch size configured, `send()` buffers instead of writing immediately: the batch goes out when the buffer fills or `flush()` is called, and publishing ids are assigned at flush time (#1165)

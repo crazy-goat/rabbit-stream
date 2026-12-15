@@ -38,6 +38,7 @@ AMQP 1.0 uses a type-tag system where each value is prefixed with a format code:
 | 0x70 | uint | Unsigned int | 4 bytes |
 | 0x71 | int | Signed int | 4 bytes |
 | 0x72 | float | IEEE 754 float | 4 bytes |
+| 0x73 | char | Unicode code point (uint32), decoded to a UTF-8 string (#1166) | 4 bytes |
 | 0x80 | ulong | Unsigned long | 8 bytes |
 | 0x81 | long | Signed long | 8 bytes |
 | 0x82 | double | IEEE 754 double | 8 bytes |
@@ -54,6 +55,8 @@ AMQP 1.0 uses a type-tag system where each value is prefixed with a format code:
 | 0xd0 | list32 | List (32-bit length) | 4 bytes header + items |
 | 0xd1 | map32 | Map (32-bit length) | 4 bytes header + pairs |
 | 0x00 | described | Described type | descriptor + value |
+
+The decimal types (0x74 decimal32, 0x84 decimal64, 0x94 decimal128) are not decoded yet: they raise an unsupported-type `DeserializationException` (#1206).
 
 ### Fixed-Width Types
 
