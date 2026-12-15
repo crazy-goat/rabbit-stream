@@ -1083,6 +1083,68 @@ class ConsumerTest extends TestCase
         $this->assertFalse($storeOffsetCalled, 'autoCommit=0 should not trigger storeOffset');
     }
 
+    public function testAutoCommitIntervalStoresOnceTheIntervalElapses(): void
+    {
+        // GitHub #1158: with only the time trigger armed, processing
+        // messages stores nothing until the interval has elapsed since
+        // the last store; the store then resets count and timer.
+        $deliverCallback = null;
+        $storedOffsets = [];
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())
+            ->method('registerSubscriber')
+            ->willReturnCallback(function (int $id, callable $cb) use (&$deliverCallback): void {
+                $deliverCallback = $cb;
+            });
+        $connection->expects($this->any())
+            ->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$storedOffsets): void {
+                if ($request instanceof StoreOffsetRequestV1) {
+                    $storedOffsets[] = $request->toArray()['offset'];
+                }
+            });
+        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            autoCommitIntervalSeconds: 60.0,
+        );
+        $this->assertIsCallable($deliverCallback);
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m0', 'm1'], 0)));
+        $consumer->drain();
+        $this->assertSame([], $storedOffsets, 'no store before the interval elapses');
+
+        (new \ReflectionProperty($consumer, 'lastAutoCommitAt'))
+            ->setValue($consumer, microtime(true) - 3600);
+        $deliverCallback($this->deliverOf($this->buildChunk(['m2'], 2)));
+        $consumer->drain();
+        $this->assertSame([2], $storedOffsets, 'the elapsed interval stores the last processed offset');
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m3'], 3)));
+        $consumer->drain();
+        $this->assertSame([2], $storedOffsets, 'the store reset the timer, so the next message does not store again');
+    }
+
+    public function testAutoCommitIntervalMustBePositive(): void
+    {
+        $connection = $this->createMock(StreamConnection::class);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('autoCommitIntervalSeconds must be greater than 0');
+        new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            autoCommitIntervalSeconds: 0.0,
+        );
+    }
+
     public function testReadOneIsConstantTimeAndReleasesBufferWhenDrained(): void
     {
         $connection = $this->createMock(StreamConnection::class);

@@ -1690,6 +1690,8 @@ class Connection implements ConnectionInterface
      * @param callable|null $postFilter Optional client-side predicate called with each
      *                                 delivered Message before buffering; returning false drops the
      *                                 message. Null keeps every message (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds,
+     *                                 passed through from createConsumer() (#1158).
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -1723,6 +1725,7 @@ class Connection implements ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): ConsumerInterface {
         if (
             $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
@@ -1762,6 +1765,7 @@ class Connection implements ConnectionInterface
             },
             verifyCrc: $verifyCrc,
             postFilter: $postFilter,
+            autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
@@ -1911,6 +1915,8 @@ class Connection implements ConnectionInterface
      *                                 to every partition's Consumer. Must be positive.
      * @param callable|null $postFilter Client-side predicate passed through to every
      *                                 partition Consumer (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
+     *                                 through to every partition Consumer (#1158).
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -1943,6 +1949,7 @@ class Connection implements ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
         if (
@@ -1972,6 +1979,7 @@ class Connection implements ConnectionInterface
             verifyCrc: $verifyCrc,
             maxBufferSize: $maxBufferSize,
             postFilter: $postFilter,
+            autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
         ));
 
         /** @var array<string, ConsumerInterface> $consumers partition stream name => Consumer */

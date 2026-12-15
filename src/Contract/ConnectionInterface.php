@@ -423,6 +423,7 @@ interface ConnectionInterface
      * @param callable|null $postFilter Optional client-side predicate called with each
      *                                 delivered Message before buffering; returning false drops the
      *                                 message. Null keeps every message (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -455,6 +456,7 @@ interface ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): ConsumerInterface;
 
     /**
@@ -539,6 +541,8 @@ interface ConnectionInterface
      *                                 to every partition's Consumer; must be positive.
      * @param callable|null $postFilter Client-side predicate passed through to every
      *                                 partition Consumer (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
+     *                                 through to every partition Consumer (#1158).
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -570,6 +574,7 @@ interface ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): SuperStreamConsumerInterface;
 
     /**
