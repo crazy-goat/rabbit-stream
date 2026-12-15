@@ -11,7 +11,8 @@ namespace CrazyGoat\RabbitStream\Enum;
  * reply; the client must pick one of those. PLAIN sends the configured
  * username and password. EXTERNAL sends an empty response and lets the
  * broker derive the user from the TLS client certificate, so it needs
- * a TlsConfig with a client certificate.
+ * a TlsConfig with a client certificate. ANONYMOUS also sends an empty
+ * response; the broker logs the connection in as its anonymous user.
  */
 enum SaslMechanismEnum: string
 {
@@ -20,4 +21,7 @@ enum SaslMechanismEnum: string
 
     /** Client-certificate login over TLS; the broker derives the user from the certificate. */
     case EXTERNAL = 'EXTERNAL';
+
+    /** Empty response; the broker logs in as its anonymous user (guest by default). */
+    case ANONYMOUS = 'ANONYMOUS';
 }

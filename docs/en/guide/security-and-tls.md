@@ -6,6 +6,8 @@ This guide covers the security settings of the client. It describes the SASL mec
 
 The client authenticates with SASL `PLAIN` by default: `Connection::create()` checks that the broker offers `PLAIN`. If the broker does not offer the selected mechanism, the method throws `AuthenticationException` naming it.
 
+Pass `saslMechanism: SaslMechanismEnum::ANONYMOUS` to log in as the broker anonymous user (guest by default): the client sends an empty SASL response and the configured user and password are ignored, over plaintext or TLS. The broker must offer `ANONYMOUS`.
+
 Pass `saslMechanism: SaslMechanismEnum::EXTERNAL` to log in with the TLS client certificate instead. The client sends an empty SASL response and the broker derives the username from the certificate, so the configured user and password are ignored. EXTERNAL needs a `TlsConfig` with a client certificate; selecting it for a connection this call dials itself, without one, throws `InvalidArgumentException` before the socket opens. The broker must offer `EXTERNAL` in its SaslHandshake reply; not every broker build does. Automatic reconnect replays the selected mechanism.
 
 

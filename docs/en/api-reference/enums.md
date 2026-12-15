@@ -331,6 +331,7 @@ The `SaslMechanismEnum` is a backed enum (`string`) whose values are the SASL me
 |-------|------|-------------|
 | `PLAIN` | `PLAIN` | Username and password (the default when no mechanism is selected) |
 | `EXTERNAL` | `EXTERNAL` | Empty SASL response; the broker derives the user from the TLS client certificate (#1153) |
+| `ANONYMOUS` | `ANONYMOUS` | Empty SASL response; the broker logs in as its anonymous user (#1163) |
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
