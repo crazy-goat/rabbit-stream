@@ -75,10 +75,17 @@ function runApiSignatureCheck(array $argv): int
         removeDirectory($workDir);
     }
 
+    // Public signatures must not name Internal types: those are excluded from
+    // both dumps, so a public reference to one could vanish unfrozen (#1139).
+    $internalReferences = internalTypeReferences($current);
+    foreach ($internalReferences as $key) {
+        fwrite(STDERR, sprintf("BREAK %s references an Internal type\n", $key));
+    }
+
     $breaks = findBreaks($previous, $current);
     $allowList = readAllowList($root . '/' . API_ALLOW_LIST);
 
-    $failures = 0;
+    $failures = count($internalReferences);
     $allowed = 0;
     foreach ($breaks as $key => $message) {
         if (array_key_exists($key, $allowList)) {
@@ -190,6 +197,30 @@ function dumpOf(string $srcDir, string $root): ?array
     return $dump;
 }
 
+/**
+ * Dump keys (M|, P|, T|) whose signature, parent or interfaces name an
+ * Internal type. Constant values (C|) are text, not type references, so a
+ * string mentioning the namespace there is not a hit.
+ *
+ * @param array<string, string> $dump
+ * @return list<string>
+ */
+function internalTypeReferences(array $dump): array
+{
+    $needle = API_NAMESPACE_PREFIX . 'Internal\\';
+    $needleJson = str_replace('\\', '\\\\', $needle); // params are JSON-encoded in the dump
+    $keys = [];
+    foreach ($dump as $key => $value) {
+        if (!str_starts_with($key, 'M|') && !str_starts_with($key, 'P|') && !str_starts_with($key, 'T|')) {
+            continue;
+        }
+        if (str_contains($value, $needle) || str_contains($value, $needleJson)) {
+            $keys[] = $key;
+        }
+    }
+
+    return $keys;
+}
 /**
  * Returns one message for each break, keyed by the dump key.
  *

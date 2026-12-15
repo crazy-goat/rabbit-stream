@@ -243,6 +243,9 @@ Known limits:
 - The script passes an added enum case. Code that matches every case can break, and the
   script does not detect it.
 - The script checks signatures only. It does not detect a change in behaviour.
+- Public signatures must not name `Internal` types (#1139). They are excluded from
+  both dumps, so a public reference would be invisible to the freeze: the script
+  fails when a dumped method, property, parent or interface mentions `CrazyGoat\RabbitStream\Internal\`.
 
 List an intended break in `api-breaks.txt` in the repository root. Each line holds a key from
 the `BREAK` output and a reason. See

@@ -313,6 +313,32 @@ class CheckApiSignatureTest extends TestCase
         );
     }
 
+    public function testFailsWhenAPublicSignatureReferencesAnInternalType(): void
+    {
+        // GitHub #1139: Internal types are excluded from both dumps, so a public
+        // signature naming one must fail the check itself - deleting the Internal
+        // type would otherwise pass silently and break callers at autoload time.
+        $referencing = str_replace(
+            "public function close(): void",
+            'public function run(\\CrazyGoat\\RabbitStream\\Internal\\Helper $helper): void {}'
+                . "\n                "
+                . 'public function close(): void',
+            self::CLIENT_V1
+        );
+        $this->assertStringContainsString('Internal\\Helper', $referencing);
+        $root = $this->makeRepository(
+            ['Api/Client.php' => $referencing, 'Internal/Helper.php' => self::INTERNAL_HELPER_V1],
+            ['Api/Client.php' => $referencing, 'Internal/Helper.php' => self::INTERNAL_HELPER_V1],
+        );
+
+        [$exit, , $stderr] = $this->runCheck($root);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString(
+            'BREAK M|CrazyGoat\\RabbitStream\\Api\\Client::run references an Internal type',
+            $stderr
+        );
+    }
     public function testWarnsOnAStaleAllowListEntryWithoutFailing(): void
     {
         $root = $this->makeRepository(
