@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Contract;
 
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -95,6 +96,34 @@ interface SuperStreamProducerInterface
      * @throws TimeoutException If the write or a back-pressure drain times out.
      */
     public function sendBatch(array $messages, ?float $timeout = null): void;
+
+    /**
+     * Publish multiple messages as one gzip-compressed sub-batch per destination
+     * partition, each message routed independently.
+     *
+     * Grouping, routing, empty-input and stale-topology behaviour match
+     * {@see self::sendBatch()}; the per-partition limits of
+     * {@see ProducerInterface::sendBatchCompressed()} apply to each partition batch
+     * (65535 messages, 32 MiB of uncompressed records, ext-zlib, frame size).
+     *
+     * @param list<array{0: string, 1: string}> $messages list of [message, routingKey] pairs
+     * @param ?float $timeout socket write timeout in seconds; null uses connection default
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                           cannot be deserialized.
+     * @throws InvalidArgumentException If a partition serialized compressed request exceeds
+     *                           the frame size limit, ext-zlib is not loaded, a partition batch
+     *                           holds more than 65535 messages or exceeds 32 MiB uncompressed, or it
+     *                           is larger than a positive maxPendingConfirms.
+     * @throws ProtocolException If the super stream disappeared, or the broker rejects a
+     *                           re-declare or sends an unexpected frame.
+     * @throws UnexpectedResponseException If the Partitions or QueryPublisherSequence reply
+     *                           used while refreshing partitions or opening a named partition
+     *                           producer is of the wrong type.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If a partition producer is already closed.
+     */
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
 
     /**
      * Block until every outstanding publish across all partitions has been
