@@ -7,6 +7,8 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
+use CrazyGoat\RabbitStream\Internal\AmqpScalarReader;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class AmqpDecoderTest extends TestCase
@@ -1131,6 +1133,97 @@ class AmqpDecoderTest extends TestCase
                 $this->assertSame("Unexpected end of data reading {$what} content", $e->getMessage());
             }
         }
+    }
+
+    // ========== Variable-width reader messages and cursor (issue #1143) ==========
+
+    /**
+     * Every truncation message of the six variable-width readers. Each *8 length
+     * prefix is 1 byte and each *32 length prefix is 4 bytes.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function truncatedVariableWidthProvider(): array
+    {
+        $formatCodes = ['binary' => ["\xa0", "\xb0"], 'string' => ["\xa1", "\xb1"], 'symbol' => ["\xa3", "\xb3"]];
+        $cases = [];
+        foreach ($formatCodes as $type => [$code8, $code32]) {
+            $prefix = 'Unexpected end of data reading ';
+            $cases["{$type}8 length"] = [$code8, "{$prefix}{$type}8 length"];
+            $cases["{$type}8 content"] = [$code8 . "\x05hi", "{$prefix}{$type}8 content"];
+            $cases["{$type}32 length"] = [$code32 . "\x00\x00\x00", "{$prefix}{$type}32 length"];
+            $cases["{$type}32 content"] = [$code32 . "\x00\x00\x00\x05hi", "{$prefix}{$type}32 content"];
+        }
+        return $cases;
+    }
+
+    #[DataProvider('truncatedVariableWidthProvider')]
+    public function testTruncatedVariableWidthValueNamesTheTypeAndThePart(string $data, string $message): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage($message);
+
+        AmqpDecoder::decodeValue($data, 0);
+    }
+
+    /**
+     * The length prefix is consumed before the content check throws: the cursor
+     * ends past the prefix, not at its start.
+     *
+     * @return array<string, array{0: string, 1: string, 2: int}>
+     */
+    public static function variableWidthContentCursorProvider(): array
+    {
+        $cases = [];
+        foreach (['binary', 'string', 'symbol'] as $type) {
+            $cases["{$type}8"] = ["{$type}8", "\x05hi", 1];
+            $cases["{$type}32"] = ["{$type}32", "\x00\x00\x00\x05hi", 4];
+        }
+        return $cases;
+    }
+
+    #[DataProvider('variableWidthContentCursorProvider')]
+    public function testVariableWidthContentErrorLeavesTheCursorPastTheLength(
+        string $reader,
+        string $data,
+        int $lengthWidth,
+    ): void {
+        $position = 0;
+        try {
+            $this->readVariableWidth($reader, $data, $position);
+            $this->fail("Expected DeserializationException from {$reader}");
+        } catch (DeserializationException) {
+            $this->assertSame($lengthWidth, $position);
+        }
+    }
+
+    public function testVariableWidthReadersReturnTheContentAndAdvanceTheCursor(): void
+    {
+        foreach (['binary', 'string', 'symbol'] as $type) {
+            $position = 1;
+            $this->assertSame('hi', $this->readVariableWidth("{$type}8", "x\x02hi!", $position));
+            $this->assertSame(4, $position);
+
+            $position = 1;
+            $this->assertSame('hi', $this->readVariableWidth("{$type}32", "x\x00\x00\x00\x02hi!", $position));
+            $this->assertSame(7, $position);
+        }
+    }
+
+    /**
+     * @throws DeserializationException From the reader.
+     */
+    private function readVariableWidth(string $reader, string $data, int &$position): string
+    {
+        return match ($reader) {
+            'binary8' => AmqpScalarReader::readBinary8($data, $position),
+            'binary32' => AmqpScalarReader::readBinary32($data, $position),
+            'string8' => AmqpScalarReader::readString8($data, $position),
+            'string32' => AmqpScalarReader::readString32($data, $position),
+            'symbol8' => AmqpScalarReader::readSymbol8($data, $position),
+            'symbol32' => AmqpScalarReader::readSymbol32($data, $position),
+            default => throw new \LogicException("Unknown variable-width reader {$reader}"),
+        };
     }
 
     /**
