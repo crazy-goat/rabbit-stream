@@ -491,6 +491,36 @@ class AmqpDecoderTest extends TestCase
 
     // ========== Error cases ==========
 
+    public function testVariableWidthLengthAndContentErrorsNameTheType(): void
+    {
+        // GitHub #1143: all six variable-width readers name their type in
+        // both truncation messages; the shared helpers must keep them.
+        $cases = [
+            ['binary8', "\xa0", "\xa0\x05ab"],
+            ['binary32', "\xb0", "\xb0" . pack('N', 5) . 'ab'],
+            ['string8', "\xa1", "\xa1\x05ab"],
+            ['string32', "\xb1", "\xb1" . pack('N', 5) . 'ab'],
+            ['symbol8', "\xa3", "\xa3\x05ab"],
+            ['symbol32', "\xb3", "\xb3" . pack('N', 5) . 'ab'],
+        ];
+
+        foreach ($cases as [$what, $lengthTruncated, $contentTruncated]) {
+            try {
+                AmqpDecoder::decodeValue($lengthTruncated, 0);
+                $this->fail('Expected length error for ' . $what);
+            } catch (DeserializationException $exception) {
+                $this->assertSame('Unexpected end of data reading ' . $what . ' length', $exception->getMessage());
+            }
+
+            try {
+                AmqpDecoder::decodeValue($contentTruncated, 0);
+                $this->fail('Expected content error for ' . $what);
+            } catch (DeserializationException $exception) {
+                $this->assertSame('Unexpected end of data reading ' . $what . ' content', $exception->getMessage());
+            }
+        }
+    }
+
     public function testDecodeUnsupportedTypeThrowsException(): void
     {
         $this->expectException(\RuntimeException::class);
