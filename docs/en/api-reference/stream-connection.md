@@ -28,7 +28,7 @@ public function __construct(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `$host` | `string` | `'127.0.0.1'` | RabbitMQ server hostname or IP address |
+| `$host` | `string` | `'127.0.0.1'` | RabbitMQ server hostname or IP address; an IPv6 address may be given with or without brackets |
 | `$port` | `int` | `5552` | RabbitMQ Stream protocol port |
 | `$logger` | `LoggerInterface` | `NullLogger` | PSR-3 logger for debug output |
 | `$serializer` | `BinarySerializerInterface` | `PhpBinarySerializer` | Binary serializer for frame encoding |

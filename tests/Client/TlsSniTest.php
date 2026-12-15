@@ -31,6 +31,62 @@ final class TlsSniTest extends TestCase
         self::assertNull($this->sniForHost('[::1]', null, '[::1]'));
     }
 
+    public function testUnbracketedIpv6HostSendsNoServerName(): void
+    {
+        // GitHub #1009: an unbracketed IPv6 host is bracketed for the dial URL,
+        // and is still an IP literal for SNI purposes.
+        if (@stream_socket_server('tcp://[::1]:0') === false) {
+            self::markTestSkipped('IPv6 loopback is not available');
+        }
+
+        self::assertNull($this->sniForHost('::1', null, '[::1]'));
+    }
+
+    public function testHostNameSendsServerName(): void
+    {
+        // Guards isIpLiteral() against matching ordinary host names: a host name
+        // with no explicit peer name must reach the ClientHello as SNI (#1009).
+        self::assertSame('localhost', $this->sniForHost('localhost', null, '127.0.0.1'));
+    }
+
+    public function testUnbracketedIpv6ConnectsOverPlainTcp(): void
+    {
+        $server = @stream_socket_server('tcp://[::1]:0', $errorCode, $errorMessage);
+        if ($server === false) {
+            self::markTestSkipped('IPv6 loopback is not available');
+        }
+
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+        $connection = new StreamConnection('::1', $port, socketTimeout: 2.0);
+
+        try {
+            $connection->connect();
+            self::assertTrue($connection->isConnected());
+        } finally {
+            $connection->close();
+            fclose($server);
+        }
+    }
+
+    public function testConnectFailureMessageShowsBracketedIpv6Host(): void
+    {
+        $server = @stream_socket_server('tcp://[::1]:0', $errorCode, $errorMessage);
+        if ($server === false) {
+            self::markTestSkipped('IPv6 loopback is not available');
+        }
+
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+        fclose($server);
+
+        $connection = new StreamConnection('::1', $port, socketTimeout: 0.5);
+
+        try {
+            $connection->connect();
+            self::fail('Expected ConnectionException for a closed port');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('tcp://[::1]:' . $port, $exception->getMessage());
+        }
+    }
     public function testIpPeerNameSendsNoServerName(): void
     {
         // An explicit IP-literal peerName is verified against but never sent as SNI (#1127).

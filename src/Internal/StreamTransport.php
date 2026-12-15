@@ -343,6 +343,12 @@ final class StreamTransport
     {
         $useTls = $tls instanceof TlsConfig;
         $scheme = $useTls ? 'ssl' : 'tcp';
+        // An unbracketed IPv6 host ("::1") cannot carry a port in the URL below;
+        // bracket it, so both connect() and its failure message use the URL
+        // that was actually dialed (GitHub #1009).
+        $urlHost = str_contains($host, ':') && !str_starts_with($host, '[')
+            ? '[' . $host . ']'
+            : $host;
         $options = [];
         if ($tls instanceof TlsConfig) {
             $options = $tls->toStreamContext();
@@ -394,7 +400,7 @@ final class StreamTransport
         $opensslErrors = [];
         try {
             $stream = stream_socket_client(
-                sprintf('%s://%s:%d', $scheme, $host, $port),
+                sprintf('%s://%s:%d', $scheme, $urlHost, $port),
                 $errorCode,
                 $errorMessage,
                 $socketTimeout,
@@ -413,7 +419,7 @@ final class StreamTransport
         }
         if ($stream === false) {
             throw new ConnectionException(
-                "Cannot connect to {$scheme}://{$host}:{$port}: " .
+                "Cannot connect to {$scheme}://{$urlHost}:{$port}: " .
                 self::describeConnectFailure($errorMessage, $errorCode, $warnings, $opensslErrors)
             );
         }
