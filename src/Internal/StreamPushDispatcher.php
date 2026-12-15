@@ -225,11 +225,18 @@ final class StreamPushDispatcher
             ->addUInt32($correlationId)
             ->addUInt16(0x0001); // responseCode OK
         $content = $response->getContents();
-        ($this->sendFrame)($content);
-        // A handler exception is logged by closeAfterFailure(), not surfaced as
-        // the result of processing the server's Close: the next operation on the
-        // closed connection reports the server close itself (GitHub #979).
-        ($this->closeAfterFailure)();
+        try {
+            ($this->sendFrame)($content);
+        } finally {
+            // A handler exception is logged by closeAfterFailure(), not surfaced as
+            // the result of processing the server's Close: the next operation on the
+            // closed connection reports the server close itself (GitHub #979). The
+            // close also runs when the acknowledgement write itself failed (for
+            // example a zero-byte write timeout, which does not close the transport):
+            // the connection must never be left marked connected after a server
+            // Close (GitHub #1132).
+            ($this->closeAfterFailure)();
+        }
     }
 
     /**

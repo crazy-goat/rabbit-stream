@@ -1775,6 +1775,50 @@ class StreamConnectionTest extends TestCase
         fclose($serverSocket);
     }
 
+    public function testServerCloseStillClosesConnectionWhenTheAcknowledgementWriteTimesOut(): void
+    {
+        // GitHub #1132: a zero-byte write timeout while acknowledging the server
+        // Close does not close the transport inside writeAll(), so the cleanup
+        // must run anyway - otherwise the connection stays marked connected and
+        // the next operation reports a plain peer close instead of the server one.
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new class ('127.0.0.1', 5552) extends StreamConnection {
+            public function sendFrame(string $frame, ?float $timeout = null): int
+            {
+                throw new TimeoutException('write timed out with zero bytes written');
+            }
+        };
+        $this->injectSocket($connection, $clientSocket);
+
+        $reason = 'Server shutting down';
+        $content = pack('N', 42)
+            . pack('n', 0x0002)
+            . pack('n', strlen($reason))
+            . $reason;
+        fwrite($serverSocket, $this->buildFrame(0x0016, 1, $content));
+
+        try {
+            $connection->readLoop(maxFrames: 1, timeout: 1.0);
+            self::fail('The acknowledgement write timeout must reach the caller.');
+        } catch (TimeoutException $exception) {
+            self::assertStringContainsString('zero bytes', $exception->getMessage());
+        }
+
+        self::assertFalse($connection->isConnected());
+
+        try {
+            $connection->readLoop(maxFrames: 1, timeout: 0.1);
+            self::fail('The next operation must report the server close.');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString(
+                'Connection closed by server: code=2, reason=Server shutting down',
+                $exception->getMessage()
+            );
+        }
+
+        fclose($serverSocket);
+    }
     public function testDispatchMetadataUpdateInvokesRegisteredCallback(): void
     {
         [$serverSocket, $clientSocket] = $this->createSocketPair();
@@ -3242,15 +3286,26 @@ class StreamConnectionTest extends TestCase
     /**
      * @param resource $stream
      */
+    /** Reflection over a private StreamConnection property, also for test subclasses. */
+    private function streamProperty(object $connection, string $name = 'stream'): \ReflectionProperty
+    {
+        try {
+            return new \ReflectionProperty($connection, $name);
+        } catch (\ReflectionException) {
+            return new \ReflectionProperty(StreamConnection::class, $name);
+        }
+    }
+
+    /** @param resource $stream */
     private function injectSocket(StreamConnection $connection, $stream): void
     {
         // connect() would normally do this; an injected socket pair bypasses it.
         stream_set_blocking($stream, false);
 
-        $reflection = new \ReflectionProperty($connection, 'stream');
+        $reflection = $this->streamProperty($connection);
         $reflection->setValue($connection, $stream);
 
-        $connectedProp = new \ReflectionProperty($connection, 'connected');
+        $connectedProp = $this->streamProperty($connection, 'connected');
         $connectedProp->setValue($connection, true);
     }
 
