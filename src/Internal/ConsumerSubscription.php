@@ -254,6 +254,25 @@ final class ConsumerSubscription
      * chunk, so it can be lower than lastOffset during normal consumption and
      * must not be used for this comparison.
      */
+    /**
+     * The resume offset one past a stored last-processed offset. The broker
+     * stores a bare uint64, so the stored value can be PHP_INT_MAX, which
+     * cannot be incremented: $offset + 1 becomes a float and OffsetSpec::offset()
+     * would raise a TypeError outside the library exception hierarchy (#1108).
+     *
+     * @throws ProtocolException When the stored offset cannot be incremented.
+     */
+    public static function nextOffsetAfter(int $storedOffset): int
+    {
+        if ($storedOffset === PHP_INT_MAX) {
+            throw new ProtocolException(sprintf(
+                'Cannot resume past stored offset %d: it cannot be incremented',
+                $storedOffset
+            ));
+        }
+
+        return $storedOffset + 1;
+    }
     private function resumeOffset(bool $hasProcessedMessage, int $lastOffset): OffsetSpec
     {
         if (!$hasProcessedMessage) {
@@ -270,10 +289,10 @@ final class ConsumerSubscription
             if ($stat->getKey() === 'committed_offset') {
                 return $stat->getValue() < $lastOffset
                     ? $this->offset
-                    : OffsetSpec::offset($lastOffset + 1);
+                    : OffsetSpec::offset(self::nextOffsetAfter($lastOffset));
             }
         }
-        return OffsetSpec::offset($lastOffset + 1);
+        return OffsetSpec::offset(self::nextOffsetAfter($lastOffset));
     }
 
     /**

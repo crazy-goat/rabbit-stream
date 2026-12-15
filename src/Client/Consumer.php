@@ -496,7 +496,7 @@ class Consumer implements ConsumerInterface
         // consumer's initial OffsetSpec instead.
         $offset = $this->queryOffset();
 
-        $resume = $offset === null ? $this->offset : OffsetSpec::offset($offset + 1);
+        $resume = $offset === null ? $this->offset : OffsetSpec::offset(ConsumerSubscription::nextOffsetAfter($offset));
         $this->setDeliveryOffsetFilter($resume);
         return $resume;
     }

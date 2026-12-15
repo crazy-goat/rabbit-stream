@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
 use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\StoreOffsetRequestV1;
@@ -1942,6 +1943,41 @@ class ConsumerTest extends TestCase
         $this->assertSame(43, $resume->getValue());
     }
 
+    public function testSingleActiveConsumerActivationRejectsStoredOffsetOfPHPIntMax(): void
+    {
+        // GitHub #1108: PHP_INT_MAX + 1 is a float, so the activation resume must
+        // fail with a library exception naming the stored value, not a TypeError.
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->method('registerSubscriber');
+        $connection->method('sendMessage');
+        $connection->method('readMessage')->willReturn(new \stdClass());
+        $connection->method('request')->willReturnCallback(
+            static fn (object $request): object => $request instanceof QueryOffsetRequestV1
+                ? QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => PHP_INT_MAX])
+                : new \stdClass()
+        );
+
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            singleActiveConsumer: true,
+        );
+
+        $this->expectException(ProtocolException::class);
+        $this->expectExceptionMessage('Cannot resume past stored offset 9223372036854775807');
+        $this->invokeConsumerUpdate($consumer, true);
+    }
+
+    public function testNextOffsetAfterIncrementsAndRejectsPHPIntMax(): void
+    {
+        $this->assertSame(43, ConsumerSubscription::nextOffsetAfter(42));
+
+        $this->expectException(ProtocolException::class);
+        ConsumerSubscription::nextOffsetAfter(PHP_INT_MAX);
+    }
     private function setActive(Consumer $consumer, bool $active): void
     {
         (new \ReflectionProperty($consumer, 'active'))->setValue($consumer, $active);
