@@ -70,9 +70,11 @@ same paths that already handle a `MetadataUpdate`:
   that were still buffered are dropped and delivered again from the resumed
   offset, so consumption stays at-least-once.
 - **Super-stream producers and consumers** use the same connection, so their
-  partition producers and consumers recover through the same path. A topology
-  change that happened during the outage is reconciled by the next
-  `MetadataUpdate`.
+  partition producers and consumers recover through the same path. The
+  reconnect also marks their partition lists stale: the next publish or read
+  re-resolves the topology on the new socket, subscribing new partitions and
+  dropping vanished ones, because a change made during the outage never
+  arrives as a `MetadataUpdate` on the new socket (#1131).
 
 ### Lazy, not transparent
 

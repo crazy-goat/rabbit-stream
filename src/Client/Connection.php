@@ -107,6 +107,12 @@ class Connection implements ConnectionInterface
     /** @var array<int, Consumer> Live consumers, keyed by subscription id — also the id allocation map */
     private array $consumers = [];
 
+    /** @var array<int, \WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
+    private array $superStreamProducers = [];
+
+    /** @var array<int, \WeakReference<SuperStreamConsumer>> Super-stream consumers to mark partition-stale after a reconnect (#1131) */
+    private array $superStreamConsumers = [];
+
     private function __construct(
         private readonly StreamConnection $streamConnection,
         private readonly LoggerInterface $logger,
@@ -654,6 +660,26 @@ class Connection implements ConnectionInterface
                 }
                 foreach ($this->consumers as $consumer) {
                     $consumer->onConnectionReestablished();
+                }
+                // Super streams keep the partition list from creation time, and no
+                // MetadataUpdate arrives for a change made while the socket was
+                // down: mark them stale so the next publish/read re-resolves the
+                // topology on the new socket (#1131).
+                foreach ($this->superStreamProducers as $index => $reference) {
+                    $superProducer = $reference->get();
+                    if ($superProducer === null) {
+                        unset($this->superStreamProducers[$index]);
+                        continue;
+                    }
+                    $superProducer->markPartitionsStale();
+                }
+                foreach ($this->superStreamConsumers as $index => $reference) {
+                    $superConsumer = $reference->get();
+                    if ($superConsumer === null) {
+                        unset($this->superStreamConsumers[$index]);
+                        continue;
+                    }
+                    $superConsumer->markPartitionsStale();
                 }
 
                 return;
@@ -1726,6 +1752,7 @@ class Connection implements ConnectionInterface
             \Closure::fromCallable($factory),
             fn(): array => $this->partitions($superStream),
         );
+        $this->superStreamProducers[] = \WeakReference::create($producer);
 
         // A MetadataUpdate on any partition makes the producer re-resolve the
         // topology before its next publish. WeakReference: the handler must not
@@ -1803,22 +1830,24 @@ class Connection implements ConnectionInterface
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
 
+        $makeConsumer = (fn(string $partition): ConsumerInterface => $this->createConsumer(
+            $partition,
+            $offset,
+            $name,
+            $autoCommit,
+            $initialCredit,
+            singleActiveConsumer: $singleActiveConsumer,
+            superStream: $superStream,
+            creditWindowBytes: $creditWindowBytes,
+            maxDecodeDepth: $maxDecodeDepth,
+            verifyCrc: $verifyCrc,
+            maxBufferSize: $maxBufferSize,
+        ));
+
         /** @var array<string, ConsumerInterface> $consumers partition stream name => Consumer */
         $consumers = [];
         foreach ($partitions as $partition) {
-            $consumers[$partition] = $this->createConsumer(
-                $partition,
-                $offset,
-                $name,
-                $autoCommit,
-                $initialCredit,
-                singleActiveConsumer: $singleActiveConsumer,
-                superStream: $superStream,
-                creditWindowBytes: $creditWindowBytes,
-                maxDecodeDepth: $maxDecodeDepth,
-                verifyCrc: $verifyCrc,
-                maxBufferSize: $maxBufferSize,
-            );
+            $consumers[$partition] = $makeConsumer($partition);
         }
 
         $readLoop = function (float $timeout): int {
@@ -1845,7 +1874,16 @@ class Connection implements ConnectionInterface
             }
         };
 
-        return new SuperStreamConsumer($partitions, $consumers, \Closure::fromCallable($readLoop));
+        $superConsumer = new SuperStreamConsumer(
+            $partitions,
+            $consumers,
+            \Closure::fromCallable($readLoop),
+            fn(): array => $this->partitions($superStream),
+            \Closure::fromCallable($makeConsumer),
+        );
+        $this->superStreamConsumers[] = \WeakReference::create($superConsumer);
+
+        return $superConsumer;
     }
 
     /**

@@ -311,6 +311,16 @@ class ContractDocblockTest extends TestCase
         'ProducerInterface::getLostConfirmCount' => [],
 
         // SuperStreamConsumerInterface
+        'SuperStreamConsumerInterface::markPartitionsStale' => [],
+        'SuperStreamConsumerInterface::isPartitionsStale' => [],
+        'SuperStreamConsumerInterface::refreshPartitions' => [
+            'ProtocolException',
+            'UnexpectedResponseException',
+            'ConnectionException',
+            'DeserializationException',
+            'TimeoutException',
+            'InvalidArgumentException',
+        ],
         'SuperStreamConsumerInterface::read' => [
             'ProtocolException',
             'UnexpectedResponseException',

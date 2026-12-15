@@ -8,6 +8,8 @@ use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Producer;
+use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
+use CrazyGoat\RabbitStream\Client\SuperStreamProducer;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Request\DeletePublisherRequestV1;
@@ -742,6 +744,108 @@ final class ReconnectTest extends TestCase
         $consumer->read(0.2);
     }
 
+    public function testReconnectMarksSuperStreamProducerPartitionsStale(): void
+    {
+        // GitHub #1131: the partition list resolved at creation is stale after a
+        // reconnect if the super stream changed during the outage.
+        /** @var \Closure|null $handler */
+        $handler = null;
+        $partitionsCalls = 0;
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('request')->willReturnCallback(
+            static function (object $request) use (&$partitionsCalls): object {
+                if ($request instanceof PartitionsRequestV1) {
+                    $partitionsCalls++;
+                    return new PartitionsResponseV1(
+                        $partitionsCalls === 1 ? ['orders-0', 'orders-1'] : ['orders-0', 'orders-2']
+                    );
+                }
+
+                return new \stdClass();
+            }
+        );
+        $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
+            ...$this->handshakeResponses(2)
+        );
+        $streamConnection->method('getSocketTimeout')->willReturn(30.0);
+        $streamConnection->method('setSocketTimeout');
+        $streamConnection->method('setReconnectHandler')
+            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+                $handler = $registered;
+            });
+        $streamConnection->method('connect');
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            reconnect: new ReconnectSettings(
+                maxAttempts: 2,
+                maxElapsedSeconds: 1.0,
+                initialBackoffSeconds: 0.001,
+                maxBackoffSeconds: 0.002,
+            ),
+        );
+        $producer = $connection->createSuperStreamProducer('orders');
+        self::assertInstanceOf(SuperStreamProducer::class, $producer);
+        self::assertSame(['orders-0', 'orders-1'], $producer->getPartitions());
+
+        self::assertInstanceOf(\Closure::class, $handler);
+        $handler();
+
+        self::assertTrue($producer->isPartitionsStale(), 'the reconnect must mark the partition list stale');
+        $producer->refreshPartitions();
+        self::assertSame(['orders-0', 'orders-2'], $producer->getPartitions());
+    }
+
+    public function testReconnectRefreshesSuperStreamConsumerPartitionsOnNextRead(): void
+    {
+        /** @var \Closure|null $handler */
+        $handler = null;
+        $partitionsCalls = 0;
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('request')->willReturnCallback(
+            static function (object $request) use (&$partitionsCalls): object {
+                if ($request instanceof PartitionsRequestV1) {
+                    $partitionsCalls++;
+                    return new PartitionsResponseV1(
+                        $partitionsCalls === 1 ? ['orders-0', 'orders-1'] : ['orders-0', 'orders-2']
+                    );
+                }
+
+                return new \stdClass();
+            }
+        );
+        $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
+            ...$this->handshakeResponses(2)
+        );
+        $streamConnection->method('getSocketTimeout')->willReturn(30.0);
+        $streamConnection->method('setSocketTimeout');
+        $streamConnection->method('setReconnectHandler')
+            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+                $handler = $registered;
+            });
+        $streamConnection->method('connect');
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            reconnect: new ReconnectSettings(
+                maxAttempts: 2,
+                maxElapsedSeconds: 1.0,
+                initialBackoffSeconds: 0.001,
+                maxBackoffSeconds: 0.002,
+            ),
+        );
+        $consumer = $connection->createSuperStreamConsumer('orders', OffsetSpec::first());
+        self::assertInstanceOf(SuperStreamConsumer::class, $consumer);
+        self::assertSame(['orders-0', 'orders-1'], $consumer->getPartitions());
+
+        self::assertInstanceOf(\Closure::class, $handler);
+        $handler();
+
+        self::assertTrue($consumer->isPartitionsStale(), 'the reconnect must mark the partition list stale');
+        $consumer->read(0.0);
+        self::assertSame(['orders-0', 'orders-2'], $consumer->getPartitions());
+        self::assertSame(['orders-0', 'orders-2'], array_keys($consumer->getConsumers()));
+    }
     /**
      * The five responses Connection::create() and Connection::handshake() expect, per set.
      *
