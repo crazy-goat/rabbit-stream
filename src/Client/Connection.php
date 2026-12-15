@@ -132,7 +132,8 @@ class Connection implements ConnectionInterface
      * rejects it leaves the connection on the v1 baseline). It is kept out of
      * the constructor so a connection is never observable half-initialised.
      *
-     * @param string $host Broker hostname or IP.
+     * @param string $host Broker hostname or IP; an IPv6 address may be given
+     *                             with or without brackets.
      * @param int $port Broker stream-protocol port.
      * @param string $user SASL username.
      * @param string $password SASL password.

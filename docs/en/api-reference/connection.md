@@ -142,7 +142,7 @@ public static function create(
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `$host` | `string` | No | RabbitMQ server hostname or IP. Default: `127.0.0.1` |
+| `$host` | `string` | No | RabbitMQ server hostname or IP; an IPv6 address may be given with or without brackets. Default: `127.0.0.1` |
 | `$port` | `int` | No | RabbitMQ Streams port. Default: `5552` |
 | `$user` | `string` | No | Username for authentication. Default: `guest` |
 | `$password` | `string` | No | Password for authentication. Default: `guest` |
