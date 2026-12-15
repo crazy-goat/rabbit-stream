@@ -1233,6 +1233,40 @@ class AmqpDecoderTest extends TestCase
         $this->assertSame(9, $pos);
     }
 
+    public function testDecodeArray8EmptyWithConstructor(): void
+    {
+        // Spec form: count 0 still carries one constructor byte (zero-width 0x40, variable-width 0xa3).
+        foreach (["\xe0\x02\x00\x40", "\xe0\x02\x00\xa3"] as $data) {
+            [$value, $pos] = AmqpDecoder::decodeValue($data, 0);
+            $this->assertSame([], $value);
+            $this->assertSame(4, $pos);
+        }
+    }
+
+    public function testDecodeArray32EmptyWithConstructor(): void
+    {
+        [$value, $pos] = AmqpDecoder::decodeValue("\xf0\x00\x00\x00\x05\x00\x00\x00\x00\xa1", 0);
+        $this->assertSame([], $value);
+        $this->assertSame(10, $pos);
+    }
+
+    public function testDecodeEmptyArrayWithExtraBytesThrowsSizeMismatch(): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Array8 size mismatch');
+        AmqpDecoder::decodeValue("\xe0\x03\x00\x40\x40", 0);
+    }
+
+    public function testDecodeArray8WithDescribedConstructor(): void
+    {
+        // Constructor 0x00 + descriptor (ubyte 0x77) + format smallint (0x54); bodies 0x41, 0x42.
+        [$value, $pos] = AmqpDecoder::decodeValue("\xe0\x07\x02\x00\x53\x77\x54\x41\x42", 0);
+        $this->assertSame([
+            ['descriptor' => 0x77, 'value' => 65],
+            ['descriptor' => 0x77, 'value' => 66],
+        ], $value);
+        $this->assertSame(9, $pos);
+    }
     public function testDecodeArray8OfLists(): void
     {
         // array8 of two list8 values: one constructor list8 (0xc0) for both, then the bodies

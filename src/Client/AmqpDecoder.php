@@ -723,6 +723,9 @@ class AmqpDecoder
      *   this limit, a 13-byte array32 of 131072 nulls would decode into 131072 values,
      *   and the #947 budget would then allow that cost for every message.
      *
+     * An empty array may still carry a constructor (the spec form), and a
+     * described constructor (0x00, descriptor, format code) applies its
+     * descriptor to every element (#1003).
      * @return list<mixed>
      */
     private static function readArrayElements(
@@ -738,6 +741,21 @@ class AmqpDecoder
     ): array {
         self::chargeBudget($budget, $count, $what);
         if ($count === 0) {
+            // The spec form carries one constructor byte even for an empty array
+            // (types spec part 1, section 1.2); the legacy form without one also
+            // decodes. Consume the constructor when present so both give []. A
+            // described constructor also carries a descriptor and a format code;
+            // read and skip both. Anything beyond that is a size mismatch.
+            if ($position < $contentEnd) {
+                $constructor = ord($data[$position]);
+                $position++;
+                if ($constructor === 0x00) {
+                    self::decodeValueInPlace($data, $position, $depth + 1, $maxDepth, $budget);
+                    if ($position < $contentEnd) {
+                        $position++;
+                    }
+                }
+            }
             self::assertCompoundConsumed($position, $contentEnd, $size, $what);
 
             return [];
@@ -747,6 +765,19 @@ class AmqpDecoder
         }
         $formatCode = ord($data[$position]);
         $position++;
+        // A described element constructor (0x00, descriptor, format code)
+        // applies the descriptor to every element; each element is only a body
+        // (#1003). Nested described constructors stack, outermost first.
+        $descriptors = [];
+        while ($formatCode === 0x00) {
+            $descriptors[] = self::decodeValueInPlace($data, $position, $depth + 1, $maxDepth, $budget);
+            if ($position >= $contentEnd) {
+                throw new DeserializationException($what . ' constructor is missing');
+            }
+            $formatCode = ord($data[$position]);
+            $position++;
+        }
+        $described = $descriptors !== [];
         if (self::isZeroWidthConstructor($formatCode)) {
             if ($count > self::MAX_ZERO_WIDTH_ARRAY_ELEMENTS) {
                 throw new DeserializationException(sprintf(
@@ -764,16 +795,25 @@ class AmqpDecoder
 
         $array = [];
         for ($i = 0; $i < $count; $i++) {
-            $array[] = self::decodeWithFormatCode($data, $formatCode, $position, $depth + 1, $maxDepth, $budget);
+            if ($described) {
+                // Each element is a described value, charged like one (#947).
+                self::chargeBudget($budget, 2, $what . ' described element');
+            }
+            $value = self::decodeWithFormatCode($data, $formatCode, $position, $depth + 1, $maxDepth, $budget);
             if ($position > $contentEnd) {
                 throw new DeserializationException($what . ' count exceeds available data');
             }
+            if ($described) {
+                foreach (array_reverse($descriptors) as $descriptor) {
+                    $value = ['descriptor' => $descriptor, 'value' => $value];
+                }
+            }
+            $array[] = $value;
         }
         self::assertCompoundConsumed($position, $contentEnd, $size, $what);
 
         return $array;
     }
-
     /**
      * Format codes whose value has no body: a constructor of this kind takes no bytes per element.
      */
