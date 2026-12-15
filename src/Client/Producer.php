@@ -106,6 +106,16 @@ class Producer implements ProducerInterface
      */
     private array $linkedConfirmGroups = [];
 
+    /**
+     * Publishing ids already reported as failed by a close() drain timeout
+     * (#989). They stay in $pendingConfirms for visibility, but waitForConfirms()
+     * must not wait for them again and failAllPending() must not report or
+     * count them twice (#1101).
+     *
+     * @var array<int, true>
+     */
+    private array $drainTimeoutReportedIds = [];
+
     private readonly ?\Closure $onConfirm;
 
     /** Called with the publisher id once close() has run, so the owning Connection can reclaim it (#388). */
@@ -294,14 +304,21 @@ class Producer implements ProducerInterface
      */
     private function failAllPending(int $code, string $reason): void
     {
-        $lost = array_keys($this->pendingConfirms);
+        // Ids a close() drain timeout already reported (#989) stay visible in
+        // pendingConfirms (GitHub #1101): exclude them here so they are neither
+        // reported nor counted a second time.
+        $lost = array_values(array_filter(
+            array_keys($this->pendingConfirms),
+            fn (int $id): bool => !isset($this->drainTimeoutReportedIds[$id])
+        ));
         $lostCount = count($lost);
         if ($lostCount === 0) {
             return;
         }
 
-        $this->pendingConfirms = [];
-        $this->linkedConfirmGroups = [];
+        foreach ($lost as $lostId) {
+            unset($this->pendingConfirms[$lostId], $this->linkedConfirmGroups[$lostId]);
+        }
         $this->lostConfirmCount += $lostCount;
 
         $message = sprintf(
@@ -1055,6 +1072,9 @@ class Producer implements ProducerInterface
         // the only loss accounting for this path. A throwing callback is only
         // logged: the drain timeout is not an exception of the operation that
         // triggered it, so close() does not fail because of it (GitHub #989).
+        foreach ($lost as $lostId) {
+            $this->drainTimeoutReportedIds[$lostId] = true;
+        }
         $this->notifyLost($lost, self::DRAIN_TIMEOUT_ERROR_CODE);
     }
 
@@ -1062,10 +1082,25 @@ class Producer implements ProducerInterface
      * Run readLoop() until pendingConfirms reaches 0 or the deadline expires.
      * Returns true when drained, false on timeout.
      */
+    /**
+     * Publishes still waiting for an outcome: pending minus the ids a close()
+     * drain timeout already reported as failed (#989, #1101). Those ids can
+     * never be confirmed again (the publisher is unregistered), so waiting
+     * for them would only burn the whole timeout.
+     */
+    private function outstandingCount(): int
+    {
+        if ($this->drainTimeoutReportedIds === []) {
+            return count($this->pendingConfirms);
+        }
+
+        return count(array_diff_key($this->pendingConfirms, $this->drainTimeoutReportedIds));
+    }
+
     private function drainUntilZero(float $timeout): bool
     {
         $deadline = microtime(true) + $timeout;
-        while (count($this->pendingConfirms) > 0) {
+        while ($this->outstandingCount() > 0) {
             $remaining = $deadline - microtime(true);
             if ($remaining <= 0) {
                 return false;
@@ -1122,14 +1157,17 @@ class Producer implements ProducerInterface
      */
     public function waitForConfirms(float $timeout = 5.0): void
     {
-        if ($this->pendingConfirms === []) {
+        if ($this->outstandingCount() === 0) {
+            // Nothing is outstanding - or everything outstanding was already
+            // reported as failed by a close() drain timeout and can never be
+            // confirmed again (#1101). Do not wait for ids that cannot arrive.
             return;
         }
 
         try {
             if (!$this->drainUntilZero($timeout)) {
                 throw new TimeoutException(
-                    'Timed out waiting for ' . count($this->pendingConfirms) . ' publish confirms'
+                    'Timed out waiting for ' . $this->outstandingCount() . ' publish confirms'
                 );
             }
         } catch (ConnectionException $e) {

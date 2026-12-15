@@ -108,6 +108,11 @@ interface ProducerInterface
     /**
      * Block until every outstanding publish has been confirmed or reported failed.
      *
+     * Publishes a close() drain timeout already reported as failed are not waited
+     * for again: they can never be confirmed (the publisher is unregistered), so
+     * a waitForConfirms() after such a timeout returns at once instead of
+     * burning the whole timeout or reporting the ids a second time (#1101).
+     *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
      * @throws ConnectionException If the socket is not connected or a read fails.

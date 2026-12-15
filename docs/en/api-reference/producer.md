@@ -346,7 +346,7 @@ Returns `true` once `close()` has been called, even when the `DeletePublisher` e
 
 ### waitForConfirms()
 
-Block until all pending publish confirmations are received.
+Block until all pending publish confirmations are received. Publishes a `close()` drain timeout already reported as failed are not waited for again: they can never be confirmed (the publisher is unregistered), so calling `waitForConfirms()` after such a timeout returns at once instead of burning the whole timeout, and the ids are not reported or counted a second time (#1101).
 
 ```php
 public function waitForConfirms(float $timeout = 5.0): void

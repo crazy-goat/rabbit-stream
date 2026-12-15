@@ -2270,6 +2270,88 @@ class ProducerTest extends TestCase
         $this->assertCount(1, $logger->warningMessages(), 'the drain timeout still emits one warning');
     }
 
+    public function testWaitForConfirmsAfterDrainTimeoutReturnsImmediatelyWithoutReportingTwice(): void
+    {
+        // GitHub #1101: the ids a close() drain timeout already reported stay in
+        // pendingConfirms (#989) but can never be confirmed again (the publisher is
+        // unregistered). waitForConfirms() must neither wait for them nor report
+        // them a second time.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $readLoopCalls = 0;
+        $connection->expects($this->any())->method('readLoop')->willReturnCallback(
+            function () use (&$readLoopCalls): int {
+                $readLoopCalls++;
+                return 0;
+            }
+        );
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+        $producer->close();
+
+        self::assertCount(3, $statuses);
+        self::assertSame(3, $producer->getLostConfirmCount());
+        $readLoopCallsAfterClose = $readLoopCalls;
+
+        $producer->waitForConfirms(5.0);
+
+        self::assertSame(
+            $readLoopCallsAfterClose,
+            $readLoopCalls,
+            'waitForConfirms() must not wait for ids that can never arrive'
+        );
+        self::assertCount(3, $statuses, 'no id may be reported twice');
+        self::assertSame(3, $producer->getLostConfirmCount(), 'the lost counter must not change');
+        self::assertSame(3, $producer->getPendingConfirms(), 'the stranded ids stay visible (#989)');
+    }
+
+    public function testWaitForConfirmsAfterDrainTimeoutDoesNotReportTwiceWhenTheSocketIsLost(): void
+    {
+        // GitHub #1101: with the socket lost afterwards, the old code waited for
+        // the stranded ids and then reported them again from the connection-loss
+        // path with a different code. The ids are already reported, so nothing
+        // may be reported or counted again.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
+        // Connected for close(), disconnected afterwards.
+        $connection->method('isConnected')->willReturn(true, false);
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1']);
+        $producer->close();
+
+        $producer->waitForConfirms(0.1);
+
+        self::assertCount(2, $statuses, 'each id is reported exactly once');
+        foreach ($statuses as $status) {
+            self::assertSame(Producer::DRAIN_TIMEOUT_ERROR_CODE, $status->getErrorCode());
+        }
+        self::assertSame(2, $producer->getLostConfirmCount());
+    }
     public function testCloseDrainTimeoutKeepsReportingAfterAThrowingCallback(): void
     {
         // #919: a throwing onConfirm must not skip the other ids. Unlike the
