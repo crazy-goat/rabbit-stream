@@ -103,9 +103,18 @@ class ProducerDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
+        'flush' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
         'waitForConfirms' => [
             'ConnectionException',
             'DeserializationException',
+            'InvalidArgumentException',
             'ProtocolException',
             'TimeoutException',
         ],

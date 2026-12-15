@@ -1462,6 +1462,10 @@ class Connection implements ConnectionInterface
      * @param float $redeclareTimeout Seconds a stale publisher keeps retrying
      *                                 DeclarePublisher after a MetadataUpdate before
      *                                 ensureDeclared() gives up.
+     * @param int|null $batchSize Buffer send() messages and auto-flush one batch when the
+     *                                 buffer reaches this size (#1165). Null (the default) sends
+     *                                 immediately. Must be at least 1 and no larger than a positive
+     *                                 $maxPendingConfirms.
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults
      *                                 to Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT.
@@ -1489,6 +1493,7 @@ class Connection implements ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $batchSize = null,
     ): ProducerInterface {
         return $this->newProducer(
             $stream,
@@ -1496,7 +1501,9 @@ class Connection implements ConnectionInterface
             $onConfirm,
             $maxPendingConfirms,
             $redeclareTimeout,
-            $closeConfirmDrainTimeout
+            $closeConfirmDrainTimeout,
+            null,
+            $batchSize
         );
     }
 
@@ -1517,6 +1524,7 @@ class Connection implements ConnectionInterface
         float $redeclareTimeout,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $sequenceFloor = null,
+        ?int $batchSize = null,
     ): Producer {
         if (
             $this->maxPublishers < self::MAX_CONCURRENT_PUBLISHERS
@@ -1549,6 +1557,7 @@ class Connection implements ConnectionInterface
             logger: $this->logger,
             closeConfirmDrainTimeout: $closeConfirmDrainTimeout,
             sequenceFloor: $sequenceFloor,
+            batchSize: $batchSize,
         );
         $this->producers[$publisherId] = $producer;
         return $producer;

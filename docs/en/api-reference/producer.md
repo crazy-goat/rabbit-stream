@@ -39,6 +39,7 @@ $producer = $connection->createProducer(
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS, // Optional
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,    // Optional
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT, // Optional
+    ?int $batchSize = null,            // Optional: buffer send() calls, auto-flush at this size (#1165)
 ): ProducerInterface
 ```
 
@@ -52,6 +53,7 @@ $producer = $connection->createProducer(
 | `$maxPendingConfirms` | `int` | No | Hard back-pressure cap on outstanding (unconfirmed) publishes; default `10000`. Sends drain confirms until there is room for the next publish or the entire batch. A batch larger than a positive cap is rejected with `InvalidArgumentException`; `0` disables the cap (unlimited behavior). See [Performance Tuning](../advanced/performance-tuning.md#producer-flow-control-maxpendingconfirms). |
 | `$redeclareTimeout` | `float` | No | How long (seconds) a publish keeps retrying `DeclarePublisher` after a `MetadataUpdate` dropped the publisher; default `5.0`. `0` fails on the first attempt. Must be `>= 0`. See [isStale()](#isstale). |
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them; default `2.0` seconds. Must be `>= 0`. |
+| `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and, with a positive `$maxPendingConfirms`, no larger than it; otherwise `InvalidArgumentException`. |
 
 The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`. It also takes an optional `$sequenceFloor` (`?int`) that `Connection::createSuperStreamProducer()` sets for the 1.x migration (#931): a named producer then resumes at `max(querySequence(), $sequenceFloor) + 1`. Set it only when you build partition producers yourself.
 
@@ -122,6 +124,7 @@ $producer->send('Urgent message', timeout: 1.0);
 - To publish pre-encoded AMQP 1.0 bytes, use the low-level API with `AmqpMessageEncoder::encodeDataSection()` — `send()` would wrap them again
 - Messages are assigned an auto-incrementing publishing ID internally
 - The message is not immediately confirmed; use `waitForConfirms()` or the `onConfirm` callback
+- With a batch size configured, `send()` buffers instead of writing immediately: the batch goes out when the buffer fills or `flush()` is called, and publishing ids are assigned at flush time (#1165)
 - For high throughput, consider `sendBatch()` instead
 
 ---
@@ -180,6 +183,26 @@ $producer->sendBatch($messages);
 
 ---
 
+### flush()
+
+Publish every message buffered by `send()` as one batch (#1165).
+
+```php
+public function flush(): void
+```
+
+#### Notes
+
+- Only meaningful with a batch size configured; with immediate sending, or an empty buffer, this is a no-op
+- Publishing ids and pending-confirm slots are assigned at flush time, exactly like `sendBatch()`
+- A failed flush keeps the buffer intact for a retry
+- `sendBatch()`, `sendBatchCompressed()`, `sendWithFilter()` and `waitForConfirms()` flush the buffer first to preserve order; `close()` flushes before releasing the publisher
+
+#### Exceptions
+
+- `ClosedProducerException` - If the producer is already closed
+
+---
 ### sendBatchCompressed()
 
 Publish multiple messages as one gzip-compressed sub-batch entry (codec 1).

@@ -3,3 +3,6 @@ M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::markPartitionsSt
 M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::refreshPartitions  #1131 super-stream consumers re-resolve partitions after a reconnect
 M|CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface::sendBatchCompressed  #1134 super-stream producers gain compressed sub-batches
 M|CrazyGoat\RabbitStream\Client\Connection::create  #1153 appended optional $saslMechanism parameter (EXTERNAL client-certificate login, #1153; publisher/subscriber caps, #1160; connection name, #1162)
+M|CrazyGoat\RabbitStream\Contract\ProducerInterface::flush  #1165 buffered publishing: flush() and appended $batchSize parameter
+M|CrazyGoat\RabbitStream\Client\Connection::createProducer  #1165 buffered publishing: flush() and appended $batchSize parameter
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createProducer  #1165 buffered publishing: flush() and appended $batchSize parameter

@@ -122,6 +122,9 @@ class Producer implements ProducerInterface
     private readonly ?\Closure $onClose;
     private bool $closed = false;
 
+    /** @var list<string> Messages buffered by send() until the batch size is reached or flush() runs (#1165). */
+    private array $buffer = [];
+
     /**
      * Cumulative number of unconfirmed publishes reported lost after a
      * connection loss, a broker-side publisher loss, a failed DeletePublisher
@@ -181,6 +184,10 @@ class Producer implements ProducerInterface
      * @param float $closeConfirmDrainTimeout Seconds close() waits for in-flight
      *                          publish confirms before abandoning them; defaults
      *                          to DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
+     * @param int|null $batchSize Buffer this many send() messages and publish them as one
+     *                                 batch when the buffer fills (#1165). Null (the default) sends
+     *                                 every message immediately. Must be at least 1 and, when
+     *                                 $maxPendingConfirms is positive, no larger than it.
      * @param int|null $sequenceFloor Lowest broker sequence to continue above, or
      *                          null for none. Connection::createSuperStreamProducer()
      *                          passes the sequence a 1.x client stored under the old
@@ -215,12 +222,26 @@ class Producer implements ProducerInterface
         ?LoggerInterface $logger = null,
         private readonly float $closeConfirmDrainTimeout = self::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         private readonly ?int $sequenceFloor = null,
+        private readonly ?int $batchSize = null,
     ) {
         if ($this->redeclareTimeout < 0) {
             throw new InvalidArgumentException('redeclareTimeout must be >= 0');
         }
         if ($this->closeConfirmDrainTimeout < 0) {
             throw new InvalidArgumentException('closeConfirmDrainTimeout must be >= 0');
+        }
+        if ($this->batchSize !== null && $this->batchSize < 1) {
+            throw new InvalidArgumentException('batchSize must be at least 1');
+        }
+        if (
+            $this->batchSize !== null && $this->maxPendingConfirms > 0
+            && $this->batchSize > $this->maxPendingConfirms
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'batchSize %d exceeds maxPendingConfirms limit %d',
+                $this->batchSize,
+                $this->maxPendingConfirms
+            ));
         }
         if ($this->name !== null) {
             ReferenceLength::assertValid($this->name, 'producer name');
@@ -570,6 +591,13 @@ class Producer implements ProducerInterface
     public function send(string $message, ?float $timeout = null): void
     {
         $this->assertNotClosed();
+        if ($this->batchSize !== null) {
+            $this->buffer[] = $message;
+            if (count($this->buffer) >= $this->batchSize) {
+                $this->flushBuffer($timeout);
+            }
+            return;
+        }
         $this->ensureDeclared();
         $this->applyBackpressure($timeout);
         // Both counters are advanced only after a successful write: a throwing
@@ -623,6 +651,7 @@ class Producer implements ProducerInterface
     public function sendWithFilter(string $message, ?string $filterValue, ?float $timeout = null): void
     {
         $this->assertNotClosed();
+        $this->flushBuffer($timeout);
         $this->ensureDeclared();
         $this->applyBackpressure($timeout);
 
@@ -683,6 +712,43 @@ class Producer implements ProducerInterface
         if ($messages === []) {
             return;
         }
+        $this->flushBuffer($timeout);
+        $this->sendBatchInternal($messages, $timeout);
+    }
+
+    /**
+     * Publish every message buffered by send() as one batch (#1165).
+     *
+     * No-op when no batch size is configured or the buffer is empty.
+     * A failed flush keeps the buffer intact for a retry.
+     *
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                           cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
+     * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
+     */
+    public function flush(): void
+    {
+        $this->assertNotClosed();
+        $this->flushBuffer();
+    }
+
+    private function flushBuffer(?float $timeout = null): void
+    {
+        if ($this->buffer === []) {
+            return;
+        }
+        $messages = $this->buffer;
+        $this->sendBatchInternal($messages, $timeout);
+        $this->buffer = [];
+    }
+
+    /** @param string[] $messages */
+    private function sendBatchInternal(array $messages, ?float $timeout = null): void
+    {
         if ($this->maxPendingConfirms > 0 && count($messages) > $this->maxPendingConfirms) {
             throw new InvalidArgumentException(
                 sprintf(
@@ -753,6 +819,7 @@ class Producer implements ProducerInterface
         if ($messages === []) {
             return;
         }
+        $this->flushBuffer($timeout);
         $count = count($messages);
         if ($this->maxPendingConfirms > 0 && $count > $this->maxPendingConfirms) {
             throw new InvalidArgumentException(
@@ -912,6 +979,10 @@ class Producer implements ProducerInterface
         if ($this->closed) {
             return;
         }
+        // Buffered sends go out first (#1165): a failing flush aborts close()
+        // before the producer is marked closed, leaving the buffer intact
+        // for a retry. Empty buffers skip this entirely.
+        $this->flushBuffer();
         $this->closed = true;
 
         try {
@@ -1131,6 +1202,7 @@ class Producer implements ProducerInterface
 
     /**
      * Block until every outstanding publish has been confirmed or failed.
+     * Buffered sends are flushed first, so they are awaited too (#1165).
      *
      * Returns immediately when nothing is outstanding. Reads
      * PublishConfirm/PublishError frames off the socket (dispatching them to
@@ -1147,6 +1219,7 @@ class Producer implements ProducerInterface
      *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
+     * @throws InvalidArgumentException If flushing buffered sends exceeds the frame size limit.
      * @throws ConnectionException If the socket is not connected or a read fails; this
      *                       is the exception the caller gets even when the lost-publish
      *                       callback throws.
@@ -1157,6 +1230,7 @@ class Producer implements ProducerInterface
      */
     public function waitForConfirms(float $timeout = 5.0): void
     {
+        $this->flushBuffer();
         if ($this->outstandingCount() === 0) {
             // Nothing is outstanding - or everything outstanding was already
             // reported as failed by a close() drain timeout and can never be

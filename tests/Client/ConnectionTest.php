@@ -1047,6 +1047,17 @@ class ConnectionTest extends TestCase
         $this->assertInstanceOf(Producer::class, $producer);
     }
 
+    public function testCreateProducerPassesBatchSize(): void
+    {
+        // GitHub #1165: createProducer(batchSize:) reaches the Producer.
+        $connection = $this->createConnectionWithMock($this->mockForProducers());
+
+        $producer = $connection->createProducer('stream', batchSize: 3);
+
+        $reflection = new \ReflectionProperty(Producer::class, 'batchSize');
+        $this->assertSame(3, $reflection->getValue($producer));
+    }
+
     public function testCreateProducerPassesCloseConfirmDrainTimeout(): void
     {
         $streamConnection = $this->createMockStreamConnection();

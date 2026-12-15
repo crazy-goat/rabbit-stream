@@ -15,7 +15,9 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 interface ProducerInterface
 {
     /**
-     * Publish a single message.
+     * Publish a single message. With a batch size configured on the producer,
+     * the message is buffered instead and sent when the buffer fills or
+     * flush() is called (#1165).
      *
      * @param string $message plain payload; it is automatically wrapped in an AMQP 1.0
      *                        Data section on the wire, so consumers see the same string
@@ -75,6 +77,26 @@ interface ProducerInterface
     public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
 
     /**
+     * Publish every message buffered by send() as one batch.
+     *
+     * Only meaningful when the producer was created with a batch size:
+     * send() then buffers messages and flushes automatically when the
+     * buffer reaches that size, or here on demand (#1165). With no batch
+     * size configured, or an empty buffer, this is a no-op. Publishing
+     * ids and pending-confirm slots are assigned at flush time, exactly
+     * like sendBatch(); a failed flush keeps the buffer intact.
+     *
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                           cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
+     * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
+     */
+    public function flush(): void;
+
+    /**
      * Publish a single message tagged with a stream-filtering value (Publish v2).
      * See Producer::sendWithFilter() for filtering semantics/caveats.
      *
@@ -107,6 +129,7 @@ interface ProducerInterface
 
     /**
      * Block until every outstanding publish has been confirmed or reported failed.
+     * Buffered sends are flushed first, so they are awaited too (#1165).
      *
      * Publishes a close() drain timeout already reported as failed are not waited
      * for again: they can never be confirmed (the publisher is unregistered), so
@@ -115,6 +138,7 @@ interface ProducerInterface
      *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
+     * @throws InvalidArgumentException If flushing buffered sends exceeds the frame size limit.
      * @throws ConnectionException If the socket is not connected or a read fails.
      * @throws DeserializationException If a frame read while waiting cannot be deserialized.
      * @throws ProtocolException If a server-push frame read while waiting has an unexpected version or command.
