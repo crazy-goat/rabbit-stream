@@ -354,6 +354,9 @@ interface ConnectionInterface
      * @param float $redeclareTimeout Seconds a stale publisher keeps retrying
      *                                 DeclarePublisher after a MetadataUpdate before
      *                                 ensureDeclared() gives up.
+     * @param int|null $batchSize Buffer send() messages and auto-flush one batch when the
+     *                                 buffer reaches this size (#1165). Null (the default) sends
+     *                                 immediately. Must be at least 1 and no larger than a positive
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults to
      *                                 Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
@@ -381,6 +384,7 @@ interface ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $batchSize = null,
     ): ProducerInterface;
 
     /**

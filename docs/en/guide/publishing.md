@@ -56,6 +56,10 @@ $producer->sendBatch($messages);
 
 Batch publishing reduces network overhead and improves throughput significantly.
 
+### Buffering with automatic flush by batch size
+
+When messages arrive one at a time, pass `batchSize` to `createProducer()` (#1165): `send()` then buffers and automatically publishes one batch when the buffer reaches that size. Call `flush()` to send a partial batch early; `waitForConfirms()` and `close()` flush first, and the other publish methods flush before sending so order is preserved. Publishing ids are assigned at flush time, like `sendBatch()`, and a failed flush keeps the buffer for a retry. Without `batchSize`, `send()` keeps its immediate behaviour. Super-stream producers are not buffered by this option.
+
 ### Sending a Compressed Batch
 
 To store a batch as a compressed Osiris sub-batch, use `sendBatchCompressed()`:
