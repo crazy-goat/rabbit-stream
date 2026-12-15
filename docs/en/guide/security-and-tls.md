@@ -4,7 +4,10 @@ This guide covers the security settings of the client. It describes the SASL mec
 
 ## Authentication
 
-The client uses the SASL `PLAIN` mechanism only. `Connection::create()` checks that the broker offers `PLAIN`. If the broker does not offer it, the method throws `AuthenticationException`.
+The client authenticates with SASL `PLAIN` by default: `Connection::create()` checks that the broker offers `PLAIN`. If the broker does not offer the selected mechanism, the method throws `AuthenticationException` naming it.
+
+Pass `saslMechanism: SaslMechanismEnum::EXTERNAL` to log in with the TLS client certificate instead. The client sends an empty SASL response and the broker derives the username from the certificate, so the configured user and password are ignored. EXTERNAL needs a `TlsConfig` with a client certificate; selecting it for a connection this call dials itself, without one, throws `InvalidArgumentException` before the socket opens. The broker must offer `EXTERNAL` in its SaslHandshake reply; not every broker build does. Automatic reconnect replays the selected mechanism.
+
 
 `PLAIN` sends the password as plain text. Use TLS when the network is not trusted. (Not tested.)
 
@@ -53,7 +56,7 @@ $connection = Connection::create(
 
 The client completes the TLS handshake, with the client certificate and the key passphrase, within `socketTimeout`. After the handshake, the client sends the SASL messages over the encrypted connection. The E2E test `tests/E2E/TlsConnectionE2ETest.php` checks this flow against a broker with mutual TLS.
 
-The client certificate does not replace the PLAIN login. The broker checks the certificate in the TLS handshake, then checks the PLAIN login. The E2E test `testPublishAndConsumeOverMutualTls` in `tests/E2E/TlsConnectionE2ETest.php` covers both checks.
+With PLAIN, the client certificate does not replace the login: the broker checks the certificate in the TLS handshake, then checks the PLAIN login. With `SaslMechanismEnum::EXTERNAL` it does replace it, as described under Authentication above. The E2E test `testPublishAndConsumeOverMutualTls` in `tests/E2E/TlsConnectionE2ETest.php` covers both checks.
 
 With TLS 1.3, `connect()` can succeed when the broker rejects the client certificate. The rejection shows on the first read. The client then throws `ConnectionException`. Its message starts with `TLS peer rejected the connection:` and names the TLS alert. [TLS peer rejection](error-handling.md#tls-peer-rejection) shows an example.
 

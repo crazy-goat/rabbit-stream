@@ -318,3 +318,23 @@ try {
 - [Producer API Reference](producer.md) - Uses ResponseCodeEnum for confirmation handling
 - [Consumer API Reference](consumer.md) - Uses ResponseCodeEnum for subscription handling
 - Source: `src/Enum/ResponseCodeEnum.php`
+
+---
+
+## SaslMechanismEnum
+
+SASL mechanisms the client can select in `Connection::create()`. Located in `src/Enum/SaslMechanismEnum.php`.
+
+The `SaslMechanismEnum` is a backed enum (`string`) whose values are the SASL mechanism names sent on the wire.
+
+| Value | Name | Description |
+|-------|------|-------------|
+| `PLAIN` | `PLAIN` | Username and password (the default when no mechanism is selected) |
+| `EXTERNAL` | `EXTERNAL` | Empty SASL response; the broker derives the user from the TLS client certificate (#1153) |
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
+
+Connection::create(tls: $tls, saslMechanism: SaslMechanismEnum::EXTERNAL);
+```

@@ -2,3 +2,4 @@ M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::isPartitionsStal
 M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::markPartitionsStale  #1131 super-stream consumers re-resolve partitions after a reconnect
 M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::refreshPartitions  #1131 super-stream consumers re-resolve partitions after a reconnect
 M|CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface::sendBatchCompressed  #1134 super-stream producers gain compressed sub-batches
+M|CrazyGoat\RabbitStream\Client\Connection::create  #1153 appended optional $saslMechanism parameter (EXTERNAL client-certificate login)

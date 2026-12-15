@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Contract\KeyVersionInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
+use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
 use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -133,6 +134,68 @@ class ConnectionHandshakeTest extends TestCase
         Connection::create(streamConnection: $streamConnection);
     }
 
+    public function testExternalMechanismCompletesHandshakeWithEmptyCredentials(): void
+    {
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['EXTERNAL']),
+                new SaslAuthenticateResponseV1(),
+                new TuneRequestV1(131072, 60),
+                new OpenResponseV1(),
+                $this->commandVersionsResponse(),
+            );
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::EXTERNAL,
+        );
+
+        $this->assertInstanceOf(Connection::class, $connection);
+        $auth = null;
+        foreach ($capturedRequests as $captured) {
+            if ($captured instanceof SaslAuthenticateRequestV1) {
+                $auth = $captured;
+            }
+        }
+        $this->assertNotNull($auth);
+        $this->assertSame('EXTERNAL', $auth->toArray()['mechanism']);
+        $this->assertSame('', $auth->toArray()['username']);
+
+        unset($connection);
+    }
+
+    public function testCreateThrowsWhenExternalMechanismNotSupported(): void
+    {
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['PLAIN']),
+            );
+
+        $this->expectException(AuthenticationException::class);
+        $this->expectExceptionMessage('EXTERNAL SASL mechanism not supported by server');
+
+        Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::EXTERNAL,
+        );
+    }
+
+    public function testExternalWithoutTlsThrowsBeforeDialing(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('SaslMechanismEnum::EXTERNAL requires a TLS configuration');
+
+        Connection::create(saslMechanism: SaslMechanismEnum::EXTERNAL);
+    }
     public function testCreateThrowsOnUnexpectedSaslHandshakeResponse(): void
     {
         $streamConnection = $this->createMock(StreamConnection::class);

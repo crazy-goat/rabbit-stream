@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added (BREAKING)
+- **Connection: SASL EXTERNAL client-certificate login via `SaslMechanismEnum::EXTERNAL` (#1153)** — `Connection::create()` gains an appended optional `$saslMechanism` parameter (recorded in `api-breaks.txt`); `null` keeps PLAIN. EXTERNAL sends an empty SASL response and the broker derives the user from the TLS client certificate, so user/password are ignored; without a `TlsConfig` on a self-dialed connection it throws `InvalidArgumentException` before dialing. When the broker does not offer the selected mechanism the handshake throws `AuthenticationException` naming it, as before for PLAIN.
 - **SuperStreamProducer: `sendBatchCompressed()` publishes one compressed sub-batch per partition (#1134)** — messages are routed and grouped exactly like `sendBatch()`, then each partition batch goes out as a gzip-compressed sub-batch through its partition producer, with the same per-partition limits (65535 messages, 32 MiB uncompressed, ext-zlib, frame size) and per-message confirm outcomes. The new `SuperStreamProducerInterface` method is recorded in `api-breaks.txt`.
 
 ### Fixed
