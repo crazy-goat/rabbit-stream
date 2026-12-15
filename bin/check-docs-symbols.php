@@ -583,8 +583,10 @@ foreach ($markdownFiles as $markdownFile) {
                 $ignoreNextFence = true;
                 continue;
             }
-            if (preg_match('/^\s*(```+|~~~+)\s*([^\s`]*)/', $line, $matches)) {
-                $tag = strtolower($matches[2]);
+            // The full info string matters: 'php docs-lint-ignore' must be seen whole,
+            // not just its first token (#1119).
+            if (preg_match('/^\s*(```+|~~~+)\s*([^\s`][^`]*)?$/', $line, $matches)) {
+                $tag = strtolower(trim($matches[2] ?? ''));
                 $fence = $matches[1];
                 $fenceStart = $lineIndex + 2;
                 $fenceText = [];
