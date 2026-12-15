@@ -16,9 +16,12 @@ subagents *propose* candidate entries in their report — they never append
 - `exceptions` — DEC-002
 - `git-hooks` — DEC-003
 - `lint` — DEC-003
+- `named-producers` — DEC-005
 - `naming` — DEC-001, DEC-004
+- `performance` — DEC-005
 - `policy` — DEC-002, DEC-003
 - `protocol` — DEC-001
+- `super-streams` — DEC-005
 <!-- kb-index:end -->
 
 ## Architecture / behavior
@@ -76,3 +79,8 @@ is given. Use no other prefix. `bin/worktree-done.sh` finds the worktree by
 the `/issue-<N>-` part of the branch name.
 
 Changed 2026-11-06 (#911): the branch form now matches `bin/worktree.sh`. The `feature/` form and the ban on `feat/` are removed.
+
+### Super-stream 1.x sequence migration read stays on every partition creation (2.x)
+<!-- id=DEC-005 date=2026-12-15 tags=named-producers,super-streams,performance trigger="when changing legacyPartitionSequence() or super-stream partition-producer creation" hits=0 status=active -->
+
+Named super-stream partition producers read the 1.x derived-name publishing sequence on **every** creation, for the whole life of 2.x (#1113, decision 2026-12-15). Do not gate the read on the plain-name sequence being zero: a 1.x process still publishing under the derived name during a rolling upgrade would then collide with ids the 2.x producer resumes from, and the broker would deduplicate later messages away. The cost is one setup-only round trip per partition-producer creation - accepted deliberately and pinned by `ConnectionTest::testCreateSuperStreamProducerReadsTheLegacyNameOnEveryCreation`. Revisit removal only in a future major (#931 migration).

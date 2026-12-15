@@ -1203,6 +1203,37 @@ class ConnectionTest extends TestCase
         );
     }
 
+    public function testCreateSuperStreamProducerReadsTheLegacyNameOnEveryCreation(): void
+    {
+        // GitHub #1113 (decision 2026-12-15): the 1.x derived-name sequence
+        // is re-read on every partition-producer creation for the life of
+        // 2.x - never gated on the plain sequence - so a still-running 1.x
+        // writer under the derived name cannot collide with resumed ids.
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock(
+            $requests,
+            ['orders-0'],
+            plainSequence: 7,
+            legacySequence: 41,
+        );
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $first = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $first->send('message', 'routing-key');
+
+        $second = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $second->send('message', 'routing-key');
+
+        $this->assertSame(
+            [
+                'order-service-orders-0', 'order-service',
+                'order-service-orders-0', 'order-service',
+            ],
+            $this->sequenceReferences($requests),
+            'the legacy name is queried again on the second creation, not gated on the plain sequence being zero'
+        );
+    }
+
     public function testCreateSuperStreamProducerResumesAboveTheHigherLegacySequence(): void
     {
         $requests = [];
