@@ -210,6 +210,24 @@ class AmqpDecoderTest extends TestCase
         $this->assertSame(17, $pos);
     }
 
+    public function testDecode64BitTypesAreBigEndian(): void
+    {
+        // GitHub #1207: literal big-endian bytes pin the wire order, so a
+        // PHP/platform change in the byte order of the 64-bit unpack format
+        // fails loudly here instead of corrupting 64-bit values silently.
+        [$value, $pos] = AmqpDecoder::decodeValue("\x80\x7f\xff\xff\xff\xff\xff\xff\xff", 0);
+        $this->assertSame(PHP_INT_MAX, $value);
+        $this->assertSame(9, $pos);
+
+        [$value, $pos] = AmqpDecoder::decodeValue("\x81\xff\xff\xff\xff\xff\xff\xff\xff", 0);
+        $this->assertSame(-1, $value);
+        $this->assertSame(9, $pos);
+
+        [$value, $pos] = AmqpDecoder::decodeValue("\x81\x01\x02\x03\x04\x05\x06\x07\x08", 0);
+        $this->assertSame(0x0102030405060708, $value);
+        $this->assertSame(9, $pos);
+    }
+
     // ========== Numeric boundary widths (issue #406) ==========
 
     /**
