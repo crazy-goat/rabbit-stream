@@ -187,6 +187,9 @@ class Connection implements ConnectionInterface
      * @param int $maxSubscribers Maximum simultaneous live consumers on this connection,
      *                                 between 1 and MAX_CONCURRENT_SUBSCRIPTIONS; same failure
      *                                 mode as $maxPublishers.
+     * @param string|null $connectionName Optional connection name sent as the
+     *                                 connection_name peer property (visible in the management
+     *                                 UI connection details). Null or empty sends nothing (#1162).
      * @param SaslMechanismEnum|null $saslMechanism SASL mechanism to authenticate with;
      *                                 null (the default) keeps PLAIN with $user/$password.
      *                                 EXTERNAL sends an empty SASL response and the broker derives
@@ -255,6 +258,7 @@ class Connection implements ConnectionInterface
         ?SaslMechanismEnum $saslMechanism = null,
         int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
         int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+        ?string $connectionName = null,
     ): self {
         $mechanism = $saslMechanism ?? SaslMechanismEnum::PLAIN;
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
@@ -312,6 +316,7 @@ class Connection implements ConnectionInterface
             $user,
             $password,
             $mechanism,
+            $connectionName,
             $vhost,
             $requestedFrameMax,
             $requestedHeartbeat,
@@ -339,6 +344,7 @@ class Connection implements ConnectionInterface
                 $user,
                 $password,
                 $mechanism,
+                $connectionName,
                 $vhost,
                 $requestedFrameMax,
                 $requestedHeartbeat,
@@ -371,6 +377,7 @@ class Connection implements ConnectionInterface
      * @param string $user SASL username.
      * @param string $password SASL password.
      * @param SaslMechanismEnum $mechanism Mechanism selected in create(); EXTERNAL ignores $user/$password.
+     * @param string|null $connectionName Sent as the connection_name peer property when non-empty.
      * @param string $vhost Virtual host to open.
      * @param int|null $requestedFrameMax Requested control-frame max in bytes.
      * @param int|null $requestedHeartbeat Requested heartbeat interval in seconds.
@@ -398,6 +405,7 @@ class Connection implements ConnectionInterface
         string $user,
         #[\SensitiveParameter] string $password,
         SaslMechanismEnum $mechanism,
+        ?string $connectionName,
         string $vhost,
         ?int $requestedFrameMax,
         ?int $requestedHeartbeat,
@@ -412,12 +420,17 @@ class Connection implements ConnectionInterface
         // succeeds.
         $streamConnection->setPreOpenMaxFrameSize($initialFrameMax);
 
-        // 1. PeerProperties: product, version and platform identify this client to the broker
-        $streamConnection->sendMessage(new PeerPropertiesRequestV1(
+        // 1. PeerProperties: product, version and platform identify this client to the broker;
+        // the optional connection_name names this connection in the management UI (#1162).
+        $peerProperties = [
             new KeyValue('product', 'rabbit-stream'),
             new KeyValue('version', self::installedVersion('crazy-goat/rabbit-stream')),
             new KeyValue('platform', 'PHP ' . PHP_VERSION),
-        ));
+        ];
+        if ($connectionName !== null && $connectionName !== '') {
+            $peerProperties[] = new KeyValue('connection_name', $connectionName);
+        }
+        $streamConnection->sendMessage(new PeerPropertiesRequestV1(...$peerProperties));
         $peerResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$peerResponse instanceof PeerPropertiesResponseV1) {
             throw UnexpectedResponseException::create(PeerPropertiesResponseV1::class, $peerResponse);

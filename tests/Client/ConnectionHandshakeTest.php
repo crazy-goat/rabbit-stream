@@ -97,6 +97,77 @@ class ConnectionHandshakeTest extends TestCase
         $this->assertSame('PHP ' . PHP_VERSION, $properties['platform']);
     }
 
+    public function testCreateSendsConnectionNamePeerProperty(): void
+    {
+        // GitHub #1162: a non-empty connection name rides along as the
+        // connection_name peer property; empty sends nothing extra.
+        $sent = [];
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $message) use (&$sent): void {
+                $sent[] = $message;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturn(new SaslAuthenticateResponseV1());
+
+        try {
+            Connection::create(streamConnection: $streamConnection, connectionName: 'my-worker-1162');
+            $this->fail('Expected UnexpectedResponseException after the PeerProperties step');
+        } catch (UnexpectedResponseException) {
+            // Only the first request matters here.
+        }
+
+        $this->assertInstanceOf(PeerPropertiesRequestV1::class, $sent[0]);
+        $sent[0]->withCorrelationId(1);
+        $buffer = new ReadBuffer($sent[0]->toStreamBuffer()->getContents());
+        $buffer->getUint16();
+        $buffer->getUint16();
+        $buffer->getUint32();
+        $this->assertSame(4, $buffer->getUint32());
+
+        $properties = [];
+        for ($i = 0; $i < 4; $i++) {
+            $key = (string) $buffer->getString();
+            $properties[$key] = $buffer->getString();
+        }
+        $this->assertSame('my-worker-1162', $properties['connection_name']);
+    }
+
+    public function testCreateOmitsEmptyConnectionNamePeerProperty(): void
+    {
+        // GitHub #1162: a non-empty connection name rides along as the
+        // connection_name peer property; empty sends nothing extra.
+        $sent = [];
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $message) use (&$sent): void {
+                $sent[] = $message;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturn(new SaslAuthenticateResponseV1());
+
+        try {
+            Connection::create(streamConnection: $streamConnection, connectionName: '');
+            $this->fail('Expected UnexpectedResponseException after the PeerProperties step');
+        } catch (UnexpectedResponseException) {
+            // Only the first request matters here.
+        }
+
+        $this->assertInstanceOf(PeerPropertiesRequestV1::class, $sent[0]);
+        $sent[0]->withCorrelationId(1);
+        $buffer = new ReadBuffer($sent[0]->toStreamBuffer()->getContents());
+        $buffer->getUint16();
+        $buffer->getUint16();
+        $buffer->getUint32();
+        $this->assertSame(3, $buffer->getUint32());
+
+        $properties = [];
+        for ($i = 0; $i < 3; $i++) {
+            $key = (string) $buffer->getString();
+            $properties[$key] = $buffer->getString();
+        }
+        $this->assertArrayNotHasKey('connection_name', $properties);
+    }
     public function testInstalledVersionFallsBackToUnknownWhenPackageIsNotInstalled(): void
     {
         $method = new ReflectionMethod(Connection::class, 'installedVersion');
