@@ -58,7 +58,7 @@ Batch publishing reduces network overhead and improves throughput significantly.
 
 ### Buffering with automatic flush by batch size
 
-When messages arrive one at a time, pass `batchSize` to `createProducer()` (#1165): `send()` then buffers and automatically publishes one batch when the buffer reaches that size. Call `flush()` to send a partial batch early; `waitForConfirms()` and `close()` flush first, and the other publish methods flush before sending so order is preserved. Publishing ids are assigned at flush time, like `sendBatch()`, and a failed flush keeps the buffer for a retry. Without `batchSize`, `send()` keeps its immediate behaviour. Super-stream producers are not buffered by this option.
+When messages arrive one at a time, pass `batchSize` to `createProducer()` (#1165): `send()` then buffers and automatically publishes one batch when the buffer reaches that size. Call `flush()` to send a partial batch early; `waitForConfirms()` and `close()` flush first, and the other publish methods flush before sending so order is preserved. Publishing ids are assigned at flush time, like `sendBatch()`, and a failed flush keeps the buffer for a retry. Without `batchSize`, `send()` keeps its immediate behaviour. Super-stream producers are not buffered by this option. Add `lingerSeconds` to also flush a buffer whose oldest message has waited that long (#1154): on the next `send()` the aged buffer goes out as its own batch first. Linger requires `batchSize` and is evaluated on `send()` calls only (there is no background timer).
 
 ### Sending a Compressed Batch
 

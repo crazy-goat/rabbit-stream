@@ -99,6 +99,42 @@ class PublishTest extends E2ETestCase
         $connection->close();
     }
 
+    public function testLingerFlushesAgedBufferOnNextSend(): void
+    {
+        // GitHub #1154: with batchSize + linger, a send() after the
+        // linger elapsed flushes the aged buffer as its own batch.
+        $connection = $this->connect();
+
+        $confirmedIds = [];
+        $producer = $connection->createProducer(
+            stream: $this->streamName,
+            onConfirm: function (ConfirmationStatus $status) use (&$confirmedIds): void {
+                if ($status->isConfirmed()) {
+                    $confirmedIds[] = $status->getPublishingId();
+                }
+            },
+            batchSize: 10,
+            lingerSeconds: 0.2,
+        );
+
+        $producer->send('aged');
+        $this->assertSame(0, $producer->getPendingConfirms());
+
+        usleep(250000);
+        $producer->send('fresh');
+        $this->assertSame(
+            1,
+            $producer->getPendingConfirms(),
+            'the aged message flushed on this send; the fresh one is buffered'
+        );
+
+        $producer->waitForConfirms(timeout: 5.0);
+        $this->assertSame([0, 1], $confirmedIds);
+
+        $producer->close();
+        $connection->close();
+    }
+
     public function testPublishMultipleMessages(): void
     {
         $connection = $this->connect();

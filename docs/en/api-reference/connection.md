@@ -1066,6 +1066,7 @@ public function createProducer(
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
     ?int $batchSize = null,
+    ?float $lingerSeconds = null,
 ): ProducerInterface
 ```
 
@@ -1080,6 +1081,7 @@ public function createProducer(
 | `$redeclareTimeout` | `float` | No | How long a publish keeps retrying `DeclarePublisher` after a `MetadataUpdate` dropped the publisher. Default: `Producer::DEFAULT_REDECLARE_TIMEOUT` (5.0 s). See [Producer::isStale()](producer.md#isstale). |
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). Must be `>= 0`. |
 | `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and no larger than a positive `$maxPendingConfirms`. |
+| `$lingerSeconds` | `?float` | No | Flush the buffered sends once the oldest buffered message is this many seconds old (#1154). Requires `$batchSize`; must be greater than 0 when set. |
 
 #### Return Value
 

@@ -124,6 +124,7 @@ class Producer implements ProducerInterface
 
     /** @var list<string> Messages buffered by send() until the batch size is reached or flush() runs (#1165). */
     private array $buffer = [];
+    private ?float $bufferedSince = null;
 
     /**
      * Cumulative number of unconfirmed publishes reported lost after a
@@ -188,6 +189,9 @@ class Producer implements ProducerInterface
      *                                 batch when the buffer fills (#1165). Null (the default) sends
      *                                 every message immediately. Must be at least 1 and, when
      *                                 $maxPendingConfirms is positive, no larger than it.
+     * @param float|null $lingerSeconds Flush the send() buffer once its oldest message is
+     *                                 this many seconds old (#1154). Requires $batchSize; must be
+     *                                 greater than 0 when set. Null (the default) disables it.
      * @param int|null $sequenceFloor Lowest broker sequence to continue above, or
      *                          null for none. Connection::createSuperStreamProducer()
      *                          passes the sequence a 1.x client stored under the old
@@ -223,12 +227,19 @@ class Producer implements ProducerInterface
         private readonly float $closeConfirmDrainTimeout = self::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         private readonly ?int $sequenceFloor = null,
         private readonly ?int $batchSize = null,
+        private readonly ?float $lingerSeconds = null,
     ) {
         if ($this->redeclareTimeout < 0) {
             throw new InvalidArgumentException('redeclareTimeout must be >= 0');
         }
         if ($this->closeConfirmDrainTimeout < 0) {
             throw new InvalidArgumentException('closeConfirmDrainTimeout must be >= 0');
+        }
+        if ($this->lingerSeconds !== null && $this->lingerSeconds <= 0) {
+            throw new InvalidArgumentException('lingerSeconds must be greater than 0');
+        }
+        if ($this->lingerSeconds !== null && $this->batchSize === null) {
+            throw new InvalidArgumentException('lingerSeconds requires batchSize to be set');
         }
         if ($this->batchSize !== null && $this->batchSize < 1) {
             throw new InvalidArgumentException('batchSize must be at least 1');
@@ -592,6 +603,19 @@ class Producer implements ProducerInterface
     {
         $this->assertNotClosed();
         if ($this->batchSize !== null) {
+            // Linger (#1154): a buffer older than the linger limit flushes as
+            // its own batch before the new message starts a fresh buffer.
+            // Evaluated on send() only - PHP has no background timer thread.
+            if ($this->buffer === []) {
+                $this->bufferedSince = microtime(true);
+            } elseif (
+                $this->lingerSeconds !== null
+                && $this->bufferedSince !== null
+                && microtime(true) - $this->bufferedSince >= $this->lingerSeconds
+            ) {
+                $this->flushBuffer($timeout);
+                $this->bufferedSince = microtime(true);
+            }
             $this->buffer[] = $message;
             if (count($this->buffer) >= $this->batchSize) {
                 $this->flushBuffer($timeout);
@@ -744,6 +768,7 @@ class Producer implements ProducerInterface
         $messages = $this->buffer;
         $this->sendBatchInternal($messages, $timeout);
         $this->buffer = [];
+        $this->bufferedSince = null;
     }
 
     /** @param string[] $messages */
