@@ -1092,6 +1092,23 @@ class ConnectionTest extends TestCase
         $this->assertInstanceOf(Producer::class, $producer);
     }
 
+    public function testCreateConsumerPassesPostFilter(): void
+    {
+        // GitHub #1155: createConsumer(postFilter:) reaches the Consumer.
+        $connection = $this->createConnectionWithMock($this->mockForConsumers());
+
+        $consumer = $connection->createConsumer(
+            'stream',
+            OffsetSpec::first(),
+            postFilter: static fn(): bool => false,
+        );
+
+        $reflection = new \ReflectionProperty(Consumer::class, 'postFilter');
+        $predicate = $reflection->getValue($consumer);
+        $this->assertInstanceOf(\Closure::class, $predicate);
+        $this->assertFalse($predicate(new \CrazyGoat\RabbitStream\Client\Message(0, 0)));
+    }
+
     public function testCreateProducerPassesBatchSize(): void
     {
         // GitHub #1165: createProducer(batchSize:) reaches the Producer.

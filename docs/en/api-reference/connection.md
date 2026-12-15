@@ -1139,6 +1139,7 @@ public function createConsumer(
     int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
     bool $verifyCrc = true,
     int $maxBufferSize = 1000,
+    ?callable $postFilter = null,
 ): ConsumerInterface
 ```
 
@@ -1159,6 +1160,7 @@ public function createConsumer(
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded. Default `32`, which is ample for real messages; a deeper frame is rejected with `DeserializationException`. Raise it only for a producer that legitimately nests deeper — each level costs a PHP stack frame. Because decoding is lazy, the limit is enforced by the accessor (`Message::getBody()`), not by `read()`. |
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
+| `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
 
 #### OffsetSpec Factory Methods
 
@@ -1303,6 +1305,7 @@ public function createSuperStreamConsumer(
     int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
     bool $verifyCrc = true,
     int $maxBufferSize = 1000,
+    ?callable $postFilter = null,
 ): SuperStreamConsumerInterface
 ```
 
@@ -1320,6 +1323,7 @@ public function createSuperStreamConsumer(
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded. Default `32`; a deeper frame is rejected with `DeserializationException`. Passed through to every partition's `Consumer`. |
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
+| `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
 
 #### Return Value
 

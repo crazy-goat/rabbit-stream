@@ -134,6 +134,7 @@ class Consumer implements ConsumerInterface
 
     /** Called with the subscription id once close() has run, so the owning Connection can reclaim it (#388). */
     private readonly ?\Closure $onClose;
+    private readonly ?\Closure $postFilter;
     private bool $closed = false;
 
     /**
@@ -209,6 +210,10 @@ class Consumer implements ConsumerInterface
      *                            only for a producer that legitimately nests deeper, and
      *                            keep in mind that a deeply nested frame costs one PHP
      *                            stack frame per level.
+     * @param callable|null $postFilter Optional client-side predicate called with each
+     *                            delivered Message before buffering (#1155). Returning false
+     *                            drops the message (broker filter already applied); dropped
+     *                            messages do not count as processed. Null keeps every message.
      * @param callable|null $onClose Called with the subscription id once close()
      *                            has run, so the owning Connection can reclaim it.
      * @param bool $verifyCrc Whether every delivered chunk's CRC-32 is verified
@@ -248,8 +253,10 @@ class Consumer implements ConsumerInterface
         private readonly int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         ?callable $onClose = null,
         private readonly bool $verifyCrc = true,
+        ?callable $postFilter = null,
     ) {
         $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
+        $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
         if ($this->maxBufferSize <= 0) {
             throw new InvalidArgumentException('maxBufferSize must be greater than 0');
         }
@@ -630,6 +637,9 @@ class Consumer implements ConsumerInterface
                                 continue;
                             }
                             $deliveryOffsetFilter = null;
+                        }
+                        if ($this->postFilter instanceof \Closure && !($this->postFilter)($message)) {
+                            continue;
                         }
                         $messagesToBuffer[] = $message;
                     }

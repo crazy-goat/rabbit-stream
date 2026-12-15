@@ -77,8 +77,11 @@ class ConsumerTest extends TestCase
      *     4: callable|null,
      * }
      */
-    private function makeConsumerWithHandlers(?OffsetSpec $offset = null, ?int $committedOffset = null): array
-    {
+    private function makeConsumerWithHandlers(
+        ?OffsetSpec $offset = null,
+        ?int $committedOffset = null,
+        ?callable $postFilter = null
+    ): array {
         $deliverCallback = null;
         $metadataHandler = null;
         $creditErrorHandler = null;
@@ -114,7 +117,8 @@ class ConsumerTest extends TestCase
             $connection,
             'test-stream',
             1,
-            $offset ?? OffsetSpec::first()
+            $offset ?? OffsetSpec::first(),
+            postFilter: $postFilter,
         );
 
         return [$connection, $consumer, $deliverCallback, $metadataHandler, $creditErrorHandler];
@@ -168,6 +172,41 @@ class ConsumerTest extends TestCase
             static fn(Message $message): int => $message->getOffset(),
             $consumer->read(timeout: 0.0)
         ));
+    }
+
+    public function testPostFilterDropsRejectedMessagesBeforeBuffering(): void
+    {
+        // GitHub #1155: the predicate runs in the delivery callback; rejected
+        // messages never reach drain()/read().
+        [, $consumer, $deliverCallback] = $this->makeConsumerWithHandlers(
+            postFilter: static fn(Message $message): bool => $message->getOffset() % 2 === 0,
+        );
+        $this->assertIsCallable($deliverCallback);
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m0', 'm1', 'm2', 'm3'], 0)));
+
+        $this->assertSame([0, 2], array_map(
+            static fn(Message $message): int => $message->getOffset(),
+            $consumer->drain()
+        ));
+        $this->assertSame([], $consumer->drain());
+    }
+
+    public function testPostFilterExceptionPropagatesAndBuffersNothing(): void
+    {
+        [, $consumer, $deliverCallback] = $this->makeConsumerWithHandlers(
+            postFilter: static function (Message $message): bool {
+                throw new \RuntimeException('predicate failed');
+            },
+        );
+        $this->assertIsCallable($deliverCallback);
+
+        try {
+            $deliverCallback($this->deliverOf($this->buildChunk(['m0'], 0)));
+            $this->fail('Expected the predicate exception to reach the caller');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('predicate failed', $exception->getMessage());
+        }
     }
 
     public function testNonAbsoluteOffsetSubscribeDoesNotFilterDeliveredMessages(): void

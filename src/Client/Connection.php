@@ -1687,6 +1687,9 @@ class Connection implements ConnectionInterface
      *                                 overshoot by the chunks in flight, not by a single chunk).
      *                                 Must be positive. See Consumer's constructor and class
      *                                 docblock for the full chunk-vs-message contract.
+     * @param callable|null $postFilter Optional client-side predicate called with each
+     *                                 delivered Message before buffering; returning false drops the
+     *                                 message. Null keeps every message (#1155).
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -1719,6 +1722,7 @@ class Connection implements ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
     ): ConsumerInterface {
         if (
             $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
@@ -1757,6 +1761,7 @@ class Connection implements ConnectionInterface
                 unset($this->consumers[$id]);
             },
             verifyCrc: $verifyCrc,
+            postFilter: $postFilter,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
@@ -1904,6 +1909,8 @@ class Connection implements ConnectionInterface
      *                                 partition's Consumer.
      * @param int $maxBufferSize Message-bound back-pressure ceiling, passed through
      *                                 to every partition's Consumer. Must be positive.
+     * @param callable|null $postFilter Client-side predicate passed through to every
+     *                                 partition Consumer (#1155).
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -1935,6 +1942,7 @@ class Connection implements ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
         if (
@@ -1963,6 +1971,7 @@ class Connection implements ConnectionInterface
             maxDecodeDepth: $maxDecodeDepth,
             verifyCrc: $verifyCrc,
             maxBufferSize: $maxBufferSize,
+            postFilter: $postFilter,
         ));
 
         /** @var array<string, ConsumerInterface> $consumers partition stream name => Consumer */
