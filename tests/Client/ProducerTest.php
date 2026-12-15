@@ -857,6 +857,51 @@ class ProducerTest extends TestCase
     }
 
 
+    public function testSendBatchCompressedRejectsNamedProducer(): void
+    {
+        // GitHub #1135 (decision 2026-12-15): the broker stores only the
+        // sub-batch lead id, so compressed batches cannot honour named-
+        // producer deduplication and are rejected before any frame.
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->method('request')
+            ->willReturnCallback(function (object $request): object {
+                if ($request instanceof \CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1) {
+                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 1,
+                        'sequence' => 0,
+                    ]);
+                }
+                return new \stdClass();
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, name: 'dedup-producer');
+        $connection->expects($this->never())->method('sendMessage');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('sendBatchCompressed() cannot be used on a named producer');
+        $producer->sendBatchCompressed(['a', 'b']);
+    }
+
+    public function testSendBatchCompressedRejectsNamedProducerEvenWhenEmpty(): void
+    {
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->method('request')
+            ->willReturnCallback(function (object $request): object {
+                if ($request instanceof \CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1) {
+                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 1,
+                        'sequence' => 0,
+                    ]);
+                }
+                return new \stdClass();
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, name: 'dedup-producer');
+
+        $this->expectException(InvalidArgumentException::class);
+        $producer->sendBatchCompressed([]);
+    }
+
     public function testSendBatchCompressedAcceptsExactly65535Records(): void
     {
         $connection = $this->createProducerStreamConnectionMock();

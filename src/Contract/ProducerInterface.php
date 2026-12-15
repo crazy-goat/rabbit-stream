@@ -69,7 +69,9 @@ interface ProducerInterface
      * @throws InvalidArgumentException If the serialized compressed request exceeds the
      *                           frame size limit, ext-zlib is not loaded, the batch holds
      *                           more than 65535 messages, its uncompressed records exceed
-     *                           32 MiB, or it is larger than a positive maxPendingConfirms.
+     *                           32 MiB, it is larger than a positive maxPendingConfirms, or the
+     *                           producer is named (compressed batches would silently weaken
+     *                           deduplication, #1135).
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
      * @throws ClosedProducerException If the producer is already closed.

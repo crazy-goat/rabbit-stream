@@ -229,7 +229,7 @@ public function sendBatchCompressed(array $messages, ?float $timeout = null): vo
 
 - `ConnectionException` - If the socket is not connected or the write/read fails
 - `DeserializationException` - If a response or server-push frame read while draining back-pressure cannot be deserialized
-- `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed 32 MiB (33 554 432 bytes), or the batch exceeds a positive `maxPendingConfirms` limit
+- `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed 32 MiB (33 554 432 bytes), the batch exceeds a positive `maxPendingConfirms` limit, or the producer is named (the broker stores only the sub-batch lead id, so deduplication would silently cover only the first message of each batch; use `sendBatch()` for a named producer) (#1135)
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
 - `ClosedProducerException` - If the producer is already closed
