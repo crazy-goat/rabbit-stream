@@ -28,6 +28,8 @@ class Connection
         ?AddressResolverInterface $addressResolver = null,
         ?ReconnectSettings $reconnect = null,
         ?SaslMechanismEnum $saslMechanism = null,
+        int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+        int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
     ): self;
     
     // Stream management
@@ -137,6 +139,8 @@ public static function create(
     ?AddressResolverInterface $addressResolver = null,
     ?ReconnectSettings $reconnect = null,
     ?SaslMechanismEnum $saslMechanism = null,
+    int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+    int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
 ): self
 ```
 
@@ -160,6 +164,8 @@ public static function create(
 | `$initialFrameMax` | `?int` | No | Maximum frame size in bytes the client allows on frames it sends **before `Open` completes**. Mirrors the broker's `stream.initial_frame_max` (RabbitMQ 4.3 caps incoming frames at 8192 bytes until Open, regardless of the value later negotiated at Tune). Default: `null`, which applies `StreamConnection::DEFAULT_INITIAL_FRAME_SIZE` (8192). The value is applied to the connection — including a supplied `$streamConnection` — and overrides any pre-Open cap already set on it. Pass `initialFrameMax` to choose a different value, or `0` to disable the client-side pre-Open check. |
 | `$addressResolver` | `?AddressResolverInterface` | No | Maps the address the caller names to the address this connection dials — see [Address resolver](#address-resolver). Called once, before the socket opens; `null` (default) dials `$host:$port` unchanged. Ignored when `$streamConnection` is supplied (that connection owns its address). The resolver runs with `$host` and `$port` and returns `[$dialHost, $dialPort]`. |
 | `$saslMechanism` | `?SaslMechanismEnum` | No | SASL mechanism to authenticate with. `null` (default) keeps `SaslMechanismEnum::PLAIN` with `$user`/`$password`. `SaslMechanismEnum::EXTERNAL` sends an empty SASL response and the broker derives the user from the TLS client certificate, so `$user`/`$password` are ignored; selecting it without a `TlsConfig` (when this call dials itself) throws `InvalidArgumentException` before the socket opens. See [Security and TLS](../guide/security-and-tls.md#authentication). |
+| `$maxPublishers` | `int` | No | Maximum simultaneous live publishers on this connection, between 1 and `Connection::MAX_CONCURRENT_PUBLISHERS` (256, the default). Creating a publisher beyond the cap throws `InvalidArgumentException` before any frame is sent; super-stream partition producers count as they open lazily. See [Publisher and subscription ids are a per-connection resource](#publisher-and-subscription-ids-are-a-per-connection-resource) (#1160). |
+| `$maxSubscribers` | `int` | No | Maximum simultaneous live consumers on this connection, between 1 and `Connection::MAX_CONCURRENT_SUBSCRIPTIONS` (256, the default); same failure mode as `$maxPublishers`. A super-stream consumer is checked for its whole partition set before any partition subscribes. |
 | `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
@@ -1032,6 +1038,8 @@ from landing on a fresh one that shares its id.
 Creating a 257th *simultaneous* producer (or consumer) throws
 `ConnectionException` naming the exhausted pool: close what you no longer need,
 or open another connection.
+
+The caps can be lowered per connection with `Connection::create(maxPublishers: ..., maxSubscribers: ...)` (#1160). Values must be between 1 and 256; creating beyond a configured cap throws `InvalidArgumentException` naming the cap, before any frame is sent. Super-stream partition producers count against `$maxPublishers` as they open lazily on first publish, while a super-stream consumer is checked for its whole partition set against `$maxSubscribers` before any partition subscribes.
 
 ```php
 foreach ($workUnits as $unit) {

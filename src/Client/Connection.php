@@ -119,6 +119,8 @@ class Connection implements ConnectionInterface
         private readonly LoggerInterface $logger,
         private readonly ?string $advertisedHost = null,
         private readonly ?int $advertisedPort = null,
+        private readonly int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+        private readonly int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
     ) {
     }
 
@@ -177,6 +179,14 @@ class Connection implements ConnectionInterface
      *                                 peer name stays $host unless $tls sets its own; see
      *                                 {@see dialTlsConfig()}. An exception it throws propagates to
      *                                 the caller unchanged, before the socket is opened.
+     * @param int $maxPublishers Maximum simultaneous live publishers on this connection,
+     *                                 between 1 and MAX_CONCURRENT_PUBLISHERS. Creating a publisher
+     *                                 beyond the cap throws InvalidArgumentException before any frame
+     *                                 is sent; super-stream partition producers count as they open
+     *                                 lazily (#1160).
+     * @param int $maxSubscribers Maximum simultaneous live consumers on this connection,
+     *                                 between 1 and MAX_CONCURRENT_SUBSCRIPTIONS; same failure
+     *                                 mode as $maxPublishers.
      * @param SaslMechanismEnum|null $saslMechanism SASL mechanism to authenticate with;
      *                                 null (the default) keeps PLAIN with $user/$password.
      *                                 EXTERNAL sends an empty SASL response and the broker derives
@@ -207,7 +217,8 @@ class Connection implements ConnectionInterface
      * @return self A fully established and authenticated connection.
      * @throws InvalidArgumentException If $requestedFrameMax, $requestedHeartbeat,
      *                                 $maxDeliverFrameSize or $initialFrameMax is negative,
-     *                                 $socketTimeout is not greater than 0, or $addressResolver
+     *                                 $socketTimeout is not greater than 0, $maxPublishers or
+     *                                 $maxSubscribers is outside its 1..256 range, or $addressResolver
      *                                 returns something other than a non-empty host and a port
      *                                 between 1 and 65535.
      * @throws ConnectionException If the TCP connection cannot be established, or a read
@@ -242,6 +253,8 @@ class Connection implements ConnectionInterface
         ?AddressResolverInterface $addressResolver = null,
         ?ReconnectSettings $reconnect = null,
         ?SaslMechanismEnum $saslMechanism = null,
+        int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+        int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
     ): self {
         $mechanism = $saslMechanism ?? SaslMechanismEnum::PLAIN;
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
@@ -258,6 +271,18 @@ class Connection implements ConnectionInterface
         }
         if ($initialFrameMax !== null && $initialFrameMax < 0) {
             throw new InvalidArgumentException('initialFrameMax must not be negative');
+        }
+        if ($maxPublishers < 1 || $maxPublishers > self::MAX_CONCURRENT_PUBLISHERS) {
+            throw new InvalidArgumentException(sprintf(
+                'maxPublishers must be between 1 and %d',
+                self::MAX_CONCURRENT_PUBLISHERS
+            ));
+        }
+        if ($maxSubscribers < 1 || $maxSubscribers > self::MAX_CONCURRENT_SUBSCRIPTIONS) {
+            throw new InvalidArgumentException(sprintf(
+                'maxSubscribers must be between 1 and %d',
+                self::MAX_CONCURRENT_SUBSCRIPTIONS
+            ));
         }
 
         $logger ??= new NullLogger();
@@ -299,6 +324,8 @@ class Connection implements ConnectionInterface
             $logger,
             $openResponse->getAdvertisedHost(),
             $openResponse->getAdvertisedPort(),
+            $maxPublishers,
+            $maxSubscribers,
         );
 
         // Opt-in automatic reconnect (#916): the handler redials this very
@@ -1428,7 +1455,8 @@ class Connection implements ConnectionInterface
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all MAX_CONCURRENT_PUBLISHERS publisher ids are in use.
-     * @throws InvalidArgumentException If $redeclareTimeout or
+     * @throws InvalidArgumentException If the connection already has maxPublishers live
+     *                                 publishers, $redeclareTimeout or
      *                                 $closeConfirmDrainTimeout is negative, $name is longer
      *                                 than 255 bytes, or the serialized DeclarePublisher
      *                                 request exceeds the negotiated outgoing frame size.
@@ -1476,6 +1504,17 @@ class Connection implements ConnectionInterface
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $sequenceFloor = null,
     ): Producer {
+        if (
+            $this->maxPublishers < self::MAX_CONCURRENT_PUBLISHERS
+            && count($this->producers) >= $this->maxPublishers
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot create a publisher: this connection already has %d live publishers (maxPublishers = %d). ' .
+                'Close a producer you no longer need, or open another connection',
+                count($this->producers),
+                $this->maxPublishers
+            ));
+        }
         $publisherId = $this->allocateId(
             $this->publisherIdCursor,
             $this->producers,
@@ -1622,7 +1661,8 @@ class Connection implements ConnectionInterface
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all MAX_CONCURRENT_SUBSCRIPTIONS subscription ids are in
      *                                 use.
-     * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit is
+     * @throws InvalidArgumentException If the connection already has maxSubscribers live
+     *                                 consumers, $maxBufferSize is not positive, $initialCredit is
      *                                 outside 1..Consumer::MAX_CREDIT, $creditWindowBytes is
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
@@ -1649,6 +1689,18 @@ class Connection implements ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
     ): ConsumerInterface {
+        if (
+            $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
+            && count($this->consumers) >= $this->maxSubscribers
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot create a consumer: this connection ' .
+                'already has %d live consumers (maxSubscribers = %d). ' .
+                'Close a consumer you no longer need, or open another connection',
+                count($this->consumers),
+                $this->maxSubscribers
+            ));
+        }
         $subscriptionId = $this->allocateId(
             $this->subscriptionIdCursor,
             $this->consumers,
@@ -1830,7 +1882,8 @@ class Connection implements ConnectionInterface
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all MAX_CONCURRENT_SUBSCRIPTIONS subscription ids are in
      *                                 use.
-     * @throws InvalidArgumentException If a Consumer argument is out of range
+     * @throws InvalidArgumentException If the connection would exceed maxSubscribers live
+     *                                 consumers (counting every partition), or a Consumer argument is out of range
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
@@ -1853,6 +1906,19 @@ class Connection implements ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
+        if (
+            $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
+            && count($this->consumers) + count($partitions) > $this->maxSubscribers
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot create a super-stream consumer: it needs %d subscriptions but this connection ' .
+                'already has %d live consumers (maxSubscribers = %d). ' .
+                'Close a consumer you no longer need, or open another connection',
+                count($partitions),
+                count($this->consumers),
+                $this->maxSubscribers
+            ));
+        }
 
         $makeConsumer = (fn(string $partition): ConsumerInterface => $this->createConsumer(
             $partition,

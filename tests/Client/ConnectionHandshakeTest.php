@@ -576,6 +576,8 @@ class ConnectionHandshakeTest extends TestCase
             'maxDeliverFrameSize' => ['maxDeliverFrameSize', 'maxDeliverFrameSize must not be negative'],
             'socketTimeout' => ['socketTimeout', 'socketTimeout must be greater than 0'],
             'initialFrameMax' => ['initialFrameMax', 'initialFrameMax must not be negative'],
+            'maxPublishers zero' => ['maxPublishers', 'maxPublishers must be between 1 and 256'],
+            'maxSubscribers above maximum' => ['maxSubscribers', 'maxSubscribers must be between 1 and 256'],
         ];
     }
 
@@ -616,6 +618,14 @@ class ConnectionHandshakeTest extends TestCase
                 'socketTimeout' => Connection::create(
                     streamConnection: $streamConnection,
                     socketTimeout: 0.0,
+                ),
+                'maxPublishers' => Connection::create(
+                    streamConnection: $streamConnection,
+                    maxPublishers: 0,
+                ),
+                'maxSubscribers' => Connection::create(
+                    streamConnection: $streamConnection,
+                    maxSubscribers: 257,
                 ),
                 'initialFrameMax' => Connection::create(
                     streamConnection: $streamConnection,
