@@ -192,7 +192,7 @@ class Connection implements ConnectionInterface
      *                                 UI connection details). Null or empty sends nothing (#1162).
      * @param SaslMechanismEnum|null $saslMechanism SASL mechanism to authenticate with;
      *                                 null (the default) keeps PLAIN with $user/$password.
-     *                                 EXTERNAL sends an empty SASL response and the broker derives
+     *                                 EXTERNAL and ANONYMOUS send an empty SASL response; the broker derives
      *                                 the user from the TLS client certificate, so $user/$password
      *                                 are ignored; it requires $tls (with a client certificate)
      *                                 when this call dials itself (#1153).
@@ -376,7 +376,8 @@ class Connection implements ConnectionInterface
      * @param LoggerInterface $logger Logger for the version-exchange record.
      * @param string $user SASL username.
      * @param string $password SASL password.
-     * @param SaslMechanismEnum $mechanism Mechanism selected in create(); EXTERNAL ignores $user/$password.
+     * @param SaslMechanismEnum $mechanism Mechanism selected in create(); EXTERNAL and
+     *                                 ANONYMOUS ignore $user/$password.
      * @param string|null $connectionName Sent as the connection_name peer property when non-empty.
      * @param string $vhost Virtual host to open.
      * @param int|null $requestedFrameMax Requested control-frame max in bytes.
@@ -452,8 +453,8 @@ class Connection implements ConnectionInterface
         // 3. SaslAuthenticate
         $streamConnection->sendMessage(new SaslAuthenticateRequestV1(
             $mechanism->value,
-            $mechanism === SaslMechanismEnum::EXTERNAL ? '' : $user,
-            $mechanism === SaslMechanismEnum::EXTERNAL ? '' : $password
+            $mechanism === SaslMechanismEnum::PLAIN ? $user : '',
+            $mechanism === SaslMechanismEnum::PLAIN ? $password : ''
         ));
         $authResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$authResponse instanceof SaslAuthenticateResponseV1) {

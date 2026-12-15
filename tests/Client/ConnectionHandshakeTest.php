@@ -267,6 +267,61 @@ class ConnectionHandshakeTest extends TestCase
 
         Connection::create(saslMechanism: SaslMechanismEnum::EXTERNAL);
     }
+    public function testAnonymousMechanismCompletesHandshakeWithEmptyCredentials(): void
+    {
+        // GitHub #1163: ANONYMOUS needs no TLS and sends no credentials.
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['ANONYMOUS']),
+                new SaslAuthenticateResponseV1(),
+                new TuneRequestV1(131072, 60),
+                new OpenResponseV1(),
+                $this->commandVersionsResponse(),
+            );
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::ANONYMOUS,
+        );
+
+        $this->assertInstanceOf(Connection::class, $connection);
+        $auth = null;
+        foreach ($capturedRequests as $captured) {
+            if ($captured instanceof SaslAuthenticateRequestV1) {
+                $auth = $captured;
+            }
+        }
+        $this->assertNotNull($auth);
+        $this->assertSame('ANONYMOUS', $auth->toArray()['mechanism']);
+        $this->assertSame('', $auth->toArray()['username']);
+
+        unset($connection);
+    }
+
+    public function testCreateThrowsWhenAnonymousMechanismNotSupported(): void
+    {
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['PLAIN']),
+            );
+
+        $this->expectException(AuthenticationException::class);
+        $this->expectExceptionMessage('ANONYMOUS SASL mechanism not supported by server');
+
+        Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::ANONYMOUS,
+        );
+    }
     public function testCreateThrowsOnUnexpectedSaslHandshakeResponse(): void
     {
         $streamConnection = $this->createMock(StreamConnection::class);
