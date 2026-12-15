@@ -1341,7 +1341,15 @@ class Connection implements ConnectionInterface
                 throw UnexpectedResponseException::create(CloseResponseV1::class, $response);
             }
         } finally {
-            $this->streamConnection->close();
+            // A throwing connection-lost handler inside the socket close must
+            // never replace an in-flight Close exchange exception (#979, #1115).
+            try {
+                $this->streamConnection->close();
+            } catch (\Throwable $e) {
+                $this->logger->warning('Failed to close the underlying stream connection during connection close', [
+                    'exception' => $e,
+                ]);
+            }
         }
     }
 
