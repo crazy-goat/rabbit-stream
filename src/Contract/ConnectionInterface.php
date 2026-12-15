@@ -357,6 +357,9 @@ interface ConnectionInterface
      * @param int|null $batchSize Buffer send() messages and auto-flush one batch when the
      *                                 buffer reaches this size (#1165). Null (the default) sends
      *                                 immediately. Must be at least 1 and no larger than a positive
+     *                                 $maxPendingConfirms.
+     * @param float|null $lingerSeconds Flush the buffered sends once the oldest buffered
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults to
      *                                 Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
@@ -385,6 +388,7 @@ interface ConnectionInterface
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): ProducerInterface;
 
     /**

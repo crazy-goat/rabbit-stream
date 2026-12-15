@@ -509,6 +509,61 @@ class ProducerTest extends TestCase
         new Producer($connection, 'test-stream', 1, maxPendingConfirms: 3, batchSize: 5);
     }
 
+    public function testLingerFlushesAgedBufferOnNextSend(): void
+    {
+        // GitHub #1154: when the buffer is older than the linger limit,
+        // the next send() flushes it as its own batch first.
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames): void {
+                if ($request instanceof PublishRequestV1) {
+                    $frames[] = $request;
+                }
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 10, lingerSeconds: 60.0);
+        $producer->send('m0');
+        $this->assertCount(0, $frames);
+
+        (new \ReflectionProperty($producer, 'bufferedSince'))
+            ->setValue($producer, microtime(true) - 3600);
+        $producer->send('m1');
+
+        $this->assertCount(1, $frames, 'the aged buffer must flush on the next send');
+        $this->assertSame(1, $producer->getPendingConfirms());
+        $first = $frames[0]->toArray()['messages'];
+        $this->assertIsArray($first);
+        $this->assertIsArray($first[0]);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('m0'), $first[0]['data']);
+
+        $producer->send('m2');
+        $this->assertCount(1, $frames, 'the fresh buffer is not aged yet');
+        $producer->flush();
+        $this->assertCount(2, $frames);
+        $second = $frames[1]->toArray()['messages'];
+        $this->assertIsArray($second);
+        $this->assertCount(2, $second);
+    }
+
+    public function testLingerRequiresBatchSize(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('lingerSeconds requires batchSize to be set');
+        new Producer($connection, 'test-stream', 1, lingerSeconds: 1.0);
+    }
+
+    public function testLingerMustBePositive(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('lingerSeconds must be greater than 0');
+        new Producer($connection, 'test-stream', 1, batchSize: 2, lingerSeconds: 0.0);
+    }
+
     public function testSendBatchCompressedAcceptsOptionalWriteTimeout(): void
     {
         $connection = $this->createProducerStreamConnectionMock();

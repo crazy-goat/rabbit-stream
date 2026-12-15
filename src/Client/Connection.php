@@ -1474,9 +1474,13 @@ class Connection implements ConnectionInterface
      *                                 buffer reaches this size (#1165). Null (the default) sends
      *                                 immediately. Must be at least 1 and no larger than a positive
      *                                 $maxPendingConfirms.
+     * @param float|null $lingerSeconds Flush the buffered sends once the oldest buffered
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults
      *                                 to Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT.
+     * @param float|null $lingerSeconds Time-based flush: flush the send() buffer once its oldest
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @return ProducerInterface A declared producer whose publisher id stays reserved by
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -1502,6 +1506,7 @@ class Connection implements ConnectionInterface
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): ProducerInterface {
         return $this->newProducer(
             $stream,
@@ -1511,7 +1516,8 @@ class Connection implements ConnectionInterface
             $redeclareTimeout,
             $closeConfirmDrainTimeout,
             null,
-            $batchSize
+            $batchSize,
+            $lingerSeconds
         );
     }
 
@@ -1533,6 +1539,7 @@ class Connection implements ConnectionInterface
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $sequenceFloor = null,
         ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): Producer {
         if (
             $this->maxPublishers < self::MAX_CONCURRENT_PUBLISHERS
@@ -1566,6 +1573,7 @@ class Connection implements ConnectionInterface
             closeConfirmDrainTimeout: $closeConfirmDrainTimeout,
             sequenceFloor: $sequenceFloor,
             batchSize: $batchSize,
+            lingerSeconds: $lingerSeconds,
         );
         $this->producers[$publisherId] = $producer;
         return $producer;
