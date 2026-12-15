@@ -95,7 +95,7 @@ class StreamConnection
      * such as a ConsumerUpdate query). Consumed only by the matching
      * correlation ID in request().
      *
-     * @var list<array{correlationId: int, result: object|ProtocolException}>
+     * @var list<array{correlationId: int, result: object|ProtocolException|DeserializationException}>
      */
     private array $pendingResponses = [];
     private bool $running = false;
@@ -1583,7 +1583,11 @@ class StreamConnection
 
             try {
                 $result = $this->serializer->deserialize($payload);
-            } catch (ProtocolException $exception) {
+            } catch (ProtocolException | DeserializationException $exception) {
+                // A malformed reply belongs to its correlation id, not to the caller
+                // whose read loop happened to read it: parking it like a protocol
+                // error lets a nested request keep waiting for its own reply and
+                // fails the request the frame belongs to (GitHub #1060).
                 if ($correlationId === null) {
                     throw $exception;
                 }
@@ -1600,7 +1604,9 @@ class StreamConnection
                 // keep reading. Credit errors (0x8009) never reach this point:
                 // dispatchServerPush() handles them first.
                 $this->logger->warning('Unsolicited response received while awaiting correlated reply', [
-                    'response' => $result instanceof ProtocolException ? 'error' : $result::class,
+                    'response' => $result instanceof ProtocolException || $result instanceof DeserializationException
+                        ? 'error'
+                        : $result::class,
                 ]);
                 continue;
             }
@@ -1655,7 +1661,7 @@ class StreamConnection
      */
     private function unwrapPendingResponse(object $result): object
     {
-        if ($result instanceof ProtocolException) {
+        if ($result instanceof ProtocolException || $result instanceof DeserializationException) {
             throw $result;
         }
         return $result;
@@ -1664,7 +1670,7 @@ class StreamConnection
     /**
      * Remove and return a parked response. It mutates $pendingResponses.
      *
-     * @return array{correlationId: int, result: object|ProtocolException}|null
+     * @return array{correlationId: int, result: object|ProtocolException|DeserializationException}|null
      * @phpstan-impure
      */
     private function takePendingResponse(int $correlationId): ?array

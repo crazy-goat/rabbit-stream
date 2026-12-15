@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
@@ -4182,6 +4183,42 @@ class StreamConnectionTest extends TestCase
         fclose($clientSocket);
     }
 
+    public function testNestedRequestParksMalformedOuterReplyUntilItsOwnerReadsIt(): void
+    {
+        // GitHub #1060: the nested request (correlation 2) must not fail on the
+        // malformed reply of the outer request (correlation 1); the error is
+        // parked for the outer request, which is the caller that receives it.
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+
+        fwrite($serverSocket, $this->buildFrame(0x001a, 1, pack('N', 9) . pack('C', 1) . pack('C', 1)));
+        // Malformed outer reply: correlation id 1 with no response code after it.
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1)));
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 2) . pack('n', 1)));
+
+        $nested = null;
+        $connection->registerConsumerUpdateHandler(
+            1,
+            function () use ($connection, &$nested): OffsetSpec {
+                $nested = $connection->request(new CreateRequestV1('nested'), 1.0);
+                return OffsetSpec::offset(42);
+            }
+        );
+
+        try {
+            $connection->request(new CreateRequestV1('outer'), 1.0);
+            self::fail('Expected the outer request to receive the deserialization error');
+        } catch (DeserializationException) {
+            // Expected: the malformed reply belongs to the outer request.
+        }
+
+        self::assertInstanceOf(CreateResponseV1::class, $nested);
+        self::assertSame(2, $nested->getCorrelationId());
+
+        fclose($serverSocket);
+        fclose($clientSocket);
+    }
     public function testAbandonedCorrelationIdsAreClearedByClose(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
