@@ -220,7 +220,8 @@ $connection = Connection::create(
 - **TLS:** the resolver changes the address that is dialed, not the name the
   certificate must be issued for. When it changes the host and `TlsConfig` does
   not set `peerName`, the caller's host stays the TLS peer name (and the SNI
-  value), so a certificate issued for the name the caller used still verifies.
+  value), so a certificate issued for the name the caller used still verifies; an
+  IP-literal peer name is never sent as SNI (RFC 6066), verification still uses it.
   An explicit `TlsConfig::peerName` always wins. See
   [Security and TLS](../guide/security-and-tls.md).
 - **Advertised address:** after the handshake, `getAdvertisedHost()` and

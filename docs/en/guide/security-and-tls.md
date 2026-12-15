@@ -65,7 +65,7 @@ With TLS 1.3, `connect()` can succeed when the broker rejects the client certifi
 | `localCert` | `null` | Client certificate for mutual TLS. |
 | `localPk` | `null` | Private key of the client certificate. |
 | `passphrase` | `null` | Passphrase of the private key. Read it with `getPassphrase()`. |
-| `peerName` | `null` | Host name for the SNI extension and for the certificate name check. Set it when the host is an IP address. |
+| `peerName` | `null` | Host name for the SNI extension and for the certificate name check. Set it when the host is an IP address; an IP-literal peer name is verified against but never sent as SNI. |
 | `verifyPeer` | `true` | Check the broker certificate. |
 | `verifyPeerName` | `true` | Check that the certificate matches the host name. |
 
@@ -73,7 +73,7 @@ The passphrase is a private property. `getPassphrase()` returns it. The passphra
 
 Verification is on by default. Set `verifyPeer` and `verifyPeerName` to `false` only for a local test broker with a self-signed certificate. Do not do this in production.
 
-When the host is an IP address and `peerName` is not set, the client sends no SNI host name. Set `peerName` to send a host name. (Tested: `tests/Client/TlsSniTest.php`.)
+When the effective peer name is an IP address - the host, an explicitly set `peerName`, or the caller host an address resolver mapped from - the client sends no SNI host name, because an IP literal is not a valid SNI HostName (RFC 6066 section 3); the certificate check still uses the peer name. Set `peerName` to a host name to send one. (Tested: `tests/Client/TlsSniTest.php`.)
 
 When an [address resolver](connection-lifecycle.md#load-balancers-the-address-resolver-and-the-advertised-address) changes the host that is dialed, the caller's host stays the peer name (and the SNI value) unless `peerName` sets another one, so a certificate issued for the name the caller used still verifies. An explicit `peerName` always wins.
 

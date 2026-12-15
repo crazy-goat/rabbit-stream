@@ -763,7 +763,8 @@ class Connection implements ConnectionInterface
      * peer name, which defaults to the host it dials — the resolved one. When
      * the resolver changes the host and the caller did not choose a peer name,
      * the caller's host therefore becomes the peer name (and, as with an
-     * explicit TlsConfig::$peerName, the SNI value — GitHub #929), so a
+     * explicit TlsConfig::$peerName, the SNI value — GitHub #929; when that name
+     * is an IP literal no SNI is sent at all, GitHub #1127), so a
      * certificate issued for the name the caller asked for still verifies.
      *
      * @param TlsConfig|null $tls Caller's TLS options, or `null` for plaintext.

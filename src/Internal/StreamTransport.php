@@ -346,9 +346,13 @@ final class StreamTransport
         $options = [];
         if ($tls instanceof TlsConfig) {
             $options = $tls->toStreamContext();
-            // RFC 6066 section 3: an IP literal is not a HostName, so no SNI for an IP host.
-            // A peerName still sets the SNI value, so SNI stays on for it (GitHub #929).
-            if ($tls->peerName === null && self::isIpLiteral($host)) {
+            // RFC 6066 section 3: an IP literal is not a HostName, so SNI is off
+            // whenever the effective peer name (an explicit peerName, else the host)
+            // is an IP literal - including a peer name the address resolver path
+            // derived from an IP caller host (GitHub #929, #1127). A host-name
+            // peerName still sets the SNI value. Verification still uses the
+            // peer name; disabling SNI does not weaken it.
+            if (self::isIpLiteral($tls->peerName ?? $host)) {
                 $options['ssl']['SNI_enabled'] = false;
             }
         }
