@@ -76,6 +76,29 @@ class ResolveOffsetSpecE2ETest extends E2ETestCase
         }
     }
 
+    public function testResolveOnEmptyStream(): void
+    {
+        $connection = $this->createConnection();
+        $stream = 'test-resolve-empty-stream-' . uniqid();
+        $connection->createStream($stream);
+
+        try {
+            // A stream with no messages: the stats report -1 for the chunk ids,
+            // while ResolveOffsetSpec answers 0, the next offset to be written.
+            $stats = $connection->getStreamStats($stream);
+            $this->assertSame(-1, $stats['first_chunk_id']);
+            $this->assertSame(-1, $stats['last_chunk_id']);
+
+            $this->assertSame(0, $connection->resolveOffsetSpec($stream, OffsetSpec::first()));
+            $this->assertSame(0, $connection->resolveOffsetSpec($stream, OffsetSpec::last()));
+            $this->assertSame(0, $connection->resolveOffsetSpec($stream, OffsetSpec::next()));
+            $this->assertSame(0, $connection->resolveOffsetSpec($stream, OffsetSpec::offset(0)));
+        } finally {
+            $connection->deleteStream($stream);
+            $connection->close();
+        }
+    }
+
     public function testResolveOffsetAndTimestamp(): void
     {
         $connection = $this->createConnection();
