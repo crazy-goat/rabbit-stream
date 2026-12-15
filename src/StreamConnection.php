@@ -116,6 +116,8 @@ class StreamConnection
     private array $publisherCallbacks = [];
     /** @var array<int, callable(string): void> */
     private array $connectionLostHandlers = [];
+    /** @var null|callable(string): void */
+    private $connectionLostObserver;
     /** @var array<int, callable> */
     private array $subscriberCallbacks = [];
     /** @var array<int, callable> */
@@ -986,6 +988,18 @@ class StreamConnection
         $this->connectionLostHandlers[$handlerId] = $handler;
     }
 
+    /**
+     * Register (or clear) a connection-lost observer (#1156 metrics). Unlike
+     * the per-id handlers it survives losses, runs even when no handler is
+     * registered, and its exceptions are logged and never propagated.
+     *
+     * @param null|callable(string): void $observer Receives the loss reason.
+     */
+    public function setConnectionLostObserver(?callable $observer): void
+    {
+        $this->connectionLostObserver = $observer;
+    }
+
     /** Remove a connection-loss handler registered for a producer. */
     public function unregisterConnectionLostHandler(int $handlerId): void
     {
@@ -1000,6 +1014,16 @@ class StreamConnection
      */
     private function notifyConnectionLost(string $reason): void
     {
+        // Metrics observer (#1156): runs even with no handlers, never propagates.
+        if ($this->connectionLostObserver !== null) {
+            try {
+                ($this->connectionLostObserver)($reason);
+            } catch (\Throwable $exception) {
+                $this->logger->error('Connection-lost observer failed', [
+                    'exception' => $exception,
+                ]);
+            }
+        }
         if ($this->connectionLostHandlers === []) {
             return;
         }

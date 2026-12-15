@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
 use CrazyGoat\RabbitStream\Contract\ConnectionInterface;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
@@ -107,6 +108,7 @@ class Connection implements ConnectionInterface
 
     /** @var array<int, Consumer> Live consumers, keyed by subscription id — also the id allocation map */
     private array $consumers = [];
+    private ?MetricsCollectorInterface $metricsCollector = null;
 
     /** @var array<int, \WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
     private array $superStreamProducers = [];
@@ -331,6 +333,17 @@ class Connection implements ConnectionInterface
             $openResponse->getAdvertisedPort(),
             $maxPublishers,
             $maxSubscribers,
+        );
+        // Metrics (#1156): a weak observer so the StreamConnection does not
+        // keep this Connection alive through the closure.
+        $connectionRef = \WeakReference::create($connection);
+        $streamConnection->setConnectionLostObserver(
+            static function (string $reason) use ($connectionRef): void {
+                $target = $connectionRef->get();
+                if ($target !== null) {
+                    $target->notifyMetricsConnectionLost($reason);
+                }
+            }
         );
 
         // Opt-in automatic reconnect (#916): the handler redials this very
@@ -612,6 +625,54 @@ class Connection implements ConnectionInterface
      * @throws UnexpectedResponseException If a handshake step receives an unexpected response.
      * @throws TimeoutException If a handshake write does not complete within the socket timeout.
      */
+    /**
+     * Set (or clear) the metrics collector for this connection (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     *
+     * The collector is propagated to every producer and consumer this
+     * connection has already created and to those created later (including
+     * super-stream partitions). Calls are synchronous; a throwing collector
+     * is caught and logged and never changes publish/consume behaviour.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+    {
+        $this->metricsCollector = $collector;
+        foreach ($this->producers as $producer) {
+            $producer->setMetricsCollector($collector);
+        }
+        foreach ($this->consumers as $consumer) {
+            $consumer->setMetricsCollector($collector);
+        }
+    }
+
+    private function notifyMetricsConnectionLost(string $reason): void
+    {
+        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+            return;
+        }
+        try {
+            $this->metricsCollector->connectionLost($reason);
+        } catch (\Throwable $exception) {
+            $this->logger->error('Metrics collector failed on connectionLost', [
+                'exception' => $exception,
+            ]);
+        }
+    }
+
+    private function notifyMetricsReconnected(): void
+    {
+        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+            return;
+        }
+        try {
+            $this->metricsCollector->connectionReconnected();
+        } catch (\Throwable $exception) {
+            $this->logger->error('Metrics collector failed on connectionReconnected', [
+                'exception' => $exception,
+            ]);
+        }
+    }
     private function reconnect(\Closure $handshake, ReconnectSettings $settings): void
     {
         if ($this->closed) {
@@ -751,6 +812,8 @@ class Connection implements ConnectionInterface
                     }
                     $superConsumer->markPartitionsStale();
                 }
+
+                $this->notifyMetricsReconnected();
 
                 return;
             }
@@ -1626,6 +1689,7 @@ class Connection implements ConnectionInterface
             batchSize: $batchSize,
             lingerSeconds: $lingerSeconds,
             maxUncompressedBatchSize: $maxUncompressedBatchSize,
+            metricsCollector: $this->metricsCollector,
         );
         $this->producers[$publisherId] = $producer;
         return $producer;
@@ -1833,6 +1897,7 @@ class Connection implements ConnectionInterface
             verifyCrc: $verifyCrc,
             postFilter: $postFilter,
             autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
+            metricsCollector: $this->metricsCollector,
             logger: $this->logger,
             maxUncompressedChunkSize: $maxUncompressedChunkSize,
         );

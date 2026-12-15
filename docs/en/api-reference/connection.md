@@ -1552,6 +1552,24 @@ if (isset($ranges[KeyEnum::PUBLISH->value])) {
 
 ---
 
+### setMetricsCollector()
+
+Set (or clear) the metrics collector for this connection (#1156).
+
+```php
+public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+```
+
+The collector is propagated to every producer and consumer this connection has
+already created and to those created later (including super-stream partitions).
+Calls are synchronous from the publish/confirm/delivery/reconnect paths:
+`messagePublished()`, `messageConfirmed()` and `publishFailed()` fire
+per publishing id, `messageDelivered()` per delivered offset, and
+`connectionLost()`/`connectionReconnected()` around automatic reconnects.
+A throwing collector is caught and logged at error level; it never changes
+publish or consume behaviour. `null` (default) disables metrics.
+
+
 ### getAdvertisedHost()
 
 The host the broker advertised in its Open response (`advertised_host`).

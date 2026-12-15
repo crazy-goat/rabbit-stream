@@ -103,6 +103,7 @@ class ProducerDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
+        'setMetricsCollector' => [],
         'flush' => [
             'ClosedProducerException',
             'ConnectionException',

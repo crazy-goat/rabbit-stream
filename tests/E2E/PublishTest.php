@@ -6,10 +6,12 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\DeleteStreamRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 class PublishTest extends E2ETestCase
 {
@@ -133,6 +135,63 @@ class PublishTest extends E2ETestCase
 
         $producer->close();
         $connection->close();
+    }
+
+    public function testMetricsCollectorReportsPublishConfirmAndDelivery(): void
+    {
+        // GitHub #1156: one collector on the connection sees the whole
+        // publish -> confirm -> deliver round trip.
+        $connection = $this->connect();
+
+        $collector = new class implements MetricsCollectorInterface {
+            /** @var int[] */ public array $published = [];
+            /** @var int[] */ public array $confirmed = [];
+            /** @var int[] */ public array $delivered = [];
+            public function messagePublished(int $publishingId): void
+            {
+                $this->published[] = $publishingId;
+            }
+            public function messageConfirmed(int $publishingId): void
+            {
+                $this->confirmed[] = $publishingId;
+            }
+            public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
+            {
+            }
+            public function messageDelivered(int $offset): void
+            {
+                $this->delivered[] = $offset;
+            }
+            public function connectionLost(string $reason): void
+            {
+            }
+            public function connectionReconnected(): void
+            {
+            }
+        };
+        $connection->setMetricsCollector($collector);
+
+        $producer = $connection->createProducer($this->streamName);
+        $producer->sendBatch(['a', 'b', 'c']);
+        $producer->waitForConfirms(timeout: 5.0);
+        $producer->close();
+
+        $this->assertSame([0, 1, 2], $collector->published);
+        $this->assertSame([0, 1, 2], $collector->confirmed);
+
+        $consumer = $connection->createConsumer($this->streamName, OffsetSpec::first());
+        $received = [];
+        $deadline = microtime(true) + 5.0;
+        while (count($received) < 3 && microtime(true) < $deadline) {
+            foreach ($consumer->read(timeout: 0.5) as $message) {
+                $received[] = $message->getOffset();
+            }
+        }
+        $consumer->close();
+        $connection->close();
+
+        $this->assertSame([0, 1, 2], $received);
+        $this->assertSame([0, 1, 2], $collector->delivered);
     }
 
     public function testPublishMultipleMessages(): void

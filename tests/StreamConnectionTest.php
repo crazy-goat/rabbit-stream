@@ -3513,6 +3513,42 @@ class StreamConnectionTest extends TestCase
         }
     }
 
+    public function testConnectionLostObserverRunsWithoutHandlersAndNeverPropagates(): void
+    {
+        // GitHub #1156: the metrics observer runs on every loss, even
+        // with no per-id handlers, and a throwing observer is logged,
+        // not propagated into the transport failure.
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertNotFalse($pair);
+        [$client, $server] = $pair;
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $client);
+
+        $reasons = [];
+        $connection->setConnectionLostObserver(
+            static function (string $reason) use (&$reasons): void {
+                $reasons[] = $reason;
+            }
+        );
+
+        $notify = new \ReflectionMethod($connection, 'notifyConnectionLost');
+        $notify->invoke($connection, 'socket gone');
+        $this->assertSame(['socket gone'], $reasons);
+
+        $connection->setConnectionLostObserver(
+            static function (string $reason): void {
+                throw new \RuntimeException('observer boom');
+            }
+        );
+        $notify->invoke($connection, 'socket gone again');
+        $this->assertSame(['socket gone'], $reasons, 'the throwing observer was swallowed after logging');
+
+        fclose($client);
+        fclose($server);
+    }
+
+
     private function buildFrame(int $key, int $version, string $content = ''): string
     {
         $payload = pack('nn', $key, $version) . $content;

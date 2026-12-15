@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Client;
 
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
@@ -142,6 +143,7 @@ class Consumer implements ConsumerInterface
     private readonly ?\Closure $onClose;
     private readonly ?\Closure $postFilter;
     private float $lastAutoCommitAt;
+    private readonly LoggerInterface $logger;
     private bool $closed = false;
 
     /**
@@ -238,13 +240,14 @@ class Consumer implements ConsumerInterface
      *                            corrupted chunks.
      * @param LoggerInterface|null $logger PSR-3 logger for warnings (a restart after the
      *                            stream was recreated, see wasStreamRecreated());
-     *                            defaults to a NullLogger.
+     *                            defaults to a NullLogger. Also logs metrics collector failures.
      * @param int $maxUncompressedChunkSize Ceiling in bytes for the total declared
      *                            uncompressed size of the compressed sub-batches of one
      *                            delivered chunk (default 32 MiB). A chunk above it is
      *                            rejected before the crossing sub-batch is inflated. The
      *                            broker can put several batches in one chunk. A higher
      *                            value allows more memory per chunk.
+     * @param MetricsCollectorInterface|null $metricsCollector Optional metrics hooks (#1156).
      * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit
      *                            is outside 1..MAX_CREDIT, $creditWindowBytes is
      *                            negative, $maxDecodeDepth or $maxUncompressedChunkSize is below 1,
@@ -281,12 +284,14 @@ class Consumer implements ConsumerInterface
         private readonly ?float $autoCommitIntervalSeconds = null,
         ?LoggerInterface $logger = null,
         private readonly int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
+        private ?MetricsCollectorInterface $metricsCollector = null,
     ) {
         if ($this->maxUncompressedChunkSize < 1) {
             throw new InvalidArgumentException('maxUncompressedChunkSize must be at least 1');
         }
         $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
         $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
+        $this->logger = $logger ?? new NullLogger();
         if ($this->maxBufferSize <= 0) {
             throw new InvalidArgumentException('maxBufferSize must be greater than 0');
         }
@@ -737,6 +742,7 @@ class Consumer implements ConsumerInterface
                         foreach ($messagesToBuffer as $message) {
                             $this->buffer[] = $message;
                             $this->unreadCount++;
+                            $this->notifyMessageDelivered($message->getOffset());
                         }
                     }
                     $this->observeChunkSize($chunkLength);
@@ -1270,6 +1276,32 @@ class Consumer implements ConsumerInterface
     private function isAutoCommitEnabled(): bool
     {
         return $this->autoCommit > 0 || $this->autoCommitIntervalSeconds !== null;
+    }
+
+    /**
+     * Set (or clear) the metrics collector reported to by this consumer (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     * Connection::setMetricsCollector() calls this for every tracked consumer.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+    {
+        $this->metricsCollector = $collector;
+    }
+
+    private function notifyMessageDelivered(int $offset): void
+    {
+        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+            return;
+        }
+        try {
+            $this->metricsCollector->messageDelivered($offset);
+        } catch (\Throwable $exception) {
+            $this->logger->error('Metrics collector failed on messageDelivered', [
+                'offset' => $offset,
+                'exception' => $exception,
+            ]);
+        }
     }
 
     private function maybeAutoCommit(): void

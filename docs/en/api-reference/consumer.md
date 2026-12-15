@@ -246,6 +246,17 @@ $messages = $consumer->read(timeout: 10.0);
 
 ---
 
+### setMetricsCollector()
+
+Set (or clear) the metrics collector reported to by this consumer (#1156):
+`messageDelivered()` fires per buffered message offset.
+
+```php
+public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+```
+
+`Connection::setMetricsCollector()` calls this for every tracked consumer.
+
 ### readOne()
 
 Read a single message from the stream.

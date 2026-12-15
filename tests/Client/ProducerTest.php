@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\AmqpMessageEncoder;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Producer;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
@@ -562,6 +563,106 @@ class ProducerTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('lingerSeconds must be greater than 0');
         new Producer($connection, 'test-stream', 1, batchSize: 2, lingerSeconds: 0.0);
+    }
+
+    public function testMetricsCollectorReportsPublishedConfirmedAndFailed(): void
+    {
+        // GitHub #1156: published fires per accepted send, confirmed and
+        // failed per resolved publishing id.
+        [$connection, , $errorCallbacks, $confirmCallbacks] = $this->connectionCapturingHandlers();
+        $collector = new class implements MetricsCollectorInterface {
+            /** @var int[] */
+            public array $published = [];
+            /** @var int[] */
+            public array $confirmed = [];
+            /** @var list<array{0: int, 1: int, 2: string}> */
+            public array $failed = [];
+            /** @var int[] */
+            public array $delivered = [];
+
+            public function messagePublished(int $publishingId): void
+            {
+                $this->published[] = $publishingId;
+            }
+            public function messageConfirmed(int $publishingId): void
+            {
+                $this->confirmed[] = $publishingId;
+            }
+            public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
+            {
+                $this->failed[] = [$publishingId, $errorCode, $errorMessage];
+            }
+            public function messageDelivered(int $offset): void
+            {
+                $this->delivered[] = $offset;
+            }
+            public function connectionLost(string $reason): void
+            {
+            }
+            public function connectionReconnected(): void
+            {
+            }
+        };
+
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            metricsCollector: $collector,
+        );
+        $producer->send('a');
+        $producer->send('b');
+        $this->assertSame([0, 1], $collector->published);
+
+        $confirmCallbacks->at()([0]);
+        $this->assertSame([0], $collector->confirmed);
+
+        $code = ResponseCodeEnum::INTERNAL_ERROR->value;
+        $errorCallbacks->at()([new PublishingError(1, $code)]);
+        $this->assertCount(1, $collector->failed);
+        $this->assertSame(1, $collector->failed[0][0]);
+        $this->assertSame($code, $collector->failed[0][1]);
+        $this->assertStringContainsString('publish error', $collector->failed[0][2]);
+    }
+
+    public function testThrowingMetricsCollectorDoesNotBreakPublishing(): void
+    {
+        [$connection, , , $confirmCallbacks] = $this->connectionCapturingHandlers();
+        $collector = new class implements MetricsCollectorInterface {
+            public function messagePublished(int $publishingId): void
+            {
+                throw new \RuntimeException('boom');
+            }
+            public function messageConfirmed(int $publishingId): void
+            {
+                throw new \RuntimeException('boom');
+            }
+            public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
+            {
+                throw new \RuntimeException('boom');
+            }
+            public function messageDelivered(int $offset): void
+            {
+            }
+            public function connectionLost(string $reason): void
+            {
+            }
+            public function connectionReconnected(): void
+            {
+            }
+        };
+
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            metricsCollector: $collector,
+        );
+        $producer->send('a');
+        $this->assertSame(1, $producer->getPendingConfirms());
+
+        $confirmCallbacks->at()([0]);
+        $this->assertSame(0, $producer->getPendingConfirms());
     }
 
     public function testSendBatchCompressedAcceptsOptionalWriteTimeout(): void

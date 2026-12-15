@@ -191,7 +191,14 @@ class ContractDocblockTest extends TestCase
         ],
         'ConnectionInterface::supportsCommandVersion' => [],
         'ConnectionInterface::getSupportedCommandVersions' => [],
+        'MetricsCollectorInterface::messagePublished' => [],
+        'MetricsCollectorInterface::messageConfirmed' => [],
+        'MetricsCollectorInterface::publishFailed' => [],
+        'MetricsCollectorInterface::messageDelivered' => [],
+        'MetricsCollectorInterface::connectionLost' => [],
+        'MetricsCollectorInterface::connectionReconnected' => [],
         'ConnectionInterface::getAdvertisedHost' => [],
+        'ConnectionInterface::setMetricsCollector' => [],
         'ConnectionInterface::getAdvertisedPort' => [],
         'ConnectionInterface::isConnected' => [],
         'ConnectionInterface::storeOffset' => [
@@ -209,6 +216,7 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
             'InvalidArgumentException',
         ],
+        'ConsumerInterface::setMetricsCollector' => [],
         'ConsumerInterface::readOne' => [
             'ProtocolException',
             'UnexpectedResponseException',
@@ -298,6 +306,7 @@ class ContractDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
+        'ProducerInterface::setMetricsCollector' => [],
         'ProducerInterface::flush' => [
             'ClosedProducerException',
             'ConnectionException',

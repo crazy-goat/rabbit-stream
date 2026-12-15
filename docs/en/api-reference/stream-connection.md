@@ -932,6 +932,17 @@ Remove the registered per-subscription ConsumerUpdate handler.
 public function unregisterConsumerUpdateHandler(int $subscriptionId): void
 ```
 
+### setConnectionLostObserver()
+
+Register (or clear) a connection-lost observer (#1156 metrics).
+
+```php
+public function setConnectionLostObserver(?callable $observer): void
+```
+
+Unlike the per-id handlers below, the observer survives losses, runs even when
+no handler is registered, and its exceptions are logged and never propagated.
+
 ### registerConnectionLostHandler()
 
 Register a handler called with the reason when the connection can no longer carry frames.

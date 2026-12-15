@@ -698,6 +698,15 @@ interface ConnectionInterface
     public function getAdvertisedHost(): ?string;
 
     /**
+     * Set (or clear) the metrics collector reported to by this connection (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     * A throwing collector is caught and logged; it never changes behaviour.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void;
+
+
+    /**
      * The port the broker advertised in its Open response (`advertised_port`).
      *
      * The broker sends the port as a decimal string; this returns it as an

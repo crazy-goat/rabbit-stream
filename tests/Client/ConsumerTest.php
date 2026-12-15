@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -172,6 +173,52 @@ class ConsumerTest extends TestCase
             static fn(Message $message): int => $message->getOffset(),
             $consumer->read(timeout: 0.0)
         ));
+    }
+
+    public function testMetricsCollectorReportsDeliveredMessages(): void
+    {
+        // GitHub #1156: each buffered message reports its broker offset;
+        // a throwing collector must not break delivery.
+        [, $consumer, $deliverCallback] = $this->makeConsumerWithHandlers(OffsetSpec::first());
+        $this->assertIsCallable($deliverCallback);
+        $collector = new class implements MetricsCollectorInterface {
+            /** @var int[] */
+            public array $published = [];
+            /** @var int[] */
+            public array $confirmed = [];
+            /** @var list<array{0: int, 1: int, 2: string}> */
+            public array $failed = [];
+            /** @var int[] */
+            public array $delivered = [];
+
+            public function messagePublished(int $publishingId): void
+            {
+                $this->published[] = $publishingId;
+            }
+            public function messageConfirmed(int $publishingId): void
+            {
+                $this->confirmed[] = $publishingId;
+            }
+            public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
+            {
+                $this->failed[] = [$publishingId, $errorCode, $errorMessage];
+            }
+            public function messageDelivered(int $offset): void
+            {
+                $this->delivered[] = $offset;
+            }
+            public function connectionLost(string $reason): void
+            {
+            }
+            public function connectionReconnected(): void
+            {
+            }
+        };
+        $consumer->setMetricsCollector($collector);
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m0', 'm1', 'm2'], 0)));
+        $this->assertSame([0, 1, 2], $collector->delivered);
+        $this->assertCount(3, $consumer->drain());
     }
 
     public function testPostFilterDropsRejectedMessagesBeforeBuffering(): void

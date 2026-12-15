@@ -1199,6 +1199,45 @@ class ConnectionTest extends TestCase
         $this->assertSame(3, $reflection->getValue($producer));
     }
 
+    public function testSetMetricsCollectorPropagatesToProducers(): void
+    {
+        // GitHub #1156: the collector reaches producers created before
+        // and after Connection::setMetricsCollector().
+        $connection = $this->createConnectionWithMock($this->mockForProducers());
+        $existing = $connection->createProducer('stream');
+
+        $collector = new class implements \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface {
+            public function messagePublished(int $publishingId): void
+            {
+            }
+            public function messageConfirmed(int $publishingId): void
+            {
+            }
+            public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
+            {
+            }
+            public function messageDelivered(int $offset): void
+            {
+            }
+            public function connectionLost(string $reason): void
+            {
+            }
+            public function connectionReconnected(): void
+            {
+            }
+        };
+        $connection->setMetricsCollector($collector);
+
+        $reflection = new \ReflectionProperty(Producer::class, 'metricsCollector');
+        $this->assertSame($collector, $reflection->getValue($existing));
+
+        $later = $connection->createProducer('stream');
+        $this->assertSame($collector, $reflection->getValue($later));
+
+        $connection->setMetricsCollector(null);
+        $this->assertNull($reflection->getValue($later));
+    }
+
     public function testCreateProducerPassesCloseConfirmDrainTimeout(): void
     {
         $streamConnection = $this->createMockStreamConnection();

@@ -17,3 +17,6 @@ M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createSuperStreamProducer
 M|CrazyGoat\RabbitStream\Client\OsirisChunkParser::parse  appended optional uncompressed size limit parameter (#1069)
 M|CrazyGoat\RabbitStream\Client\OsirisChunkParser::parseEntries  appended optional uncompressed size limit parameter (#1069)
 M|CrazyGoat\RabbitStream\Client\OsirisChunkParser::parseMessages  appended optional uncompressed size limit parameter (#1069)
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::setMetricsCollector  #1156 added required member (metrics collector setter)
+M|CrazyGoat\RabbitStream\Contract\ProducerInterface::setMetricsCollector  #1156 added required member (metrics collector setter)
+M|CrazyGoat\RabbitStream\Contract\ConsumerInterface::setMetricsCollector  #1156 added required member (metrics collector setter)

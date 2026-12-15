@@ -100,6 +100,16 @@ interface ProducerInterface
     public function flush(): void;
 
     /**
+     * Set (or clear) the metrics collector reported to by this producer (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     * A throwing collector is caught and logged; it never changes behaviour.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void;
+
+
+
+    /**
      * Publish a single message tagged with a stream-filtering value (Publish v2).
      * See Producer::sendWithFilter() for filtering semantics/caveats.
      *
