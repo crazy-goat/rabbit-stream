@@ -1211,8 +1211,9 @@ class Connection implements ConnectionInterface
      * producer/consumer close triggered here frees its id exactly once. A
      * failure while closing an individual producer or consumer is logged and
      * does not abort the shutdown; the broker Close exchange is still performed,
-     * and the underlying socket is closed in a `finally` even if that exchange
-     * fails.
+     * and the underlying socket is closed even if that exchange fails. In that
+     * case a connection-lost handler that throws while the socket closes is
+     * logged at error level, and the exchange's exception reaches the caller.
      *
      * Automatic reconnect ends here: the handler is dropped before any producer,
      * consumer or Close exchange runs, so none of them can redial. After this
@@ -1275,9 +1276,22 @@ class Connection implements ConnectionInterface
             if (!$response instanceof CloseResponseV1) {
                 throw UnexpectedResponseException::create(CloseResponseV1::class, $response);
             }
-        } finally {
-            $this->streamConnection->close();
+        } catch (\Throwable $closeFailure) {
+            // The socket is still closed, but a connection-lost handler that throws there
+            // must not replace the Close exchange failure the caller has to see (GitHub #979).
+            try {
+                $this->streamConnection->close();
+            } catch (\Throwable $handlerFailure) {
+                $this->logger->error('Connection-lost handler failed while closing after a failed Close exchange', [
+                    'exception' => $handlerFailure,
+                    'closeException' => $closeFailure,
+                ]);
+            }
+
+            throw $closeFailure;
         }
+
+        $this->streamConnection->close();
     }
 
     /**

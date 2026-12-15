@@ -1595,7 +1595,7 @@ try {
 
 - Closes all producers and consumers first
 - Sends `Close` command to the server
-- Closes the underlying TCP connection
+- Closes the underlying TCP connection, also when the `Close` exchange fails. A connection-lost handler that throws at that point is logged at error level, and the `Close` exchange's exception reaches the caller (#1115)
 - Safe to call multiple times (idempotent)
 - Automatically called in `__destruct()` if not already closed
 

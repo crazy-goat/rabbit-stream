@@ -46,6 +46,7 @@ use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\Broker;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
@@ -158,6 +159,53 @@ class ConnectionTest extends TestCase
         $this->assertGreaterThanOrEqual(1, count($capturedRequests));
         $this->assertInstanceOf(CloseRequestV1::class, $capturedRequests[0]);
         $this->assertTrue($closeCalled, 'close() should have been called on StreamConnection');
+    }
+
+    /**
+     * GitHub #1115: a connection-lost handler that throws while close() closes the
+     * socket must not replace the Close exchange failure (the rule of #979).
+     */
+    public function testCloseKeepsCloseExchangeExceptionWhenConnectionLostHandlerThrows(): void
+    {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertNotFalse($pair);
+        [$server, $client] = $pair;
+        stream_set_blocking($client, false);
+
+        $streamConnection = new StreamConnection('127.0.0.1', 5552);
+        (new \ReflectionProperty($streamConnection, 'stream'))->setValue($streamConnection, $client);
+        (new \ReflectionProperty($streamConnection, 'connected'))->setValue($streamConnection, true);
+        $streamConnection->registerConnectionLostHandler(1, static function (): void {
+            throw new \RuntimeException('connection-lost handler failed');
+        });
+
+        // Close response for correlation id 1 with a non-OK response code (0x0002).
+        fwrite($server, pack('N', 10) . pack('nnNn', 0x8016, 1, 1, 0x0002));
+
+        $logger = new RecordingLogger();
+        $connection = $this->createConnectionWithMock($streamConnection, $logger);
+
+        try {
+            $connection->close();
+            self::fail('close() must report the non-OK Close response');
+        } catch (ProtocolException $exception) {
+            self::assertNull($exception->getPrevious());
+        } finally {
+            fclose($server);
+        }
+
+        self::assertFalse($streamConnection->isConnected(), 'the socket must still be closed');
+        $messages = $logger->errorMessages();
+        $index = array_search(
+            'Connection-lost handler failed while closing after a failed Close exchange',
+            $messages,
+            true,
+        );
+        self::assertIsInt($index, 'the handler exception must be logged at error level');
+        $context = $logger->errorContexts()[$index];
+        self::assertInstanceOf(\RuntimeException::class, $context['exception']);
+        self::assertSame('connection-lost handler failed', $context['exception']->getMessage());
+        self::assertInstanceOf(ProtocolException::class, $context['closeException']);
     }
 
     public function testStreamExistsReturnsTrueWhenStreamExists(): void
