@@ -381,6 +381,15 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
             'UnexpectedResponseException',
         ],
+        'SuperStreamProducerInterface::sendBatchCompressed' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+            'UnexpectedResponseException',
+        ],
         'SuperStreamProducerInterface::waitForConfirms' => [
             'TimeoutException',
             'ConnectionException',

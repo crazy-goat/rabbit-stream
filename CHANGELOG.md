@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added (BREAKING)
+- **SuperStreamProducer: `sendBatchCompressed()` publishes one compressed sub-batch per partition (#1134)** — messages are routed and grouped exactly like `sendBatch()`, then each partition batch goes out as a gzip-compressed sub-batch through its partition producer, with the same per-partition limits (65535 messages, 32 MiB uncompressed, ext-zlib, frame size) and per-message confirm outcomes. The new `SuperStreamProducerInterface` method is recorded in `api-breaks.txt`.
+
 ### Fixed
 - **StreamConnection: a malformed reply fails its own request, not a nested one (#1060)** — while a nested `request()` (for example from a server-push handler) was reading frames, a malformed reply for the outer request raised `DeserializationException` in the nested caller and the outer request timed out. Deserialization errors are now parked by correlation id like protocol errors, so the nested request completes with its own reply and the outer caller receives the deserialization error.
 - **AmqpDecoder: several AmqpSequence sections are concatenated, not overwritten (#1052)** — a message with two `amqp-sequence` sections kept only the last body and silently lost the earlier elements. The body is now the concatenation of all sequence elements in order, as AMQP 1.0 part 3 section 3.2 defines. Other body-kind mixes keep the tolerant behaviour documented since #944 and covered by tests (including two `amqp-value` sections, where the last wins); a single body section is unchanged.

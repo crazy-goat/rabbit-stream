@@ -230,7 +230,7 @@ $producer->waitForConfirms();
 - Empty arrays are silently ignored (no-op)
 - This uses Publish v1 with no filter value; use `sendBatch()` or `sendWithFilter()` when per-message filtering is needed
 - With a named producer the broker stores the sub-batch's lead publishing id as the stream sequence, not the highest id of its inner messages; a later restart resumes above that lead id
-- `SuperStreamProducer` has no compressed batch method yet; a partition producer can be used directly for compressed publishing
+- `SuperStreamProducer::sendBatchCompressed()` sends one compressed sub-batch per destination partition (#1134)
 
 ---
 

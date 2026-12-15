@@ -1,3 +1,4 @@
 M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::isPartitionsStale  #1131 super-stream consumers re-resolve partitions after a reconnect
 M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::markPartitionsStale  #1131 super-stream consumers re-resolve partitions after a reconnect
 M|CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface::refreshPartitions  #1131 super-stream consumers re-resolve partitions after a reconnect
+M|CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface::sendBatchCompressed  #1134 super-stream producers gain compressed sub-batches

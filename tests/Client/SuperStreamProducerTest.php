@@ -139,6 +139,50 @@ class SuperStreamProducerTest extends TestCase
         $this->assertFalse($factoryCalled);
     }
 
+    public function testSendBatchCompressedGroupsMessagesPerPartition(): void
+    {
+        $captured = [];
+        $factory = function (string $partition) use (&$captured): ProducerInterface {
+            $producer = $this->createMock(ProducerInterface::class);
+            $producer->method('sendBatchCompressed')->willReturnCallback(
+                function (array $messages) use (&$captured, $partition): void {
+                    $captured[$partition] = $messages;
+                }
+            );
+            return $producer;
+        };
+
+        $strategy = $this->fixedStrategy([
+            'key-a' => ['p0'],
+            'key-b' => ['p1'],
+        ]);
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+
+        $producer->sendBatchCompressed([
+            ['msg1', 'key-a'],
+            ['msg2', 'key-b'],
+            ['msg3', 'key-a'],
+        ]);
+
+        $this->assertSame(['msg1', 'msg3'], $captured['p0']);
+        $this->assertSame(['msg2'], $captured['p1']);
+    }
+
+    public function testSendBatchCompressedWithEmptyArrayCreatesNoPartitionProducers(): void
+    {
+        $factoryCalled = false;
+        $factory = function (string $partition) use (&$factoryCalled): ProducerInterface {
+            $factoryCalled = true;
+            return $this->createMock(ProducerInterface::class);
+        };
+
+        $strategy = $this->fixedStrategy([]);
+        $producer = new SuperStreamProducer(['p0'], $strategy, \Closure::fromCallable($factory));
+
+        $producer->sendBatchCompressed([]);
+
+        $this->assertFalse($factoryCalled);
+    }
     public function testWaitForConfirmsCallsAllOpenedPartitionProducers(): void
     {
         $waited = [];
