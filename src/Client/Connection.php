@@ -15,6 +15,7 @@ use CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
 use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
@@ -124,7 +125,7 @@ class Connection implements ConnectionInterface
     /**
      * Connect to a broker, run the full handshake and return a ready connection.
      *
-     * The handshake exchanges PeerProperties, negotiates SASL (PLAIN only),
+     * The handshake exchanges PeerProperties, negotiates SASL (the selected mechanism,
      * authenticates, negotiates frame max and heartbeat at Tune, opens the
      * virtual host, and finally exchanges supported command versions (best
      * effort — skipped on brokers older than RabbitMQ 3.11, which do not
@@ -176,6 +177,12 @@ class Connection implements ConnectionInterface
      *                                 peer name stays $host unless $tls sets its own; see
      *                                 {@see dialTlsConfig()}. An exception it throws propagates to
      *                                 the caller unchanged, before the socket is opened.
+     * @param SaslMechanismEnum|null $saslMechanism SASL mechanism to authenticate with;
+     *                                 null (the default) keeps PLAIN with $user/$password.
+     *                                 EXTERNAL sends an empty SASL response and the broker derives
+     *                                 the user from the TLS client certificate, so $user/$password
+     *                                 are ignored; it requires $tls (with a client certificate)
+     *                                 when this call dials itself (#1153).
      * @param ReconnectSettings|null $reconnect Opt-in automatic reconnect; null (the default) keeps
      *                                 the previous behaviour, in which a lost socket is never reopened
      *                                 by the library and the application opens a new connection itself.
@@ -205,7 +212,7 @@ class Connection implements ConnectionInterface
      *                                 between 1 and 65535.
      * @throws ConnectionException If the TCP connection cannot be established, or a read
      *                                 or write fails during the handshake.
-     * @throws AuthenticationException If the server does not offer the PLAIN mechanism.
+     * @throws AuthenticationException If the server does not offer the selected SASL mechanism.
      * @throws ProtocolException If a pre-Open request exceeds $initialFrameMax, a handshake
      *                                 response carries a non-OK code (for example invalid
      *                                 credentials), or a frame has an unexpected command or
@@ -234,7 +241,9 @@ class Connection implements ConnectionInterface
         ?int $initialFrameMax = null,
         ?AddressResolverInterface $addressResolver = null,
         ?ReconnectSettings $reconnect = null,
+        ?SaslMechanismEnum $saslMechanism = null,
     ): self {
+        $mechanism = $saslMechanism ?? SaslMechanismEnum::PLAIN;
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
             throw new InvalidArgumentException('requestedFrameMax must not be negative');
         }
@@ -255,6 +264,11 @@ class Connection implements ConnectionInterface
         $serializer ??= new PhpBinarySerializer();
 
         if (!$streamConnection instanceof \CrazyGoat\RabbitStream\StreamConnection) {
+            if ($mechanism === SaslMechanismEnum::EXTERNAL && !$tls instanceof \CrazyGoat\RabbitStream\VO\TlsConfig) {
+                throw new InvalidArgumentException(
+                    'SaslMechanismEnum::EXTERNAL requires a TLS configuration with a client certificate'
+                );
+            }
             [$dialHost, $dialPort] = self::resolveDialAddress($addressResolver, $host, $port, $logger);
             $streamConnection = new StreamConnection(
                 $dialHost,
@@ -272,6 +286,7 @@ class Connection implements ConnectionInterface
             $logger,
             $user,
             $password,
+            $mechanism,
             $vhost,
             $requestedFrameMax,
             $requestedHeartbeat,
@@ -296,6 +311,7 @@ class Connection implements ConnectionInterface
                 $logger,
                 $user,
                 $password,
+                $mechanism,
                 $vhost,
                 $requestedFrameMax,
                 $requestedHeartbeat,
@@ -318,7 +334,7 @@ class Connection implements ConnectionInterface
      *
      * Shared by {@see create()} and the opt-in automatic reconnect of #916, so
      * a redial negotiates exactly what the first connection did: PeerProperties,
-     * SASL PLAIN, Tune, Open and the optional ExchangeCommandVersions. It also
+     * SASL with the selected mechanism, Tune, Open and the optional ExchangeCommandVersions. It also
      * restores the frame caps, the heartbeat interval and the command versions
      * that the handshake negotiated, because a new socket starts from the
      * StreamConnection defaults.
@@ -327,6 +343,7 @@ class Connection implements ConnectionInterface
      * @param LoggerInterface $logger Logger for the version-exchange record.
      * @param string $user SASL username.
      * @param string $password SASL password.
+     * @param SaslMechanismEnum $mechanism Mechanism selected in create(); EXTERNAL ignores $user/$password.
      * @param string $vhost Virtual host to open.
      * @param int|null $requestedFrameMax Requested control-frame max in bytes.
      * @param int|null $requestedHeartbeat Requested heartbeat interval in seconds.
@@ -340,7 +357,7 @@ class Connection implements ConnectionInterface
      *                                 recovery budget by more than one I/O call (#916).
      * @return OpenResponseV1 The Open response, which carries the advertised address.
      * @throws ConnectionException If a read or write fails during the handshake.
-     * @throws AuthenticationException If the server does not offer the PLAIN mechanism.
+     * @throws AuthenticationException If the server does not offer the selected SASL mechanism.
      * @throws ProtocolException If a pre-Open request exceeds $initialFrameMax, a handshake
      *                                 response carries a non-OK code, or a frame has an
      *                                 unexpected command or version.
@@ -353,6 +370,7 @@ class Connection implements ConnectionInterface
         LoggerInterface $logger,
         string $user,
         #[\SensitiveParameter] string $password,
+        SaslMechanismEnum $mechanism,
         string $vhost,
         ?int $requestedFrameMax,
         ?int $requestedHeartbeat,
@@ -384,14 +402,19 @@ class Connection implements ConnectionInterface
         if (!$handshakeResponse instanceof SaslHandshakeResponseV1) {
             throw UnexpectedResponseException::create(SaslHandshakeResponseV1::class, $handshakeResponse);
         }
-        // Verify PLAIN mechanism is available
+        // Verify the selected mechanism is available; PLAIN keeps its
+        // historical failure message, EXTERNAL names itself the same way (#1153).
         $mechanisms = $handshakeResponse->getMechanisms();
-        if (!in_array('PLAIN', $mechanisms, true)) {
-            throw new AuthenticationException("PLAIN SASL mechanism not supported by server");
+        if (!in_array($mechanism->value, $mechanisms, true)) {
+            throw new AuthenticationException($mechanism->value . ' SASL mechanism not supported by server');
         }
 
         // 3. SaslAuthenticate
-        $streamConnection->sendMessage(new SaslAuthenticateRequestV1('PLAIN', $user, $password));
+        $streamConnection->sendMessage(new SaslAuthenticateRequestV1(
+            $mechanism->value,
+            $mechanism === SaslMechanismEnum::EXTERNAL ? '' : $user,
+            $mechanism === SaslMechanismEnum::EXTERNAL ? '' : $password
+        ));
         $authResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$authResponse instanceof SaslAuthenticateResponseV1) {
             throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $authResponse);

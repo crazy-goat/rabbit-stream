@@ -27,6 +27,7 @@ class Connection
         ?int $initialFrameMax = null,
         ?AddressResolverInterface $addressResolver = null,
         ?ReconnectSettings $reconnect = null,
+        ?SaslMechanismEnum $saslMechanism = null,
     ): self;
     
     // Stream management
@@ -135,6 +136,7 @@ public static function create(
     ?int $initialFrameMax = null,
     ?AddressResolverInterface $addressResolver = null,
     ?ReconnectSettings $reconnect = null,
+    ?SaslMechanismEnum $saslMechanism = null,
 ): self
 ```
 
@@ -157,6 +159,7 @@ public static function create(
 | `$tls` | `?TlsConfig` | No | TLS transport options (`CrazyGoat\RabbitStream\VO\TlsConfig`); passing one selects the encrypted `ssl://` transport (RabbitMQ stream TLS listener) instead of plaintext `tcp://`, with peer and hostname verification on by default. Ignored when `$streamConnection` is supplied (configure it there). The passphrase is private: read it with `TlsConfig::getPassphrase()`, not `$tls->passphrase` (changed in #948). Default: `null`. |
 | `$initialFrameMax` | `?int` | No | Maximum frame size in bytes the client allows on frames it sends **before `Open` completes**. Mirrors the broker's `stream.initial_frame_max` (RabbitMQ 4.3 caps incoming frames at 8192 bytes until Open, regardless of the value later negotiated at Tune). Default: `null`, which applies `StreamConnection::DEFAULT_INITIAL_FRAME_SIZE` (8192). The value is applied to the connection — including a supplied `$streamConnection` — and overrides any pre-Open cap already set on it. Pass `initialFrameMax` to choose a different value, or `0` to disable the client-side pre-Open check. |
 | `$addressResolver` | `?AddressResolverInterface` | No | Maps the address the caller names to the address this connection dials — see [Address resolver](#address-resolver). Called once, before the socket opens; `null` (default) dials `$host:$port` unchanged. Ignored when `$streamConnection` is supplied (that connection owns its address). The resolver runs with `$host` and `$port` and returns `[$dialHost, $dialPort]`. |
+| `$saslMechanism` | `?SaslMechanismEnum` | No | SASL mechanism to authenticate with. `null` (default) keeps `SaslMechanismEnum::PLAIN` with `$user`/`$password`. `SaslMechanismEnum::EXTERNAL` sends an empty SASL response and the broker derives the user from the TLS client certificate, so `$user`/`$password` are ignored; selecting it without a `TlsConfig` (when this call dials itself) throws `InvalidArgumentException` before the socket opens. See [Security and TLS](../guide/security-and-tls.md#authentication). |
 | `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
@@ -167,7 +170,7 @@ public static function create(
 
 - `InvalidArgumentException` - If `requestedFrameMax`, `requestedHeartbeat`, `maxDeliverFrameSize`, or `initialFrameMax` is negative, if `socketTimeout` is not positive, or if the address resolver returns something other than a non-empty host and a port between 1 and 65535. This is `CrazyGoat\RabbitStream\Exception\InvalidArgumentException`, which implements `RabbitStreamExceptionInterface` while still extending the native `\InvalidArgumentException`
 - `ProtocolException` - If a request sent before `Open` completes serializes to a payload larger than `initialFrameMax` (the broker enforces `stream.initial_frame_max` until then); the exception names the offending command
-- `AuthenticationException` - If the server does not offer the PLAIN SASL mechanism. Invalid credentials are not reported as this type: the non-OK `SaslAuthenticate` response code is asserted during deserialization and raises a `ProtocolException` (of which `AuthenticationException` is a subclass)
+- `AuthenticationException` - If the server does not offer the selected SASL mechanism (PLAIN by default). Invalid credentials are not reported as this type: the non-OK `SaslAuthenticate` response code is asserted during deserialization and raises a `ProtocolException` (of which `AuthenticationException` is a subclass)
 - `UnexpectedResponseException` - If the server returns an unexpected response during handshake
 - `DeserializationException` - If a handshake response frame cannot be deserialized
 - `TimeoutException` - If a handshake write does not complete within `$socketTimeout`, or a handshake response does not arrive within the read timeout (30 s)
@@ -245,7 +248,7 @@ connection. The full story is in the
 in one place:
 
 - **What is replayed:** the same host, port and TLS options are dialled, and the
-  whole handshake runs again — `PeerProperties`, SASL PLAIN, `Tune`, `Open`
+  whole handshake runs again — `PeerProperties`, SASL with the selected mechanism, `Tune`, `Open`
   and the optional `ExchangeCommandVersions` — so authentication, frame caps,
   heartbeat and command versions match the first connection.
 - **Producers:** every producer is marked stale. The next `send()`,
@@ -333,8 +336,8 @@ surfaced later as an unrelated-looking "Cannot read: socket is not connected".
 When `create()` is called, it performs the following protocol handshake:
 
 1. **PeerProperties** - Exchange client/server capabilities
-2. **SaslHandshake** - Negotiate authentication mechanism (requires PLAIN)
-3. **SaslAuthenticate** - Authenticate with username/password
+2. **SaslHandshake** - Negotiate authentication mechanism (the selected one must be offered)
+3. **SaslAuthenticate** - Authenticate (PLAIN: username/password; EXTERNAL: empty response, user derived from the client certificate)
 4. **Tune** - Negotiate frame max and heartbeat settings
 5. **Open** - Open the virtual host
 6. **ExchangeCommandVersions** - Negotiate per-command versions (best effort; see below)
