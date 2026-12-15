@@ -266,6 +266,22 @@ class CheckApiSignatureTest extends TestCase
         $this->assertStringNotContainsString('BREAK', $stderr);
     }
 
+    public function testPassesWhenATypeUnderNestedInternalDirectoryChanges(): void
+    {
+        // The Internal exclusion is a directory prefix, at any depth, on any
+        // path separator (#1138).
+        $changed = str_replace('run(int $value)', 'run(string $value)', self::INTERNAL_HELPER_V1);
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1, 'Internal/Sub/Helper.php' => self::INTERNAL_HELPER_V1],
+            ['Api/Client.php' => self::CLIENT_V1, 'Internal/Sub/Helper.php' => $changed],
+        );
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringContainsString('0 break(s), 0 allowed.', $stdout);
+        $this->assertStringNotContainsString('BREAK', $stderr);
+    }
     public function testPassesWhenATypeUnderInternalNamespaceIsRemoved(): void
     {
         $root = $this->makeRepository(

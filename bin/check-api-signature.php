@@ -384,7 +384,13 @@ function classNamesIn(string $srcDir): array
         if (!$file instanceof SplFileInfo || !$file->isFile() || $file->getExtension() !== 'php') {
             continue;
         }
-        $relative = substr($file->getPathname(), strlen($srcDir) + 1, -strlen('.php'));
+        // Normalise to forward slashes: on Windows getPathname() uses backslashes,
+        // which would defeat the Internal/ prefix check below (#1138).
+        $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr(
+            $file->getPathname(),
+            strlen($srcDir) + 1,
+            -strlen('.php')
+        ));
         if (str_starts_with($relative, API_INTERNAL_DIRECTORY)) {
             continue;
         }
