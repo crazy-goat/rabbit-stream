@@ -75,6 +75,7 @@ interface SuperStreamProducerInterface
      *                        used while refreshing partitions or opening a named partition
      *                        producer is of the wrong type.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If a partition producer is already closed.
      */
     public function send(string $message, string $routingKey, ?float $timeout = null): void;
 
@@ -94,6 +95,7 @@ interface SuperStreamProducerInterface
      *                           used while refreshing partitions or opening a named partition
      *                           producer is of the wrong type.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If a partition producer is already closed.
      */
     public function sendBatch(array $messages, ?float $timeout = null): void;
 

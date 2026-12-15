@@ -108,6 +108,7 @@ public function send(string $message, string $routingKey, ?float $timeout = null
 - `InvalidArgumentException` - `HashRoutingStrategy` with an empty partition list (should not happen — partitions are resolved at construction)
 - `NoRouteForKeyException` - `KeyRoutingStrategy` when the broker has no binding for `$routingKey`
 - `ConnectionException` - If the connection is lost
+- `ClosedProducerException` - If a partition producer is already closed
 
 #### Example
 
@@ -144,6 +145,10 @@ public function sendBatch(array $messages, ?float $timeout = null): void
 #### Return Value
 
 `void`
+
+#### Exceptions
+
+- `ClosedProducerException` - If a partition producer is already closed
 
 #### Example
 
@@ -184,6 +189,10 @@ public function sendBatchCompressed(array $messages, ?float $timeout = null): vo
 #### Return Value
 
 `void`
+
+#### Exceptions
+
+- `ClosedProducerException` - If a partition producer is already closed
 
 #### Example
 

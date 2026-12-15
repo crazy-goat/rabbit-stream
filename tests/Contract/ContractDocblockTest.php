@@ -375,6 +375,7 @@ class ContractDocblockTest extends TestCase
 
         // SuperStreamProducerInterface
         'SuperStreamProducerInterface::send' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -383,6 +384,7 @@ class ContractDocblockTest extends TestCase
             'UnexpectedResponseException',
         ],
         'SuperStreamProducerInterface::sendBatch' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
