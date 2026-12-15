@@ -222,8 +222,10 @@ $connection = Connection::create(
   not set `peerName`, the caller's host stays the TLS peer name (and the SNI
   value), so a certificate issued for the name the caller used still verifies; an
   IP-literal peer name is never sent as SNI (RFC 6066), verification still uses it.
+  The client applies this with the public `TlsConfig::withPeerName()`, which
+  returns a copy with the new peer name and every other field kept.
   An explicit `TlsConfig::peerName` always wins. See
-  [Security and TLS](../guide/security-and-tls.md).
+  [Security and TLS](../guide/security-and-tls.md#tlsconfig-options).
 - **Advertised address:** after the handshake, `getAdvertisedHost()` and
   `getAdvertisedPort()` return the address the broker advertises. To connect
   there, map the caller's address with a resolver — the client does not follow

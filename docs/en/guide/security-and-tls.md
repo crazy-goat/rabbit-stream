@@ -71,6 +71,8 @@ With TLS 1.3, `connect()` can succeed when the broker rejects the client certifi
 
 The passphrase is a private property. `getPassphrase()` returns it. The passphrase does not appear in `var_export()`, `serialize()`, `json_encode()`, the `(array)` cast, debug output or stack traces. Debug output shows `***` instead.
 
+`TlsConfig` is immutable. `withPeerName(?string $peerName)` returns a copy with another peer name and keeps every other field, so the passphrase stays masked in the copy too. When the name is already the same, it returns the same instance. Use it to reuse one `TlsConfig` (CA bundle, client certificate) for brokers that each need their own peer name.
+
 Verification is on by default. Set `verifyPeer` and `verifyPeerName` to `false` only for a local test broker with a self-signed certificate. Do not do this in production.
 
 When the effective peer name is an IP address - the host, an explicitly set `peerName`, or the caller host an address resolver mapped from - the client sends no SNI host name, because an IP literal is not a valid SNI HostName (RFC 6066 section 3); the certificate check still uses the peer name. Set `peerName` to a host name to send one. (Tested: `tests/Client/TlsSniTest.php`.)
