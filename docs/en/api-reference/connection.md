@@ -30,6 +30,7 @@ class Connection
         ?SaslMechanismEnum $saslMechanism = null,
         int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
         int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+        ?string $connectionName = null,
     ): self;
     
     // Stream management
@@ -141,6 +142,7 @@ public static function create(
     ?SaslMechanismEnum $saslMechanism = null,
     int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
     int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+    ?string $connectionName = null,
 ): self
 ```
 
@@ -166,6 +168,7 @@ public static function create(
 | `$saslMechanism` | `?SaslMechanismEnum` | No | SASL mechanism to authenticate with. `null` (default) keeps `SaslMechanismEnum::PLAIN` with `$user`/`$password`. `SaslMechanismEnum::EXTERNAL` sends an empty SASL response and the broker derives the user from the TLS client certificate, so `$user`/`$password` are ignored; selecting it without a `TlsConfig` (when this call dials itself) throws `InvalidArgumentException` before the socket opens. See [Security and TLS](../guide/security-and-tls.md#authentication). |
 | `$maxPublishers` | `int` | No | Maximum simultaneous live publishers on this connection, between 1 and `Connection::MAX_CONCURRENT_PUBLISHERS` (256, the default). Creating a publisher beyond the cap throws `InvalidArgumentException` before any frame is sent; super-stream partition producers count as they open lazily. See [Publisher and subscription ids are a per-connection resource](#publisher-and-subscription-ids-are-a-per-connection-resource) (#1160). |
 | `$maxSubscribers` | `int` | No | Maximum simultaneous live consumers on this connection, between 1 and `Connection::MAX_CONCURRENT_SUBSCRIPTIONS` (256, the default); same failure mode as `$maxPublishers`. A super-stream consumer is checked for its whole partition set before any partition subscribes. |
+| `$connectionName` | `?string` | No | Optional connection name sent as the `connection_name` peer property, visible in the management UI connection details. `null` (default) or empty sends nothing (#1162). |
 | `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
