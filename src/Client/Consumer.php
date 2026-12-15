@@ -135,6 +135,7 @@ class Consumer implements ConsumerInterface
     /** Called with the subscription id once close() has run, so the owning Connection can reclaim it (#388). */
     private readonly ?\Closure $onClose;
     private readonly ?\Closure $postFilter;
+    private float $lastAutoCommitAt;
     private bool $closed = false;
 
     /**
@@ -214,6 +215,10 @@ class Consumer implements ConsumerInterface
      *                            delivered Message before buffering (#1155). Returning false
      *                            drops the message (broker filter already applied); dropped
      *                            messages do not count as processed. Null keeps every message.
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in
+     *                            seconds (#1158): stores the last processed offset at most once
+     *                            per interval, evaluated when messages are processed. Must be
+     *                            greater than 0 when set; null disables the time trigger.
      * @param callable|null $onClose Called with the subscription id once close()
      *                            has run, so the owning Connection can reclaim it.
      * @param bool $verifyCrc Whether every delivered chunk's CRC-32 is verified
@@ -254,6 +259,7 @@ class Consumer implements ConsumerInterface
         ?callable $onClose = null,
         private readonly bool $verifyCrc = true,
         ?callable $postFilter = null,
+        private readonly ?float $autoCommitIntervalSeconds = null,
     ) {
         $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
         $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
@@ -266,6 +272,10 @@ class Consumer implements ConsumerInterface
         if ($this->creditWindowBytes < 0) {
             throw new InvalidArgumentException('creditWindowBytes must be >= 0');
         }
+        if ($this->autoCommitIntervalSeconds !== null && $this->autoCommitIntervalSeconds <= 0) {
+            throw new InvalidArgumentException('autoCommitIntervalSeconds must be greater than 0');
+        }
+        $this->lastAutoCommitAt = microtime(true);
         if ($this->maxDecodeDepth < 1) {
             throw new InvalidArgumentException('maxDecodeDepth must be greater than 0');
         }
@@ -1158,14 +1168,22 @@ class Consumer implements ConsumerInterface
 
     private function maybeAutoCommit(): void
     {
-        if ($this->autoCommit <= 0 || $this->name === null || !$this->active) {
+        if ($this->name === null || !$this->active) {
             return;
         }
-        if ($this->messagesProcessed >= $this->autoCommit) {
+        $countDue = $this->autoCommit > 0 && $this->messagesProcessed >= $this->autoCommit;
+        // Time-based trigger (#1158): evaluated here, when messages are processed,
+        // because PHP has no background timer thread; an idle consumer stores on
+        // its next processed message (or on close()).
+        $intervalDue = $this->autoCommitIntervalSeconds !== null
+            && $this->messagesProcessed > 0
+            && microtime(true) - $this->lastAutoCommitAt >= $this->autoCommitIntervalSeconds;
+        if ($countDue || $intervalDue) {
             // The offset of the last processed message, the same convention as
             // storeOffset(): a resume adds 1 and starts at the next message (#930).
             $this->storeOffset($this->lastOffset);
             $this->messagesProcessed = 0;
+            $this->lastAutoCommitAt = microtime(true);
         }
     }
 

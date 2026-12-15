@@ -74,6 +74,44 @@ class ConsumerTest extends E2ETestCase
         $this->assertSame([], $redelivered, 'Everything up to the stored offset was already processed');
     }
 
+    public function testAutoCommitIntervalStoresAfterTheIntervalElapses(): void
+    {
+        // GitHub #1158: with only the time trigger armed, processing a
+        // message does not store until the interval elapsed since the
+        // last store; the next processed message then stores its offset.
+        $connection = $this->connection;
+        $this->assertInstanceOf(Connection::class, $connection);
+
+        $consumerName = 'interval-commit-' . uniqid();
+        $consumer = $connection->createConsumer(
+            $this->streamName,
+            OffsetSpec::first(),
+            name: $consumerName,
+            autoCommitIntervalSeconds: 0.2,
+        );
+
+        $producer = $connection->createProducer($this->streamName);
+        $producer->send('m0');
+        $producer->waitForConfirms(timeout: 5);
+
+        $first = $consumer->readOne(timeout: 5.0);
+        $this->assertNotNull($first);
+        $this->assertSame(0, $first->getOffset());
+        $this->assertNull($connection->queryOffset($consumerName, $this->streamName));
+
+        usleep(250000);
+        $producer->send('m1');
+        $producer->waitForConfirms(timeout: 5);
+        $producer->close();
+
+        $second = $consumer->readOne(timeout: 5.0);
+        $this->assertNotNull($second);
+        $this->assertSame(1, $second->getOffset());
+        $this->assertSame(1, $connection->queryOffset($consumerName, $this->streamName));
+
+        $consumer->close();
+    }
+
     public function testPostFilterDropsRejectedMessages(): void
     {
         // GitHub #1155: messages the predicate rejects never reach read().

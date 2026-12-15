@@ -1723,6 +1723,7 @@ class Connection implements ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): ConsumerInterface {
         if (
             $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
@@ -1762,6 +1763,7 @@ class Connection implements ConnectionInterface
             },
             verifyCrc: $verifyCrc,
             postFilter: $postFilter,
+            autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
@@ -1943,6 +1945,7 @@ class Connection implements ConnectionInterface
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
         if (
@@ -1972,6 +1975,7 @@ class Connection implements ConnectionInterface
             verifyCrc: $verifyCrc,
             maxBufferSize: $maxBufferSize,
             postFilter: $postFilter,
+            autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
         ));
 
         /** @var array<string, ConsumerInterface> $consumers partition stream name => Consumer */

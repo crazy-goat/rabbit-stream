@@ -440,7 +440,8 @@ $consumer = $connection->createConsumer(
     'events',
     OffsetSpec::first(),
     name: 'auto-consumer',
-    autoCommit: 100  // Store offset every 100 messages
+    autoCommit: 100, // Store offset every 100 messages
+    autoCommitIntervalSeconds: 5.0, // or store at most once per 5 seconds (#1158)
 );
 ```
 

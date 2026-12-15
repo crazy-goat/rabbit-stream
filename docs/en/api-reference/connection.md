@@ -1140,6 +1140,7 @@ public function createConsumer(
     bool $verifyCrc = true,
     int $maxBufferSize = 1000,
     ?callable $postFilter = null,
+    ?float $autoCommitIntervalSeconds = null,
 ): ConsumerInterface
 ```
 
@@ -1161,6 +1162,7 @@ public function createConsumer(
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). |
 
 #### OffsetSpec Factory Methods
 
@@ -1306,6 +1308,7 @@ public function createSuperStreamConsumer(
     bool $verifyCrc = true,
     int $maxBufferSize = 1000,
     ?callable $postFilter = null,
+    ?float $autoCommitIntervalSeconds = null,
 ): SuperStreamConsumerInterface
 ```
 
@@ -1324,6 +1327,7 @@ public function createSuperStreamConsumer(
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
 | `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). |
 
 #### Return Value
 

@@ -7,7 +7,7 @@ M|CrazyGoat\RabbitStream\Contract\ProducerInterface::flush  #1165 buffered publi
 M|CrazyGoat\RabbitStream\Client\Connection::createProducer  #1165 buffered publishing: flush() and appended $batchSize parameter
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createProducer  #1165 buffered publishing: flush() and appended $batchSize parameter
 M|CrazyGoat\RabbitStream\StreamConnection::abandonCorrelation  #1198 made private; internal-only bookkeeping with no in-library external caller
-M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate)
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate); time-based auto-commit interval (#1158)
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createSuperStreamConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate)
-M|CrazyGoat\RabbitStream\Client\Connection::createConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate)
+M|CrazyGoat\RabbitStream\Client\Connection::createConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate); time-based auto-commit interval (#1158)
 M|CrazyGoat\RabbitStream\Client\Connection::createSuperStreamConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate)
