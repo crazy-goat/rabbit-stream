@@ -282,6 +282,7 @@ class AmqpDecoder
         $dataLength = strlen($data);
         $bodyParts = [];
         $isAccumulatingDataBody = false;
+        $sequenceElements = null;
 
         while ($position < $dataLength) {
             // Check for described type marker
@@ -361,6 +362,9 @@ class AmqpDecoder
                         ));
                     }
                     if (!$isAccumulatingDataBody) {
+                        // A Data body after a sequence/value body replaces it (tolerated, #944):
+                        // a later sequence must not resurrect the discarded elements (#1052).
+                        $sequenceElements = null;
                         $currentBody = $sections['body'];
                         $bodyParts = is_string($currentBody) && $currentBody !== '' ? [$currentBody] : [];
                         $isAccumulatingDataBody = true;
@@ -369,12 +373,32 @@ class AmqpDecoder
                     break;
 
                 case 0x76: // AmqpSequence (body)
+                    if ($isAccumulatingDataBody) {
+                        $bodyParts = [];
+                        $isAccumulatingDataBody = false;
+                    }
+                    // AMQP 1.0 part 3 section 3.2: a message may carry one or more
+                    // AmqpSequence sections, and the body is the concatenation of their
+                    // elements in order - keeping only the last section lost the
+                    // earlier elements with no error (GitHub #1052). A non-list
+                    // sequence value keeps the previous tolerant behaviour.
+                    if (is_array($value)) {
+                        $sequenceElements = [...($sequenceElements ?? []), ...$value];
+                        $sections['body'] = $sequenceElements;
+                    } else {
+                        $sequenceElements = null;
+                        $sections['body'] = $value;
+                    }
+                    break;
+
                 case 0x77: // AmqpValue (body)
                     if ($isAccumulatingDataBody) {
                         $bodyParts = [];
                         $isAccumulatingDataBody = false;
                     }
-                    // For now, treat as array
+                    // One AmqpValue per message in the spec; a second one wins, as
+                    // before, and a sequence before it no longer accumulates (#1052).
+                    $sequenceElements = null;
                     $sections['body'] = $value;
                     break;
 

@@ -313,6 +313,9 @@ being valid AMQP 1.0.
 | A string AmqpValue (0x77) followed by a Data section | The Data bytes are joined to the AmqpValue string, for example `XY` |
 | An AmqpSequence (0x76) or a non-string AmqpValue (0x77) followed by a Data section | The Data body replaces the earlier body, with no error. For example, an AmqpSequence `[42]` then Data `Y` gives `Y` |
 | A Data section followed by an AmqpValue (0x77) | The AmqpValue replaces the Data body, for example `X` |
+| Two or more AmqpSequence sections (0x76) | Valid AMQP 1.0: their elements are concatenated in order, for example `[42]` then `[43]` gives `[42, 43]` (#1052) |
+| A Data section (0x75) followed by an AmqpSequence (0x76) | The sequence replaces the Data body, for example Data `Y` then `[42]` gives `[42]` |
+| Two AmqpValue sections (0x77) | The last one wins |
 
 Osiris chunks have two more tolerated forms. See
 [Error Handling](./osiris-chunk-format.md#error-handling).
