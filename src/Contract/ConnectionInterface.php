@@ -361,7 +361,8 @@ interface ConnectionInterface
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all publisher ids are in use.
-     * @throws InvalidArgumentException If $redeclareTimeout or
+     * @throws InvalidArgumentException If the connection already has maxPublishers live
+     *                                 publishers, $redeclareTimeout or
      *                                 $closeConfirmDrainTimeout is negative, $name is longer
      *                                 than 255 bytes, or the serialized DeclarePublisher
      *                                 request exceeds the negotiated outgoing frame size.
@@ -419,7 +420,8 @@ interface ConnectionInterface
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all subscription ids are in use.
-     * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit is
+     * @throws InvalidArgumentException If the connection already has maxSubscribers live
+     *                                 consumers, $maxBufferSize is not positive, $initialCredit is
      *                                 outside 1..Consumer::MAX_CREDIT, $creditWindowBytes is
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
@@ -535,7 +537,8 @@ interface ConnectionInterface
      * @throws UnexpectedResponseException If a partitions() response has an unexpected type.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all subscription ids are in use.
-     * @throws InvalidArgumentException If a Consumer argument is out of range
+     * @throws InvalidArgumentException If the connection would exceed maxSubscribers live
+     *                                 consumers (counting every partition), or a Consumer argument is out of range
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set

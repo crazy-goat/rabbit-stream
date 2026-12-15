@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Internal\HandshakeNegotiation;
@@ -1449,6 +1450,51 @@ class ConnectionTest extends TestCase
         $connection->createProducer('stream');
     }
 
+    public function testCreateProducerFailsAtConfiguredMaxPublishers(): void
+    {
+        // GitHub #1160: with maxPublishers = 2 the third live producer fails
+        // locally with InvalidArgumentException, before id-space exhaustion.
+        $connection = $this->createConnectionWithMock($this->mockForProducers(), maxPublishers: 2);
+
+        $connection->createProducer('stream');
+        $connection->createProducer('stream');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/maxPublishers = 2/');
+        $connection->createProducer('stream');
+    }
+
+    public function testCreateConsumerFailsAtConfiguredMaxSubscribers(): void
+    {
+        $connection = $this->createConnectionWithMock($this->mockForConsumers(), maxSubscribers: 1);
+
+        $connection->createConsumer('stream', OffsetSpec::first());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/maxSubscribers = 1/');
+        $connection->createConsumer('stream', OffsetSpec::first());
+    }
+
+    public function testSuperStreamConsumerFailsBeforeSubscribingAnyPartition(): void
+    {
+        // The whole partition set must fit the cap before any partition subscribes,
+        // so a rejected super-stream consumer leaves no live subscriptions behind.
+        $streamConnection = $this->createMockStreamConnection();
+        $streamConnection->method('registerSubscriber');
+        $streamConnection->method('sendMessage');
+        $streamConnection->method('readMessage')->willReturn(new PartitionsResponseV1(['p0', 'p1']));
+        $streamConnection->method('close');
+        $connection = $this->createConnectionWithMock($streamConnection, maxSubscribers: 1);
+
+        try {
+            $connection->createSuperStreamConsumer('orders', OffsetSpec::first());
+            $this->fail('Expected InvalidArgumentException');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString('maxSubscribers = 1', $exception->getMessage());
+        }
+
+        $this->assertSame([], $this->consumersOf($connection));
+    }
     public function testClosingAConsumerReleasesItsIdAndReference(): void
     {
         $connection = $this->createConnectionWithMock($this->mockForConsumers());
@@ -1746,14 +1792,26 @@ class ConnectionTest extends TestCase
         return $mock;
     }
 
-    private function createConnectionWithMock(StreamConnection $mock, ?LoggerInterface $logger = null): Connection
-    {
+    private function createConnectionWithMock(
+        StreamConnection $mock,
+        ?LoggerInterface $logger = null,
+        ?int $maxPublishers = null,
+        ?int $maxSubscribers = null,
+    ): Connection {
         $reflection = new \ReflectionClass(Connection::class);
         $constructor = $reflection->getConstructor();
         $this->assertNotNull($constructor, 'Connection class must have a constructor');
 
         $connection = $reflection->newInstanceWithoutConstructor();
-        $constructor->invoke($connection, $mock, $logger ?? new NullLogger());
+        $constructor->invoke(
+            $connection,
+            $mock,
+            $logger ?? new NullLogger(),
+            null,
+            null,
+            $maxPublishers ?? Connection::MAX_CONCURRENT_PUBLISHERS,
+            $maxSubscribers ?? Connection::MAX_CONCURRENT_SUBSCRIPTIONS,
+        );
 
         return $connection;
     }
