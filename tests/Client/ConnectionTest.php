@@ -47,6 +47,7 @@ use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\Broker;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
@@ -159,6 +160,50 @@ class ConnectionTest extends TestCase
         $this->assertGreaterThanOrEqual(1, count($capturedRequests));
         $this->assertInstanceOf(CloseRequestV1::class, $capturedRequests[0]);
         $this->assertTrue($closeCalled, 'close() should have been called on StreamConnection');
+    }
+
+    public function testCloseKeepsCloseExchangeExceptionWhenSocketCloseThrows(): void
+    {
+        // GitHub #1115: a throwing connection-lost handler inside the socket
+        // close in the finally block must not replace the Close exchange
+        // exception, only be logged (#979 rule).
+        $streamConnection = $this->createMockStreamConnection();
+        $streamConnection->method('readMessage')
+            ->willThrowException(new ProtocolException('close refused'));
+        $streamConnection->method('close')
+            ->willThrowException(new \RuntimeException('handler exploded'));
+
+        $logger = new RecordingLogger();
+        $connection = $this->createConnectionWithMock($streamConnection, logger: $logger);
+
+        try {
+            $connection->close();
+            $this->fail('Expected the Close exchange ProtocolException to reach the caller');
+        } catch (ProtocolException $exception) {
+            $this->assertSame('close refused', $exception->getMessage());
+        }
+
+        $this->assertCount(1, $logger->warningMessages());
+        $this->assertStringContainsString(
+            'Failed to close the underlying stream connection during connection close',
+            $logger->warningMessages()[0]
+        );
+    }
+
+    public function testCloseLogsSocketCloseFailureWhenExchangeSucceeds(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+        $streamConnection->method('readMessage')
+            ->willReturnCallback(fn(): CloseResponseV1 => new CloseResponseV1());
+        $streamConnection->method('close')
+            ->willThrowException(new \RuntimeException('handler exploded'));
+
+        $logger = new RecordingLogger();
+        $connection = $this->createConnectionWithMock($streamConnection, logger: $logger);
+
+        $connection->close();
+
+        $this->assertCount(1, $logger->warningMessages());
     }
 
     public function testStreamExistsReturnsTrueWhenStreamExists(): void
