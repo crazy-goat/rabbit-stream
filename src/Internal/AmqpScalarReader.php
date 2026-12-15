@@ -163,9 +163,10 @@ final class AmqpScalarReader
         if ($position + 7 >= strlen($data)) {
             throw new DeserializationException('Unexpected end of data reading int64');
         }
-        // 'J' unpacks as a native 64-bit PHP int, which is already signed (PHP has
-        // no unsigned 64-bit type), so no manual sign correction is needed here —
-        // unlike the 16/32-bit readers, where 'n'/'N' return an unsigned value.
+        // 'J' is PHP's big-endian unsigned 64-bit format; on the 64-bit builds
+        // this library requires it unpacks to a native signed PHP int, so no
+        // manual sign correction is needed here — unlike the 16/32-bit readers,
+        // where 'n'/'N' return an unsigned value (#1207).
         $value = self::unpackIntAt('J', $data, $position, 'int64');
         $position += 8;
         return $value;

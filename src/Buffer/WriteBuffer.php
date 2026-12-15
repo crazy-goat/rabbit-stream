@@ -88,8 +88,9 @@ class WriteBuffer
      * Note: Uses unsigned pack format 'J' intentionally. PHP's pack() with unsigned
      * formats produces the correct two's complement binary representation for negative
      * values. For example, pack('J', -1) produces 0xFFFFFFFFFFFFFFFF. This matches the
-     * RabbitMQ Stream protocol which uses big-endian encoding. PHP has no native
-     * big-endian signed 64-bit pack format ('q' is machine-dependent).
+     * RabbitMQ Stream protocol which uses big-endian encoding. PHP has no signed
+     * big-endian 64-bit pack format: 'J' is big-endian unsigned, and negative
+     * values wrap to their two's complement bytes, which is the wire encoding (#1207).
      *
      * @see ReadBuffer::getInt64() for the reverse conversion
      */
