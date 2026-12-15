@@ -22,6 +22,17 @@ final class TlsConfig implements \JsonSerializable
      */
     private readonly ?Secret $passphrase;
 
+    /**
+     * @param string|null $peerName The TLS peer name: the name the certificate
+     *                              must be issued for and, unless it is an IP literal, the
+     *                              TLS SNI host name sent to the server (#936, #1127). There is
+     *                              no separate SNI option: this one field sets both. Null falls
+     *                              back to the host being dialed (the caller host, when an
+     *                              address resolver changes the dialed address). An IP literal
+     *                              is never sent as SNI (RFC 6066 forbids it in a HostName) but
+     *                              is still used for the certificate check, so set a host name
+     *                              here to send SNI while dialing by IP.
+     */
     public function __construct(
         public readonly ?string $cafile = null,
         public readonly ?string $localCert = null,
