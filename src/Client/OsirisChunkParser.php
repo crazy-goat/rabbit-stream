@@ -256,14 +256,6 @@ class OsirisChunkParser
 
                 $subBatchRecords = OsirisChunkBounds::readUint16At($chunkBytes, $dataEnd, $pos);
                 $uncompressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
-
-                // Each record costs at least 4 bytes in the declared uncompressed size
-                // (a uint32 size prefix). The broker enforces that on publish
-                // (rabbit_stream_utils.erl check_message_count_fits_uncompressed_size).
-                // For codec 0 the bytes on the wire are the records, so they must
-                // hold 4 bytes per record as well. A gzip body can be far smaller than
-                // its records, so that check does not apply to it. Equality of
-                // uncompressedSize and compressedSize is never required here.
                 $compressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
 
                 self::assertSubBatchRecordCounts($codec, $subBatchRecords, $uncompressedSize, $compressedSize);
@@ -555,6 +547,45 @@ class OsirisChunkParser
         }
 
         return $newTotal;
+    }
+
+    /**
+     * Rejects a sub-batch whose declared record count cannot fit its sizes. Shared by
+     * parseRaw() and parseRawViews() so every entry point accepts and rejects the same
+     * chunks.
+     *
+     * Each record costs at least 4 bytes in the declared uncompressed size
+     * (a uint32 size prefix). The broker enforces that on publish
+     * (rabbit_stream_utils.erl check_message_count_fits_uncompressed_size).
+     * For codec 0 the bytes on the wire are the records, so they must
+     * hold 4 bytes per record as well. A gzip body can be far smaller than
+     * its records, so that check does not apply to it. Equality of
+     * uncompressedSize and compressedSize is never required here.
+     *
+     * @throws DeserializationException When either size is below 4 bytes per record.
+     */
+    private static function assertSubBatchRecordCounts(
+        int $codec,
+        int $subBatchRecords,
+        int $uncompressedSize,
+        int $compressedSize
+    ): void {
+        if ($codec === self::CODEC_NONE && $subBatchRecords * 4 > $compressedSize) {
+            throw new DeserializationException(sprintf(
+                'Sub-batch declares %d records but only %d bytes of data (minimum 4 bytes per record)',
+                $subBatchRecords,
+                $compressedSize
+            ));
+        }
+
+        if ($subBatchRecords * 4 > $uncompressedSize) {
+            throw new DeserializationException(sprintf(
+                'Sub-batch declares %d records but uncompressedSize %d cannot hold them ' .
+                '(minimum 4 bytes per record)',
+                $subBatchRecords,
+                $uncompressedSize
+            ));
+        }
     }
 
     /**

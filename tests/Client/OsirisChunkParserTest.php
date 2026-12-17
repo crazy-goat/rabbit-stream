@@ -852,6 +852,49 @@ class OsirisChunkParserTest extends TestCase
         OsirisChunkParser::parse($chunk, verifyCrc: false);
     }
 
+    public function testParseMessagesRejectsSubBatchDeclaringMoreRecordsThanData(): void
+    {
+        // Same chunk as testSubBatchDeclaringMoreRecordsThanDataThrowsException, read
+        // through parseMessages() (parseRawViews()), so both entry points are pinned
+        // to the one shared sub-batch check (#1141).
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Sub-batch declares 5 records but only 4 bytes of data');
+
+        $chunk = $this->createChunk(
+            numEntries: 1,
+            numRecords: 5,
+            timestamp: 1234567890,
+            chunkFirstOffset: 0,
+            entries: [
+                ['type' => 'subbatch', 'codec' => 0, 'entries' => [
+                    ['data' => ''],
+                ]],
+            ]
+        );
+        $chunk = substr_replace($chunk, pack('n', 5), 49, 2);
+        iterator_to_array(OsirisChunkParser::parseMessages($chunk, verifyCrc: false), false);
+    }
+
+    public function testParseMessagesRejectsSubBatchUncompressedSizeThatCannotHoldRecords(): void
+    {
+        // Same chunk as testSubBatchUncompressedSizeCannotHoldRecordsThrowsException,
+        // read through parseMessages() (parseRawViews()) (#1141).
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('uncompressedSize 4 cannot hold them');
+
+        $chunk = $this->createChunk(
+            numEntries: 1,
+            numRecords: 5,
+            timestamp: 1234567890,
+            chunkFirstOffset: 0,
+            entries: [
+                ['type' => 'subbatch', 'codec' => 0, 'entries' => array_fill(0, 5, ['data' => ''])],
+            ]
+        );
+        $chunk = substr_replace($chunk, pack('N', 4), 51, 4);
+        iterator_to_array(OsirisChunkParser::parseMessages($chunk, verifyCrc: false), false);
+    }
+
     public function testCustomMaxEntriesPerChunkAboveDefaultParsesLargerChunk(): void
     {
         // Round-1 review F1: workloads that legitimately exceed the default
