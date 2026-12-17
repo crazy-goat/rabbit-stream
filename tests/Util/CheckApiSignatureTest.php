@@ -372,6 +372,57 @@ class CheckApiSignatureTest extends TestCase
         $this->assertStringContainsString('git fetch --tags --unshallow', $stderr);
     }
 
+    public function testFailsWithAClearMessageAndNoBreaksWhenTheLocalTagsAreStale(): void
+    {
+        // #1093: origin has a newer release than the clone, so the comparison would run
+        // against v1.0.0 and report the newer API as breaks.
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => $this->withoutMethod(self::CLIENT_V1, 'close')],
+        );
+        $origin = $this->makeOrigin(['v1.0.0', 'v1.1.0', 'v1.10.0']);
+        $this->git($root, ['remote', 'add', 'origin', $origin]);
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('The local tags are stale: origin has v1.1.0, v1.10.0,', $stderr);
+        $this->assertStringContainsString('git fetch --tags --force origin', $stderr);
+        $this->assertStringNotContainsString('BREAK', $stderr);
+        $this->assertSame('', $stdout);
+    }
+
+    public function testComparesAsBeforeWhenOriginHasNoNewerTag(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => $this->withoutMethod(self::CLIENT_V1, 'close')],
+        );
+        $origin = $this->makeOrigin(['v1.0.0']);
+        $this->git($root, ['remote', 'add', 'origin', $origin]);
+
+        [$exit, , $stderr] = $this->runCheck($root);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('BREAK removed M|CrazyGoat\RabbitStream\Api\Client::close', $stderr);
+        $this->assertStringNotContainsString('stale', $stderr);
+    }
+
+    public function testComparesWithTheLocalTagsWhenOriginCannotBeListed(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => self::CLIENT_V1],
+        );
+        $this->git($root, ['remote', 'add', 'origin', $root . '/no-such-repository']);
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringContainsString("could not list origin's tags", $stderr);
+        $this->assertStringContainsString('API signature check against v1.0.0: 0 break(s), 0 allowed.', $stdout);
+    }
+
     public function testPassesWhenAnOptionalConstructorParameterIsAppended(): void
     {
         $withOptional = str_replace(
@@ -622,6 +673,26 @@ class CheckApiSignatureTest extends TestCase
             }
             file_put_contents($full, $contents);
         }
+    }
+
+    /**
+     * A repository that stands in for origin, with one commit carrying the given tags.
+     *
+     * @param list<string> $tags
+     */
+    private function makeOrigin(array $tags): string
+    {
+        $dir = sys_get_temp_dir() . '/rabbit-stream-api-signature-origin-' . bin2hex(random_bytes(8));
+        mkdir($dir, 0777, true);
+        $this->tempDirs[] = $dir;
+
+        $this->git($dir, ['init', '-q']);
+        $this->git($dir, ['commit', '-q', '--allow-empty', '-m', 'release']);
+        foreach ($tags as $tag) {
+            $this->git($dir, ['tag', $tag]);
+        }
+
+        return $dir;
     }
 
     private function withoutMethod(string $source, string $method): string

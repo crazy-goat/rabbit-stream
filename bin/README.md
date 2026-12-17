@@ -254,6 +254,16 @@ the `BREAK` output and a reason. See
 If no release tag is reachable, the script exits with code 2. It then asks for the full
 history. The CI `lint` job uses `fetch-depth: 0`.
 
+The local tags can also be stale: a clone whose tags stop at an old release would compare
+`src/` with that release and report every later API change as a `BREAK` (#1093). So the
+script first lists the `vX.Y.Z` tags on `origin` with `git ls-remote`. If `origin` has a tag
+that the clone does not, the script exits with code 2, names the missing tags and asks for
+`git fetch --tags --force origin`. A release tag that the clone has but `HEAD` does not reach
+is not stale: that only means the branch was cut before the release. Without an `origin`
+remote the step is skipped. If `origin` cannot be listed (offline), the script prints a note
+and compares with the local tags. `bin/worktree-setup.sh` fetches the tags, so a worktree
+from `bin/worktree.sh` starts with the newest release tag.
+
 ```bash
 php bin/check-api-signature.php                  # repo root
 php bin/check-api-signature.php path/to/root     # any repository root with src/
@@ -269,6 +279,7 @@ here; change the source and copy it. See [docs/workflow.md](../docs/workflow.md)
 
 ## worktree-setup.sh, worktree-teardown.sh
 
-Repo-specific hooks called by the shared scripts. Setup runs `composer install` in the new
-worktree. Teardown runs `docker compose down -v` for the worktree's compose project (it
+Repo-specific hooks called by the shared scripts. Setup fetches the tags from `origin`
+(`git fetch --tags --force`; a failure is reported, not fatal) and runs `composer install` in
+the new worktree. Teardown runs `docker compose down -v` for the worktree's compose project (it
 refuses to run without `COMPOSE_PROJECT_NAME` from `.env.worktree`).

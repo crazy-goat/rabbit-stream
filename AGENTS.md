@@ -350,7 +350,7 @@ at exit. The certificates go to a gitignored `.e2e-tls.*` directory.
 E2E tests read `RABBITMQ_HOST`, `RABBITMQ_PORT` and `RABBITMQ_MANAGEMENT_PORT`. The TLS test,
 `tests/E2E/TlsConnectionE2ETest.php`, reads `RABBITMQ_TLS_PORT`, `RABBITMQ_TLS_CERT_DIR` and
 `RABBITMQ_TLS_PASSPHRASE`. It skips when these are not set.
-`bin/worktree-setup.sh` runs `composer install`;
+`bin/worktree-setup.sh` fetches the tags from `origin` and runs `composer install`;
 `bin/worktree-teardown.sh` runs `docker compose down -v`.
 
 ### Knowledge base (`docs/helpers/`)
