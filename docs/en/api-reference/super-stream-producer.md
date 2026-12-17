@@ -42,6 +42,7 @@ $producer = $connection->createSuperStreamProducer(
     ?callable $onConfirm = null,        // Optional: confirmation callback
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
+    float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
 ): SuperStreamProducerInterface
 ```
 
@@ -55,6 +56,15 @@ $producer = $connection->createSuperStreamProducer(
 | `$onConfirm` | `?callable` | No | Confirmation callback, passed through to every partition's `Producer` |
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap, passed through to every partition's `Producer` |
 | `$redeclareTimeout` | `float` | No | Re-declare timeout after a `MetadataUpdate`, passed through to every partition's `Producer` |
+| `$closeConfirmDrainTimeout` | `float` | No | Time each partition's `Producer::close()` waits for outstanding publish confirms before reporting them as lost. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). |
+
+### Exceptions
+
+`createSuperStreamProducer()` throws the exceptions listed under
+[Connection::createSuperStreamProducer()](connection.md#createsuperstreamproducer).
+A negative `$closeConfirmDrainTimeout` is not one of them: the factory does not
+check it. Each partition's `Producer` throws `InvalidArgumentException` when it
+is created, that is on the first publish to that partition.
 
 ### Examples
 
@@ -348,6 +358,7 @@ public function close(): void
 #### Notes
 
 - Only partitions that actually had a `Producer` opened (i.e. received at least one message) are closed
+- Each partition's `Producer::close()` waits up to `$closeConfirmDrainTimeout` for its outstanding confirms, so `close()` can take that long once per open partition. What happens to confirms still outstanding after that is described under [Producer::getLostConfirmCount()](producer.md#getlostconfirmcount)
 - Safe to call multiple times
 
 ---
