@@ -43,19 +43,25 @@ function runApiSignatureCheck(array $argv): int
         return 2;
     }
 
-    $missingTags = releaseTagsMissingLocally($root);
-    if ($missingTags !== []) {
-        fwrite(
-            STDERR,
-            sprintf(
-                "The local tags are stale: origin has %s, which this clone does not.\n"
-                . "The API would be compared with an older release and report its changes as breaks.\n"
-                . "Fetch the tags first, for example:\n"
-                . "  git fetch --tags --force origin\n",
-                implode(', ', $missingTags)
-            )
-        );
-        return 2;
+    if (runningInCi()) {
+        // The checkout has the tags for the exact commit. A release tag pushed
+        // while the job runs would make every lint run exit 2 without a PR fault.
+        fwrite(STDERR, "Note: running in CI, comparing with the local tags as checked out.\n");
+    } else {
+        $missingTags = releaseTagsMissingLocally($root);
+        if ($missingTags !== []) {
+            fwrite(
+                STDERR,
+                sprintf(
+                    "The local tags are stale: origin has %s, which this clone does not.\n"
+                    . "The API would be compared with an older release and report its changes as breaks.\n"
+                    . "Fetch the tags first, for example:\n"
+                    . "  git fetch --tags --force origin\n",
+                    implode(', ', $missingTags)
+                )
+            );
+            return 2;
+        }
     }
 
     $tag = newestReleaseTag($root);
@@ -130,13 +136,15 @@ function runApiSignatureCheck(array $argv): int
 }
 
 /**
- * Returns origin's vX.Y.Z tags that the local clone does not have (#1093).
+ * Returns origin's vX.Y.Z tags newer than the newest local vX.Y.Z tag (#1093).
  *
  * A clone whose tags stop at an old release would otherwise compare src/ with
  * that release and report every later API change as a break. Only tags missing
- * locally count: a release that is not an ancestor of HEAD (a branch cut before
- * it) is not stale. Without an origin remote, or when origin cannot be listed
- * (offline), nothing can be told and the check goes on with the local tags.
+ * locally and newer than the newest local release tag count: a tag the clone
+ * has but HEAD does not reach, or an older tag it lacks, cannot make the
+ * comparison baseline older than the newest release it knows. Without an origin
+ * remote, or when origin cannot be listed (offline), nothing can be told and the
+ * check goes on with the local tags.
  *
  * @return list<string>
  */
@@ -163,15 +171,36 @@ function releaseTagsMissingLocally(string $root): array
         return [];
     }
 
+    $newestLocal = null;
+    foreach ($local as $localTag) {
+        if (preg_match('/^v\d+\.\d+\.\d+$/', $localTag) !== 1) {
+            continue;
+        }
+        if ($newestLocal === null || version_compare(substr($localTag, 1), substr($newestLocal, 1), '>')) {
+            $newestLocal = $localTag;
+        }
+    }
+
     $missing = [];
     foreach ($remote as $line) {
-        if (preg_match('#\trefs/tags/(v\d+\.\d+\.\d+)$#', $line, $match) === 1 && !in_array($match[1], $local, true)) {
+        if (preg_match('#\trefs/tags/(v\d+\.\d+\.\d+)$#', $line, $match) !== 1 || in_array($match[1], $local, true)) {
+            continue;
+        }
+        if ($newestLocal === null || version_compare(substr($match[1], 1), substr($newestLocal, 1), '>')) {
             $missing[] = $match[1];
         }
     }
     usort($missing, static fn(string $a, string $b): int => version_compare(substr($a, 1), substr($b, 1)));
 
     return $missing;
+}
+
+/** True when CI is set to a truthy value (GitHub Actions sets CI=true). */
+function runningInCi(): bool
+{
+    $value = getenv('CI');
+
+    return is_string($value) && filter_var($value, FILTER_VALIDATE_BOOLEAN);
 }
 
 /** Returns the newest vX.Y.Z tag that is an ancestor of HEAD, or null. */

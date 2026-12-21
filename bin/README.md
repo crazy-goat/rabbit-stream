@@ -256,13 +256,19 @@ history. The CI `lint` job uses `fetch-depth: 0`.
 
 The local tags can also be stale: a clone whose tags stop at an old release would compare
 `src/` with that release and report every later API change as a `BREAK` (#1093). So the
-script first lists the `vX.Y.Z` tags on `origin` with `git ls-remote`. If `origin` has a tag
-that the clone does not, the script exits with code 2, names the missing tags and asks for
-`git fetch --tags --force origin`. A release tag that the clone has but `HEAD` does not reach
-is not stale: that only means the branch was cut before the release. Without an `origin`
-remote the step is skipped. If `origin` cannot be listed (offline), the script prints a note
-and compares with the local tags. `bin/worktree-setup.sh` fetches the tags, so a worktree
-from `bin/worktree.sh` starts with the newest release tag.
+script first lists the `vX.Y.Z` tags on `origin` with `git ls-remote`. If `origin` has a
+tag that the clone does not have and that is newer than the newest local `vX.Y.Z` tag, the
+script exits with code 2, names the missing tags and asks for `git fetch --tags --force origin`.
+A release tag that the clone has but `HEAD` does not reach is not stale: that only means the
+branch was cut before the release. Without an `origin` remote the step is skipped. If
+`origin` cannot be listed (offline), the script prints a note and compares with the local
+tags. The `git ls-remote` call contacts the remote, so a slow or unreachable remote can delay
+`bin/lint.sh` until git gives up. In CI (`CI` set) the check is skipped: the checkout has
+the tags for the exact commit, and a tag pushed during the run must not fail lint. The script
+prints a note and compares with the local tags. `bin/worktree-setup.sh` fetches the tags
+from `origin`, so a worktree from `bin/worktree.sh` starts with the newest release tag of
+`origin`. If `origin` is a fork without the upstream release tags, fetch the tags from
+`upstream` (`git fetch --tags --force upstream`); the check only lists `origin`'s tags.
 
 ```bash
 php bin/check-api-signature.php                  # repo root

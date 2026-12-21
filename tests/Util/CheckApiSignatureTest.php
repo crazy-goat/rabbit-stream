@@ -423,6 +423,73 @@ class CheckApiSignatureTest extends TestCase
         $this->assertStringContainsString('API signature check against v1.0.0: 0 break(s), 0 allowed.', $stdout);
     }
 
+    public function testSkipsTheStaleTagCheckInCi(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => $this->withoutMethod(self::CLIENT_V1, 'close')],
+        );
+        $origin = $this->makeOrigin(['v1.0.0', 'v1.1.0']);
+        $this->git($root, ['remote', 'add', 'origin', $origin]);
+
+        [$exit, , $stderr] = $this->runCheck($root, true);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Note: running in CI', $stderr);
+        $this->assertStringContainsString('BREAK removed M|CrazyGoat\RabbitStream\Api\Client::close', $stderr);
+        $this->assertStringNotContainsString('stale', $stderr);
+    }
+
+    public function testIgnoresAMissingReleaseTagOlderThanTheNewestLocalTag(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => self::CLIENT_V1],
+        );
+        $origin = $this->makeOrigin(['v0.9.0', 'v1.0.0']);
+        $this->git($root, ['remote', 'add', 'origin', $origin]);
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringNotContainsString('stale', $stderr);
+        $this->assertStringContainsString('API signature check against v1.0.0: 0 break(s), 0 allowed.', $stdout);
+    }
+
+    public function testAHigherLocalTagNotReachableFromHeadIsNotStale(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => self::CLIENT_V1],
+        );
+        $this->git($root, ['checkout', '-q', '-b', 'release']);
+        $this->git($root, ['commit', '-q', '--allow-empty', '-m', 'release 2.0.0']);
+        $this->git($root, ['tag', 'v2.0.0']);
+        $this->git($root, ['checkout', '-q', '-']);
+        $origin = $this->makeOrigin(['v1.0.0', 'v2.0.0']);
+        $this->git($root, ['remote', 'add', 'origin', $origin]);
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringNotContainsString('stale', $stderr);
+        $this->assertStringContainsString('API signature check against v1.0.0: 0 break(s), 0 allowed.', $stdout);
+    }
+
+    public function testPrintsNoOriginNoteWithoutAnOriginRemote(): void
+    {
+        $root = $this->makeRepository(
+            ['Api/Client.php' => self::CLIENT_V1],
+            ['Api/Client.php' => self::CLIENT_V1],
+        );
+
+        [$exit, $stdout, $stderr] = $this->runCheck($root);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertSame('', $stderr);
+        $this->assertStringContainsString('API signature check against v1.0.0', $stdout);
+    }
+
     public function testPassesWhenAnOptionalConstructorParameterIsAppended(): void
     {
         $withOptional = str_replace(
@@ -583,14 +650,25 @@ class CheckApiSignatureTest extends TestCase
         $this->assertStringContainsString('0 break(s), 0 allowed.', $stdout);
     }
 
-    /** @return array{0: int, 1: string, 2: string} */
-    private function runCheck(string $root): array
+    /**
+     * @param bool $inCi Sets CI like GitHub Actions does; without it the remote check runs.
+     * @return array{0: int, 1: string, 2: string}
+     */
+    private function runCheck(string $root, bool $inCi = false): array
     {
         $script = dirname(__DIR__, 2) . '/bin/check-api-signature.php';
+        $env = getenv();
+        if ($inCi) {
+            $env['CI'] = 'true';
+        } else {
+            unset($env['CI']);
+        }
         $process = proc_open(
             [PHP_BINARY, $script, $root],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-            $pipes
+            $pipes,
+            null,
+            $env
         );
         if (!is_resource($process)) {
             $this->fail('Could not start bin/check-api-signature.php');
