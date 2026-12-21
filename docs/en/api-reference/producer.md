@@ -14,6 +14,7 @@ class Producer
     public function send(string $message, ?float $timeout = null): void;
     public function sendWithFilter(string $message, ?string $filterValue, ?float $timeout = null): void;
     public function sendBatch(array $messages, ?float $timeout = null): void;
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
     public function close(): void;
     public function isClosed(): bool;
     public function waitForConfirms(float $timeout = 5.0): void;
@@ -38,6 +39,8 @@ $producer = $connection->createProducer(
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS, // Optional
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,    // Optional
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT, // Optional
+    ?int $batchSize = null,            // Optional: buffer send() calls, auto-flush at this size (#1165)
+    ?float $lingerSeconds = null,      // Optional: also flush when the buffer ages past this (#1154)
 ): ProducerInterface
 ```
 
@@ -51,6 +54,8 @@ $producer = $connection->createProducer(
 | `$maxPendingConfirms` | `int` | No | Hard back-pressure cap on outstanding (unconfirmed) publishes; default `10000`. Sends drain confirms until there is room for the next publish or the entire batch. A batch larger than a positive cap is rejected with `InvalidArgumentException`; `0` disables the cap (unlimited behavior). See [Performance Tuning](../advanced/performance-tuning.md#producer-flow-control-maxpendingconfirms). |
 | `$redeclareTimeout` | `float` | No | How long (seconds) a publish keeps retrying `DeclarePublisher` after a `MetadataUpdate` dropped the publisher; default `5.0`. `0` fails on the first attempt. Must be `>= 0`. See [isStale()](#isstale). |
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them; default `2.0` seconds. Must be `>= 0`. |
+| `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and, with a positive `$maxPendingConfirms`, no larger than it; otherwise `InvalidArgumentException`. |
+| `$lingerSeconds` | `?float` | No | Flush the buffered sends once the oldest buffered message is this many seconds old (#1154). Requires `$batchSize` and must be greater than 0; otherwise `InvalidArgumentException`. |
 
 The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`. It also takes an optional `$sequenceFloor` (`?int`) that `Connection::createSuperStreamProducer()` sets for the 1.x migration (#931): a named producer then resumes at `max(querySequence(), $sequenceFloor) + 1`. Set it only when you build partition producers yourself.
 
@@ -106,6 +111,7 @@ public function send(string $message, ?float $timeout = null): void
 - `InvalidArgumentException` - If the serialized `Publish` request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 
@@ -117,9 +123,10 @@ $producer->send('Urgent message', timeout: 1.0);
 #### Notes
 
 - `$message` is a plain payload string; it is automatically wrapped in a single AMQP 1.0 Data section on the wire, so a consumer's `Message::getBody()` returns the same string unchanged
-- To publish pre-encoded AMQP 1.0 bytes, use the low-level API with `AmqpMessageEncoder::encodeDataSection()` — `send()` would wrap them again
+- To publish pre-encoded AMQP 1.0 bytes, use the low-level API with `AmqpMessageEncoder::encodeDataSection()` — `send()` would wrap them again. For a typed body value instead of raw bytes, `AmqpMessageEncoder::encodeAmqpValueSection()` builds an AmqpValue section from a PHP value (#1166)
 - Messages are assigned an auto-incrementing publishing ID internally
 - The message is not immediately confirmed; use `waitForConfirms()` or the `onConfirm` callback
+- With a batch size configured, `send()` buffers instead of writing immediately: the batch goes out when the buffer fills or `flush()` is called, and publishing ids are assigned at flush time (#1165)
 - For high throughput, consider `sendBatch()` instead
 
 ---
@@ -153,6 +160,7 @@ public function sendBatch(array $messages, ?float $timeout = null): void
 - `InvalidArgumentException` - If the serialized `Publish` request exceeds the negotiated outgoing frame size, or the batch exceeds a positive `maxPendingConfirms` limit
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 
@@ -174,6 +182,80 @@ $producer->sendBatch($messages);
 - Each message is a plain payload string, automatically wrapped in an AMQP 1.0 Data section (same encoding as `send()`)
 - Each message still gets its own publishing ID and confirmation
 - Empty arrays are silently ignored (no-op)
+
+---
+
+### flush()
+
+Publish every message buffered by `send()` as one batch (#1165).
+
+```php
+public function flush(): void
+```
+
+#### Notes
+
+- Only meaningful with a batch size configured; with immediate sending, or an empty buffer, this is a no-op
+- Publishing ids and pending-confirm slots are assigned at flush time, exactly like `sendBatch()`
+- A failed flush keeps the buffer intact for a retry
+- `sendBatch()`, `sendBatchCompressed()`, `sendWithFilter()` and `waitForConfirms()` flush the buffer first to preserve order; `close()` flushes before releasing the publisher
+
+#### Exceptions
+
+- `ClosedProducerException` - If the producer is already closed
+
+---
+### sendBatchCompressed()
+
+Publish multiple messages as one gzip-compressed sub-batch entry (codec 1).
+
+```php
+/**
+ * @param string[] $messages
+ */
+public function sendBatchCompressed(array $messages, ?float $timeout = null): void
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$messages` | `array<string>` | Yes | Array of message strings |
+| `$timeout` | `?float` | No | Socket write timeout in seconds |
+
+#### Return Value
+
+`void`
+
+#### Exceptions
+
+- `ConnectionException` - If the socket is not connected or the write/read fails
+- `DeserializationException` - If a response or server-push frame read while draining back-pressure cannot be deserialized
+- `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed 32 MiB (33 554 432 bytes), the batch exceeds a positive `maxPendingConfirms` limit, or the producer is named (the broker stores only the sub-batch lead id, so deduplication would silently cover only the first message of each batch; use `sendBatch()` for a named producer) (#1135)
+- `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
+- `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
+
+#### Example
+
+```php
+$messages = array_fill(0, 1000, 'small repetitive payload');
+
+$producer->sendBatchCompressed($messages);
+$producer->waitForConfirms();
+```
+
+#### Notes
+
+- Requires the PHP `ext-zlib` extension, both to publish and to consume gzip sub-batches
+- Each payload is wrapped in an AMQP 1.0 Data section (same encoding as `send()`), prefixed with its uint32 length, concatenated and gzip-compressed into one sub-batch entry; the broker stores one compressed Osiris sub-batch, and a consumer reads the messages back with the same contents, offsets and order
+- Each message still gets its own publishing id, `pendingConfirms` slot and `onConfirm` outcome, like `sendBatch()`. The wire entry carries the first message id and the broker confirms only that lead id; the producer fans the confirmation or publish error out to every id of the batch
+- The 32 MiB uncompressed limit matches the consumer's per-chunk gzip budget; a batch over the limit would make the library's own consumer reject the chunk. The consumer budget is per chunk, so keep concurrently written compressed batches below 32 MiB total per chunk
+- The outgoing frame-size limit is checked against the actual compressed frame, before the send
+- Empty arrays are silently ignored (no-op)
+- This uses Publish v1 with no filter value; use `sendBatch()` or `sendWithFilter()` when per-message filtering is needed
+- With a named producer the broker stores the sub-batch's lead publishing id as the stream sequence, not the highest id of its inner messages; a later restart resumes above that lead id
+- `SuperStreamProducer::sendBatchCompressed()` sends one compressed sub-batch per destination partition (#1134)
 
 ---
 
@@ -204,6 +286,7 @@ public function sendWithFilter(string $message, ?string $filterValue, ?float $ti
 - `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If `$filterValue` is not null but the broker did not negotiate `Publish` v2 (stream filtering requires RabbitMQ 3.13+), or a re-declare is rejected
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
+- `ClosedProducerException` - If the producer is already closed
 
 #### Example
 
@@ -227,6 +310,12 @@ Close the producer and release server resources.
 ```php
 public function close(): void
 ```
+
+`close()` never redials. With automatic reconnect enabled, a transport already
+known to be lost is not reopened just to delete a publisher the broker forgot:
+the local publisher id is released and `DeletePublisher` is skipped. A
+connection without automatic reconnect keeps the previous behaviour of
+attempting the release and reporting its failure.
 
 #### Parameters
 
@@ -263,7 +352,7 @@ try {
 - Frees the publisher ID for reuse
 - Does not close the underlying connection
 - Safe to call multiple times (idempotent)
-- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount) and reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`), and those ids stay in [`getPendingConfirms()`](#getpendingconfirms)
+- Keeps the confirm callback registered through the `DeletePublisher` exchange and drains any still-in-flight confirms (bounded); anything not drained in time is counted by [`getLostConfirmCount()`](#getlostconfirmcount) and reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`), and those ids stay in [`getPendingConfirms()`](#getpendingconfirms). If the drain itself throws (a malformed frame, a protocol error, or a throwing `onConfirm` callback), `close()` reports the still-unconfirmed IDs once each as failed with `Producer::CLOSE_DRAIN_FAILED_ERROR_CODE` (`0x10002`), counts them in `getLostConfirmCount()`, clears them from `getPendingConfirms()`, and rethrows the drain exception.
 - If the `DeletePublisher` exchange fails, each unconfirmed publish is reported once through `onConfirm` as failed with `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`), counted by `getLostConfirmCount()`, and logged in one warning. `close()` then rethrows the exception from the `DeletePublisher` exchange.
 
 ---
@@ -282,7 +371,7 @@ Returns `true` once `close()` has been called, even when the `DeletePublisher` e
 
 ### waitForConfirms()
 
-Block until all pending publish confirmations are received.
+Block until all pending publish confirmations are received. Publishes a `close()` drain timeout already reported as failed are not waited for again: they can never be confirmed (the publisher is unregistered), so calling `waitForConfirms()` after such a timeout returns at once instead of burning the whole timeout, and the ids are not reported or counted a second time (#1101).
 
 ```php
 public function waitForConfirms(float $timeout = 5.0): void
@@ -411,7 +500,7 @@ echo $producer->getPendingConfirms(); // 0
 
 #### Notes
 
-- Decremented as `onConfirm`/publish-error frames arrive, whether observed via `waitForConfirms()`, the `onConfirm` callback, or the `maxPendingConfirms` back-pressure drain in `send()`/`sendBatch()`
+- Decremented as `onConfirm`/publish-error frames arrive, whether observed via `waitForConfirms()`, the `onConfirm` callback, or the `maxPendingConfirms` back-pressure drain in `send()`/`sendBatch()`/`sendBatchCompressed()`
 - Incremented only once the frame has actually been written: a `send()` that throws leaves the count (and the publishing ID) untouched, so a later `waitForConfirms()` is never blocked by a message the broker never received
 - Tracked per publishing id, not as a bare counter (since #521): a duplicate or late `PublishConfirm`/`PublishError` for an id that has already been retired is ignored, so `waitForConfirms()` cannot return while messages are still unconfirmed and a `MetadataUpdate` that makes the producer stale (`isStale()` returns `true`) reports exactly the still-outstanding ids as failed
 - Tracked as a set, so bookkeeping is O(outstanding) rather than O(1): with `maxPendingConfirms: 0` it grows until confirms are drained (see [Performance Tuning](../advanced/performance-tuning.md#producer-flow-control-maxpendingconfirms))
@@ -464,6 +553,7 @@ if ($producer->getLostConfirmCount() > 0) {
   the number of affected publishing ids, and a bounded prefix of them (at most
   10 ids in the log context, regardless of how many were outstanding), so
   operators can tell "the broker stopped confirming" from "everything drained".
+- Publishes abandoned because the `close()` drain itself throws are reported with `Producer::CLOSE_DRAIN_FAILED_ERROR_CODE` (`0x10002`), counted here, and removed from `getPendingConfirms()`; `close()` rethrows the drain exception after reporting them.
 - Connection-loss, publisher-loss and failed-`DeletePublisher` ids are reported
   through `onConfirm` as failed and removed from `getPendingConfirms()`. Connection
   loss and a failed `DeletePublisher` use `Producer::CONNECTION_LOST_ERROR_CODE`
@@ -487,10 +577,12 @@ public function isStale(): bool
 ```
 
 Whether the broker has dropped this publisher — it pushed a `MetadataUpdate`
-for the stream, or answered a publish with `PUBLISHER_NOT_EXIST` /
-`STREAM_NOT_AVAILABLE`. The next `send()`, `sendBatch()` or `sendWithFilter()`
-re-runs `DeclarePublisher` before publishing, retrying with exponential
-back-off for up to `$redeclareTimeout` seconds and throwing a
+for the stream, answered a publish with `PUBLISHER_NOT_EXIST` /
+`STREAM_NOT_AVAILABLE`, or the connection was lost while automatic reconnect
+is enabled (the next publish then re-declares it on the new socket). The next
+`send()`, `sendBatch()`,
+`sendBatchCompressed()` or `sendWithFilter()` re-runs `DeclarePublisher` before publishing, retrying with
+exponential back-off for up to `$redeclareTimeout` seconds and throwing a
 `ProtocolException` if the stream is still gone.
 
 Unconfirmed messages are lost when this happens: they are reported to the
@@ -516,8 +608,27 @@ public function getRedeclareCount(): int
 ```
 
 How many times this publisher has been successfully re-declared after a
-`MetadataUpdate`. Useful as a health metric: a number that keeps growing means
-the stream is flapping.
+`MetadataUpdate` or a reconnected socket. Useful as a health metric: a number
+that keeps growing means the stream or the connection is flapping.
+
+---
+
+### onConnectionReestablished()
+
+```php
+public function onConnectionReestablished(): void
+```
+
+Internal callback of the opt-in automatic reconnect
+([`ReconnectSettings`](value-objects.md#reconnectsettings)). The owning
+`Connection` calls it after it has redialled and replayed the handshake,
+before the next publish. It marks the producer stale (the new socket never saw
+`DeclarePublisher`) and arms the connection-lost handler again, so the next
+publish re-declares the same name and a later loss is still reported.
+
+Not part of the public API; do not call it from application code. Publishes
+that were in flight when the socket was lost were already reported through
+`onConfirm` with `CONNECTION_LOST_ERROR_CODE` and are not resent.
 
 ---
 
@@ -700,7 +811,7 @@ $producer->close();
 **Pros:** Non-blocking, per-message tracking  
 **Cons:** More complex code
 
-### Pattern 4: Named Producer with Deduplication
+### Pattern 4: Named Producer Resume
 
 For a publish sequence that resumes cleanly after a reconnect or process
 restart:

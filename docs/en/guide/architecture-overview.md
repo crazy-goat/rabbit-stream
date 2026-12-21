@@ -62,6 +62,7 @@ The low-level API provides direct access to the RabbitMQ Streams Protocol:
 | `CrazyGoat\RabbitStream\Client\` | High-level API for applications | `Connection`, `Producer`, `Consumer`, `Message`, `AmqpMessageDecoder` |
 | `CrazyGoat\RabbitStream\Contract\` | Interfaces defining contracts | `CorrelationInterface`, `KeyVersionInterface` |
 | `CrazyGoat\RabbitStream\Enum\` | Protocol enumerations | `KeyEnum` (command keys), `ResponseCodeEnum` (status codes) |
+| `CrazyGoat\RabbitStream\Internal\` | Internal implementation helpers (outside the API freeze) | `OsirisChunkBounds` |
 | `CrazyGoat\RabbitStream\Request\` | Client→Server command classes | `*RequestV1` classes (e.g., `PublishRequestV1`, `SubscribeRequestV1`) |
 | `CrazyGoat\RabbitStream\Response\` | Server→Client response classes | `*ResponseV1` classes (e.g., `OpenResponseV1`, `DeliverResponseV1`) |
 | `CrazyGoat\RabbitStream\Serializer\` | Swappable serialization strategies | `BinarySerializerInterface`, `PhpBinarySerializer` |

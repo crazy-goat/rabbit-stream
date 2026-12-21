@@ -755,6 +755,61 @@ class AmqpDecoderMessageTest extends TestCase
         $this->assertSame('Y', $sections['body']);
     }
 
+    public function testTwoAmqpSequenceSectionsConcatenateInOrder(): void
+    {
+        // GitHub #1052: AMQP 1.0 allows several AmqpSequence sections; the body
+        // is the concatenation of their elements, not only the last section.
+        $message = "\x00\x53\x76\xc0\x03\x01\x52\x2a"
+            . "\x00\x53\x76\xc0\x03\x01\x52\x2b";
+
+        $sections = AmqpDecoder::decodeMessage($message);
+
+        $this->assertSame([42, 43], $sections['body']);
+    }
+
+    public function testThreeAmqpSequenceSectionsConcatenateInOrder(): void
+    {
+        $message = "\x00\x53\x76\xc0\x03\x01\x52\x2a"
+            . "\x00\x53\x76\xc0\x03\x01\x52\x2b"
+            . "\x00\x53\x76\xc0\x03\x01\x52\x2c";
+
+        $sections = AmqpDecoder::decodeMessage($message);
+
+        $this->assertSame([42, 43, 44], $sections['body']);
+    }
+
+    public function testAmqpSequenceAfterDataDoesNotResurrectAnEarlierSequence(): void
+    {
+        // Sequence, then Data (tolerated replacement), then Sequence again: only
+        // the last sequence is the body - the discarded first one must not return.
+        $message = "\x00\x53\x76\xc0\x03\x01\x52\x2a"
+            . $this->buildDataSection('Y')
+            . "\x00\x53\x76\xc0\x03\x01\x52\x2b";
+
+        $sections = AmqpDecoder::decodeMessage($message);
+
+        $this->assertSame([43], $sections['body']);
+    }
+
+    public function testDataThenAmqpSequenceKeepsOnlyTheSequenceTolerantly(): void
+    {
+        $message = $this->buildDataSection('Y')
+            . "\x00\x53\x76\xc0\x03\x01\x52\x2a";
+
+        $sections = AmqpDecoder::decodeMessage($message);
+
+        $this->assertSame([42], $sections['body']);
+    }
+
+    public function testTwoAmqpValueSectionsKeepTheLastOneTolerantly(): void
+    {
+        $message = $this->buildAmqpValueSection('X')
+            . $this->buildAmqpValueSection('Z');
+
+        $sections = AmqpDecoder::decodeMessage($message);
+
+        $this->assertSame('Z', $sections['body']);
+    }
     public function testAmqpSequenceBodyDecodes(): void
     {
         // AmqpSequence 0x76: list8 with one smalluint 42

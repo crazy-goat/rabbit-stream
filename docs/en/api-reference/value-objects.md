@@ -10,7 +10,7 @@ All value objects are immutable and located in `src/VO/` and `src/Client/` direc
 
 Specifies where to start consuming from a stream. Located in `src/VO/OffsetSpec.php`.
 
-The `OffsetSpec` value object defines the starting position for a consumer subscription. It supports first/last/next, a specific offset, and a timestamp — the five offset types the RabbitMQ Stream protocol defines (plus `none`, valid only in a `ConsumerUpdate` reply).
+The `OffsetSpec` value object defines the starting position for a consumer subscription. It supports first/last/next, a specific offset, and a timestamp — the five offset types the RabbitMQ Stream protocol defines (plus `none`, valid only in a `ConsumerUpdate` reply). It is also the argument of [`Connection::resolveOffsetSpec()`](connection.md#resolveoffsetspec), whose broker answer is usually a chunk id and, for a specification at or past the end of the stream, the next offset to be written.
 
 ### Type Constants
 
@@ -417,6 +417,45 @@ $id = $message->getPublishingId(); // 1
 $array = $message->toArray();
 // ['publishingId' => 1, 'filterValue' => 'order-type:priority', 'data' => '{...}']
 ```
+
+---
+
+## PublishedSubBatch
+
+Compressed (or uncompressed) sub-batch entry to be published in a Publish v1 frame. Located in `src/VO/PublishedSubBatch.php`.
+
+A sub-batch entry groups several records under one lead publishing id. The broker confirms only the lead id. The body is the concatenation of the inner records, each encoded as a uint32 length prefix followed by the record bytes. `Producer::sendBatchCompressed()` builds a gzip-coded instance; `PublishedSubBatch` is also accepted by `PublishRequestV1`.
+
+### Constructor
+
+```php
+public function __construct(
+    private readonly int $publishingId,
+    private readonly int $messageCount,
+    private readonly int $uncompressedSize,
+    private readonly string $compressedData,
+    private readonly int $codec = self::CODEC_GZIP,
+)
+```
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$publishingId` | `int` | Yes | Lead publishing id (uint64) |
+| `$messageCount` | `int` | Yes | Number of inner records (1 to 65535) |
+| `$uncompressedSize` | `int` | Yes | Length of the uncompressed inner records in bytes (uint32) |
+| `$compressedData` | `string` | Yes | Encoded sub-batch body (gzip stream for codec 1) |
+| `$codec` | `int` | No | Compression codec; defaults to `PublishedSubBatch::CODEC_GZIP` (1) |
+
+### Getters
+
+`getPublishingId()`, `getMessageCount()`, `getUncompressedSize()`, `getCompressedSize()` and `getCodec()` return the constructor values (the compressed size is the byte length of `$compressedData`).
+
+### Implements
+
+- `ToStreamBufferInterface` - Can be serialized to protocol buffer
+- `ToArrayInterface` - Can be converted to array
 
 ---
 
@@ -1019,6 +1058,69 @@ $message = AmqpMessageDecoder::decode($entry->getData());
 
 ---
 
+## ReconnectSettings
+
+Limits for the opt-in automatic reconnect of [`Connection::create()`](connection.md#automatic-reconnect). Located in `src/VO/ReconnectSettings.php`.
+
+Passing an instance as the `$reconnect` argument enables recovery after a socket loss; passing nothing (`null`) keeps the previous behaviour, in which the library never reopens a lost socket. The instance is immutable.
+
+### Constructor
+
+```php
+public function __construct(
+    public readonly int $maxAttempts = self::DEFAULT_MAX_ATTEMPTS,
+    public readonly float $maxElapsedSeconds = self::DEFAULT_MAX_ELAPSED_SECONDS,
+    public readonly float $initialBackoffSeconds = self::DEFAULT_INITIAL_BACKOFF_SECONDS,
+    public readonly float $maxBackoffSeconds = self::DEFAULT_MAX_BACKOFF_SECONDS,
+)
+```
+
+### Constants
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `DEFAULT_MAX_ATTEMPTS` | 5 | Dial-and-handshake attempts, including the first |
+| `DEFAULT_MAX_ELAPSED_SECONDS` | 30.0 | Wall-clock budget of one recovery |
+| `DEFAULT_INITIAL_BACKOFF_SECONDS` | 0.1 | Delay before the second attempt |
+| `DEFAULT_MAX_BACKOFF_SECONDS` | 5.0 | Ceiling of the exponential back-off |
+
+### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$maxAttempts` | `int` | No | Upper bound on dial-and-handshake attempts, including the first. At least 1. |
+| `$maxElapsedSeconds` | `float` | No | Wall-clock budget of a recovery, in seconds, counted from the moment the loss is detected. It is a real bound, not only a bound on attempt starts: no attempt starts after it, the dial and every handshake read of the current attempt are capped by the time left, and a back-off that would overrun it ends the recovery. One I/O call already in progress may overshoot it. Positive and finite. |
+| `$initialBackoffSeconds` | `float` | No | Delay before the second attempt. Positive and finite. |
+| `$maxBackoffSeconds` | `float` | No | Cap on the exponential back-off. Finite and at least `$initialBackoffSeconds`. |
+
+### Throws
+
+- `InvalidArgumentException` - If `$maxAttempts` is below 1, if a duration is zero, negative, `NAN` or infinite, or if `$maxBackoffSeconds` is below `$initialBackoffSeconds`.
+
+### Example
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    host: 'localhost',
+    port: 5552,
+    reconnect: new ReconnectSettings(
+        maxAttempts: 10,
+        maxElapsedSeconds: 60.0,
+        initialBackoffSeconds: 0.2,
+        maxBackoffSeconds: 2.0,
+    ),
+);
+```
+
+A recovery that exhausts these limits throws `ConnectionException` from the operation that triggered it, with the last attempt's failure as `getPrevious()` and the measured elapsed time in the message.
+
+Because the budget is separate from the timeout of the call that triggered the recovery, a `Consumer::read(timeout: 2)` can still wait longer than two seconds if the recovery budget is larger than two seconds and the broker accepts TCP but does not answer. Lower `maxElapsedSeconds` when the caller's timeout is the tighter bound.
+
+---
+
 ## Summary
 
 ### Value Objects by Category
@@ -1026,6 +1128,7 @@ $message = AmqpMessageDecoder::decode($entry->getData());
 #### Publishing
 - `PublishedMessage` - Single message for v1 protocol
 - `PublishedMessageV2` - Message with filter support for v2 protocol
+- `PublishedSubBatch` - Compressed sub-batch entry for Publish v1
 - `PublishingError` - Error details for failed publishes
 - `ConfirmationStatus` - Confirmation status for published messages
 
@@ -1041,6 +1144,7 @@ $message = AmqpMessageDecoder::decode($entry->getData());
 - `Broker` - RabbitMQ broker node information
 - `KeyValue` - Generic key-value pair for properties
 - `CommandVersion` - Protocol command version information
+- `ReconnectSettings` - Limits of the opt-in automatic reconnect
 
 ### Common Interfaces
 

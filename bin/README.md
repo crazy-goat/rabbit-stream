@@ -57,6 +57,65 @@ PHP-CS-Fixer formats the code. The `php-cs-fixer` step checks the formatting wit
 The `--fix` run applies `php-cs-fixer fix` and then `phpcbf`. The `phpcs` step checks the full PSR-12
 standard with `phpcs.xml.dist`. `phpcbf` fixes some of these violations. Fix the others by hand.
 
+## check-docs-links.php
+
+Checks every relative link in the English documentation. The default scope is `docs/en`;
+pass another docs root to widen or narrow it.
+
+The script walks every `*.md` file below the docs root and skips the links GitHub resolves
+itself: absolute URLs (`scheme://...`) and `mailto:` links. A relative target must exist on
+disk. It resolves the target from the directory of the file that holds the link; a target
+that starts with `/` resolves from the current working directory, which is the repository
+root when `bin/lint.sh` runs it. A link with an empty target (`[text](#anchor)`) points at the
+current file.
+
+A `#anchor` on a `.md` target is checked too. The script rebuilds the GitHub heading slugs of
+the target file — lowercase, spaces to hyphens, punctuation dropped, and `-1`, `-2` appended
+to duplicate headings. It reads ATX (`# Heading`) and setext headings and ignores fenced
+code. A renamed heading therefore fails the link that pointed at it, not just a deleted file.
+
+```bash
+php bin/check-docs-links.php                  # docs/en
+php bin/check-docs-links.php path/to/docs     # another docs root
+```
+
+Exit codes: `0` all relative links resolve, `1` a missing file or anchor, `2` usage error.
+The check runs inside `bin/lint.sh` as the `docs-links` step.
+
+## check-docs-symbols.php
+
+Checks that the class names and named constructor arguments in the documentation still exist.
+The default scope is `docs/en`; `docs/archive/` is excluded on purpose (#766) because its
+notes describe past development states, not the current API. An explicit docs-root argument
+is honoured as given. The second argument names the `composer.json` the script reads for the
+`autoload-dev` PSR-4 prefix, so the test namespace and its classes can appear in examples
+without an edit here.
+
+The script walks every `*.md` file below the docs root and reports:
+
+- a `CrazyGoat\RabbitStream\...` reference that names no class or namespace in `src/`,
+- a `new ClassName(...)` call that uses a named argument the constructor does not declare,
+- a `new` call whose class is neither imported, fully qualified, nor on the short
+  `$allowedUnqualifiedClasses` list at the top of the script. The fence cannot be checked in
+  that case, so the script asks for a `use` statement or the fully qualified name.
+
+Only fenced blocks tagged `php` are parsed; other fences are ignored. A fence that shows
+deliberately illustrative code can opt out by putting `<!-- docs-lint: ignore -->` on the
+line immediately before the opening fence.
+
+The ignore applies to that fence only. Class references outside fences are always checked;
+only fence contents can be ignored.
+
+```bash
+php bin/check-docs-symbols.php                  # docs/en and the repository composer.json
+php bin/check-docs-symbols.php path/to/docs     # another docs root
+php bin/check-docs-symbols.php docs custom.json # another composer file
+```
+
+Exit codes: `0` every class and named argument resolves, `1` an unknown class, unknown named
+argument or unchecked `new`, `2` usage or composer-config error. The check runs inside
+`bin/lint.sh` as the `docs-symbols` step.
+
 ## check-docs-frame-keys.php
 
 Checks documented command-key literals against `KeyEnum` and validates logged protocol frames. An
@@ -161,6 +220,9 @@ The script reads the newest `vX.Y.Z` tag that `HEAD` reaches. It exports the `sr
 that tag with `git archive`. It dumps the public members of both trees with reflection. It runs
 each dump in a child process, because both trees use the same class names.
 
+Types under `src/Internal/` (`CrazyGoat\RabbitStream\Internal\`) are outside the public API
+freeze (#917). The script does not dump them, so their additions, changes and removals pass.
+
 The script fails on these changes:
 
 - A removed or changed public member: method, property, constant, enum case, type, or an
@@ -176,10 +238,14 @@ and a class that implements a new interface.
 
 Known limits:
 
-- The script treats an `@internal` type as API. It does not read the annotation.
+- The script treats an `@internal` type outside `src/Internal/` as API. It does not read the
+  annotation.
 - The script passes an added enum case. Code that matches every case can break, and the
   script does not detect it.
 - The script checks signatures only. It does not detect a change in behaviour.
+- Public signatures must not name `Internal` types (#1139). They are excluded from
+  both dumps, so a public reference would be invisible to the freeze: the script
+  fails when a dumped method, property, parent or interface mentions `CrazyGoat\RabbitStream\Internal\`.
 
 List an intended break in `api-breaks.txt` in the repository root. Each line holds a key from
 the `BREAK` output and a reason. See
@@ -187,6 +253,22 @@ the `BREAK` output and a reason. See
 
 If no release tag is reachable, the script exits with code 2. It then asks for the full
 history. The CI `lint` job uses `fetch-depth: 0`.
+
+The local tags can also be stale: a clone whose tags stop at an old release would compare
+`src/` with that release and report every later API change as a `BREAK` (#1093). So the
+script first lists the `vX.Y.Z` tags on `origin` with `git ls-remote`. If `origin` has a
+tag that the clone does not have and that is newer than the newest local `vX.Y.Z` tag, the
+script exits with code 2, names the missing tags and asks for `git fetch --tags --force origin`.
+A release tag that the clone has but `HEAD` does not reach is not stale: that only means the
+branch was cut before the release. Without an `origin` remote the step is skipped. If
+`origin` cannot be listed (offline), the script prints a note and compares with the local
+tags. The `git ls-remote` call contacts the remote, so a slow or unreachable remote can delay
+`bin/lint.sh` until git gives up. In CI (`CI` set) the check is skipped: the checkout has
+the tags for the exact commit, and a tag pushed during the run must not fail lint. The script
+prints a note and compares with the local tags. `bin/worktree-setup.sh` fetches the tags
+from `origin`, so a worktree from `bin/worktree.sh` starts with the newest release tag of
+`origin`. If `origin` is a fork without the upstream release tags, fetch the tags from
+`upstream` (`git fetch --tags --force upstream`); the check only lists `origin`'s tags.
 
 ```bash
 php bin/check-api-signature.php                  # repo root
@@ -203,6 +285,7 @@ here; change the source and copy it. See [docs/workflow.md](../docs/workflow.md)
 
 ## worktree-setup.sh, worktree-teardown.sh
 
-Repo-specific hooks called by the shared scripts. Setup runs `composer install` in the new
-worktree. Teardown runs `docker compose down -v` for the worktree's compose project (it
+Repo-specific hooks called by the shared scripts. Setup fetches the tags from `origin`
+(`git fetch --tags --force`; a failure is reported, not fatal) and runs `composer install` in
+the new worktree. Teardown runs `docker compose down -v` for the worktree's compose project (it
 refuses to run without `COMPOSE_PROJECT_NAME` from `.env.worktree`).

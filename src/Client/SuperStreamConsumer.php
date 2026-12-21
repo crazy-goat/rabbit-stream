@@ -29,6 +29,7 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 class SuperStreamConsumer implements SuperStreamConsumerInterface
 {
     private int $roundRobinIndex = 0;
+    private bool $partitionsStale = false;
 
     /**
      * Create a consumer that aggregates reads across all super-stream partitions.
@@ -37,14 +38,72 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      * @param array<string, ConsumerInterface> $consumers Partition stream name => Consumer.
      * @param \Closure(float): int $readLoop Runs exactly one bounded readLoop() pass
      *                                        on the underlying connection.
+     * @param (\Closure(): list<string>)|null $partitionsResolver re-resolves the partition
+     *        list after a reconnect; null keeps the initial list forever
+     * @param (\Closure(string): ConsumerInterface)|null $consumerFactory creates the
+     *        consumer for a partition that appears during a refresh
      */
     public function __construct(
-        private readonly array $partitions,
-        private readonly array $consumers,
+        private array $partitions,
+        private array $consumers,
         private readonly \Closure $readLoop,
+        private readonly ?\Closure $partitionsResolver = null,
+        private readonly ?\Closure $consumerFactory = null,
     ) {
     }
 
+    /**
+     * Called (by the Connection reconnect repair) when the socket was
+     * re-established: the partition list from creation time may no longer
+     * match the broker, so the next read re-resolves it (GitHub #1131).
+     */
+    public function markPartitionsStale(): void
+    {
+        $this->partitionsStale = true;
+    }
+
+    /**
+     * Whether the partition list needs to be refreshed before the next read.
+     *
+     * @return bool True when a topology refresh is pending.
+     */
+    public function isPartitionsStale(): bool
+    {
+        return $this->partitionsStale;
+    }
+
+    /**
+     * Re-resolve the partition list now (normally done lazily on the next read).
+     * Consumers of partitions that disappeared are closed and dropped; a
+     * consumer is created and subscribed for each partition that appeared.
+     * Kept partitions keep their consumer: the reconnect already marked it
+     * subscription-lost, so the next read re-subscribes it in place.
+     */
+    public function refreshPartitions(): void
+    {
+        if ($this->partitionsResolver instanceof \Closure && $this->consumerFactory instanceof \Closure) {
+            $newPartitions = ($this->partitionsResolver)();
+            foreach ($this->consumers as $partition => $consumer) {
+                if (!in_array($partition, $newPartitions, true)) {
+                    $consumer->close();
+                    unset($this->consumers[$partition]);
+                }
+            }
+            foreach ($newPartitions as $partition) {
+                $this->consumers[$partition] ??= ($this->consumerFactory)($partition);
+            }
+            $this->partitions = $newPartitions;
+            $this->roundRobinIndex = 0;
+        }
+        $this->partitionsStale = false;
+    }
+
+    private function ensureFreshPartitions(): void
+    {
+        if ($this->partitionsStale) {
+            $this->refreshPartitions();
+        }
+    }
     private function consumerFor(string $partition): ConsumerInterface
     {
         if (!isset($this->consumers[$partition])) {
@@ -98,6 +157,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      */
     public function read(float $timeout = 5.0): array
     {
+        $this->ensureFreshPartitions();
         $this->waitForMessages($timeout);
 
         $messages = [];
@@ -117,6 +177,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      */
     public function readOne(float $timeout = 5.0): ?Message
     {
+        $this->ensureFreshPartitions();
         $this->waitForMessages($timeout);
 
         $count = count($this->partitions);

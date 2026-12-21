@@ -28,7 +28,7 @@ public function __construct(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `$host` | `string` | `'127.0.0.1'` | RabbitMQ server hostname or IP address |
+| `$host` | `string` | `'127.0.0.1'` | RabbitMQ server hostname or IP address; an IPv6 address may be given with or without brackets |
 | `$port` | `int` | `5552` | RabbitMQ Stream protocol port |
 | `$logger` | `LoggerInterface` | `NullLogger` | PSR-3 logger for debug output |
 | `$serializer` | `BinarySerializerInterface` | `PhpBinarySerializer` | Binary serializer for frame encoding |
@@ -41,14 +41,14 @@ public function __construct(
 
 ### connect()
 
-Establishes the TCP socket connection to the RabbitMQ server. With a `TlsConfig`, the `ssl://` transport completes the TLS handshake inside this call, within `$socketTimeout`. The stream is closed when `connect()` fails.
+Establishes the TCP socket connection to the RabbitMQ server. Calling it on an already connected instance throws a `ConnectionException` and leaves the open stream untouched; call `close()` before reconnecting. With a `TlsConfig`, the `ssl://` transport completes the TLS handshake inside this call, within `$socketTimeout`. The stream is closed when `connect()` fails.
 
 ```php
 public function connect(): void
 ```
 
 **Throws:**
-- `ConnectionException` - If socket creation, connection or the TLS handshake fails, or if the stream cannot be put in non-blocking mode
+- `ConnectionException` - If socket creation, connection or the TLS handshake fails, if the stream cannot be put in non-blocking mode, or if the connection is already open
 
 **Example:**
 ```php
@@ -114,6 +114,67 @@ not a silent peer. A read that waits in the middle of a frame also applies this
 rule, and it sends an idle heartbeat while it waits. The read still ends at
 `socketTimeout`. Heartbeats are not maintained while application code runs outside
 a library call. A negotiated interval of zero disables heartbeat handling.
+
+### setReconnectHandler()
+
+Installs the hook that re-establishes this connection after a loss (GitHub #916).
+
+```php
+public function setReconnectHandler(?callable $handler): void
+```
+
+`Connection::create()` installs one when it is given a
+[`ReconnectSettings`](value-objects.md#reconnectsettings); the closure redials this
+very object, replays the handshake and repairs the producers and consumers that
+live on it. Passing `null` disables reconnect again. A bare `StreamConnection`
+has no handler, so it stays single-use: a lost socket throws
+`ConnectionException` and the caller opens a new connection.
+
+A server-initiated `Close` is never redialled, even with a handler.
+
+### isReconnectEnabled()
+
+Whether a reconnect handler is installed.
+
+```php
+public function isReconnectEnabled(): bool
+```
+
+**Returns:** `true` when a lost socket can be reopened by the library.
+
+### ensureConnected()
+
+Redials a connection that is known to be gone, when automatic reconnect is enabled.
+
+```php
+public function ensureConnected(): void
+```
+
+`sendMessage()`, `readMessage()` and `readLoop()` call it before using the
+socket. With no handler it does nothing, preserving the previous behaviour;
+with a handler it runs once. Only an already-detected loss triggers a redial:
+a peer that closed the socket without this process noticing still reports
+`isConnected()` as `true`, so the operation that discovers the loss fails and
+the following one reconnects. A server-initiated `Close` is not recovered.
+
+**Throws:** `ConnectionException` when a redial is attempted and cannot be
+completed.
+
+### resetServerClose()
+
+Forgets the close code and reason of a socket the application never used.
+
+```php
+public function resetServerClose(): void
+```
+
+A `Close` frame received on a socket opened by an automatic recovery attempt
+describes that throwaway attempt, not the session the application was using.
+The attempt is retried or abandoned; on the give-up path `Connection`
+calls this method, so the #941 rule ("a server-initiated Close is final") no
+longer blocks later redials and the next failure is not reported as a
+deliberate server close. The method is internal to the automatic reconnect and
+is not meant for application code.
 
 ## Frame I/O Methods
 
@@ -767,14 +828,6 @@ Check whether the broker supports a command version. Version 1 is assumed when t
 
 ```php
 public function supportsCommandVersion(KeyEnum $key, int $version): bool
-```
-
-### abandonCorrelation()
-
-Mark a timed-out request correlation ID as abandoned so a late response is discarded.
-
-```php
-public function abandonCorrelation(int $correlationId): void
 ```
 
 ### registerCreditErrorHandler()

@@ -391,7 +391,7 @@ $response = $stream->readMessage(timeout: 5.0);
 > - `Connection::create()`: the handshake gets no reply in time.
 > - Every request/response method of `Connection`: the response does not
 >   arrive in time.
-> - `Producer::send()`, `sendBatch()`, `sendWithFilter()`: a write or
+> - `Producer::send()`, `sendBatch()`, `sendBatchCompressed()`, `sendWithFilter()`: a write or
 >   back-pressure drain times out. `Producer::waitForConfirms()` and
 >   `Producer::close()` can time out too.
 > - `Consumer::storeOffset()` and `Consumer::close()`: the write or the

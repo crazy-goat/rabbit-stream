@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Client\AmqpMessageDecoder;
 use CrazyGoat\RabbitStream\Client\AmqpMessageEncoder;
 use CrazyGoat\RabbitStream\Client\ChunkEntry;
+use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 class AmqpMessageEncoderTest extends TestCase
@@ -56,6 +57,71 @@ class AmqpMessageEncoderTest extends TestCase
 
         $sections = AmqpDecoder::decodeMessage($encoded);
         $this->assertSame($body, $sections['body']);
+    }
+
+    public function testEncodeValueScalars(): void
+    {
+        // GitHub #1166: encodeValue is the inverse of the decoder scalars.
+        $this->assertSame("\x40", AmqpMessageEncoder::encodeValue(null));
+        $this->assertSame("\x41", AmqpMessageEncoder::encodeValue(true));
+        $this->assertSame("\x42", AmqpMessageEncoder::encodeValue(false));
+        $this->assertSame("\x70" . pack('N', 300), AmqpMessageEncoder::encodeValue(300));
+        $this->assertSame("\x81" . pack('N2', 0xFFFFFFFF, 0xFFFFFFFF), AmqpMessageEncoder::encodeValue(-1));
+        $this->assertSame("\x82" . pack('E', 1.5), AmqpMessageEncoder::encodeValue(1.5));
+        $this->assertSame("\xA1\x02hi", AmqpMessageEncoder::encodeValue('hi'));
+        $long = str_repeat('x', 300);
+        $this->assertSame("\xB1" . pack('N', 300) . $long, AmqpMessageEncoder::encodeValue($long));
+    }
+
+    public function testEncodeValueListAndMap(): void
+    {
+        $this->assertSame("\x45", AmqpMessageEncoder::encodeValue([]));
+        $this->assertSame(
+            "\xC0" . chr(9) . chr(2) . "\x70" . pack('N', 1) . "\xA1\x01a",
+            AmqpMessageEncoder::encodeValue([1, 'a'])
+        );
+        $this->assertSame(
+            "\xC1" . chr(5) . chr(2) . "\xA1\x01k" . "\x41",
+            AmqpMessageEncoder::encodeValue(['k' => true])
+        );
+    }
+
+    public function testEncodeValueRejectsInvalidUtf8(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('not valid UTF-8');
+        AmqpMessageEncoder::encodeValue("\xFF\xFE");
+    }
+
+    public function testEncodeValueRejectsUnsupportedTypes(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Unsupported AMQP value type');
+        AmqpMessageEncoder::encodeValue(new \stdClass());
+    }
+
+    public function testEncodeValueRejectsExcessiveNesting(): void
+    {
+        $value = 'leaf';
+        for ($i = 0; $i < 40; $i++) {
+            $value = [$value];
+        }
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('nesting exceeds');
+        AmqpMessageEncoder::encodeValue($value);
+    }
+
+    public function testEncodeAmqpValueSectionRoundTrips(): void
+    {
+        // GitHub #1166: an AmqpValue section built by the encoder decodes
+        // back to the same PHP value through decodeMessage().
+        $value = ['name' => 'rabbit', 'count' => 3, 'flags' => [true, false], 'ratio' => 1.5, 'missing' => null];
+        $encoded = AmqpMessageEncoder::encodeAmqpValueSection($value);
+
+        $this->assertSame("\x00\x53\x77", substr($encoded, 0, 3));
+        $sections = AmqpDecoder::decodeMessage($encoded);
+        $this->assertSame($value, $sections['body']);
     }
 
     /**

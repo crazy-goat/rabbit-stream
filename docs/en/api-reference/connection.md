@@ -25,6 +25,12 @@ class Connection
         ?float $socketTimeout = null,
         ?TlsConfig $tls = null,
         ?int $initialFrameMax = null,
+        ?AddressResolverInterface $addressResolver = null,
+        ?ReconnectSettings $reconnect = null,
+        ?SaslMechanismEnum $saslMechanism = null,
+        int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+        int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+        ?string $connectionName = null,
     ): self;
     
     // Stream management
@@ -36,6 +42,7 @@ class Connection
     
     // Offset management
     public function queryOffset(string $reference, string $stream): ?int;
+    public function resolveOffsetSpec(string $stream, OffsetSpec $offsetSpec, array $properties = []): int;
     public function storeOffset(string $reference, string $stream, int $offset): void;
     
     // Super streams
@@ -105,6 +112,8 @@ class Connection
     // Protocol capabilities
     public function supportsCommandVersion(KeyEnum $key, int $version): bool;
     public function getSupportedCommandVersions(): array;
+    public function getAdvertisedHost(): ?string;
+    public function getAdvertisedPort(): ?int;
 }
 ```
 
@@ -128,6 +137,12 @@ public static function create(
     ?float $socketTimeout = null,
     ?TlsConfig $tls = null,
     ?int $initialFrameMax = null,
+    ?AddressResolverInterface $addressResolver = null,
+    ?ReconnectSettings $reconnect = null,
+    ?SaslMechanismEnum $saslMechanism = null,
+    int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+    int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+    ?string $connectionName = null,
 ): self
 ```
 
@@ -135,7 +150,7 @@ public static function create(
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `$host` | `string` | No | RabbitMQ server hostname or IP. Default: `127.0.0.1` |
+| `$host` | `string` | No | RabbitMQ server hostname or IP; an IPv6 address may be given with or without brackets. Default: `127.0.0.1` |
 | `$port` | `int` | No | RabbitMQ Streams port. Default: `5552` |
 | `$user` | `string` | No | Username for authentication. Default: `guest` |
 | `$password` | `string` | No | Password for authentication. Default: `guest` |
@@ -147,8 +162,14 @@ public static function create(
 | `$maxDeliverFrameSize` | `?int` | No | Max size in bytes for incoming **Deliver** frames (key `0x0008`), which the broker does not bound by the negotiated `frame_max` — see [Deliver frames need their own cap](#deliver-frames-need-their-own-cap) below. Default: `null` (`StreamConnection::DEFAULT_MAX_DELIVER_FRAME_SIZE`, 64MB) |
 | `$streamConnection` | `?StreamConnection` | No | Pre-connected stream connection to reuse (advanced use, principally a test injection seam). Default: `null`. When supplied it is not connected here, but the returned `Connection` still closes it in `close()`. |
 | `$socketTimeout` | `?float` | No | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline — bounds a single read or write so a stalled peer cannot hang the client. Must be > 0. Not used to build a connection when `$streamConnection` is supplied (configure the injected connection instead), but still validated. Default: `null` (`StreamConnection::DEFAULT_SOCKET_TIMEOUT`, 30 s) |
-| `$tls` | `?TlsConfig` | No | TLS transport options (`CrazyGoat\RabbitStream\VO\TlsConfig`); passing one selects the encrypted `ssl://` transport (RabbitMQ stream TLS listener) instead of plaintext `tcp://`, with peer and hostname verification on by default. Ignored when `$streamConnection` is supplied (configure it there). The passphrase is private: read it with `TlsConfig::getPassphrase()`, not `$tls->passphrase` (changed in #948). Default: `null`. |
+| `$tls` | `?TlsConfig` | No | TLS transport options (`CrazyGoat\RabbitStream\VO\TlsConfig`); passing one selects the encrypted `ssl://` transport (RabbitMQ stream TLS listener) instead of plaintext `tcp://`, with peer and hostname verification on by default. Ignored when `$streamConnection` is supplied (configure it there). The passphrase is private: read it with `TlsConfig::getPassphrase()`, not `$tls->passphrase` (changed in #948). Default: `null`. Inside the config, `peerName` is the SNI option: one field sets both the TLS SNI host name and the certificate-check name (#936); there is no separate SNI setting. An IP-literal peer name is verified against but never sent as SNI, while a host name sent as `peerName` is sent as SNI even when the connection dials an IP (#1127). |
 | `$initialFrameMax` | `?int` | No | Maximum frame size in bytes the client allows on frames it sends **before `Open` completes**. Mirrors the broker's `stream.initial_frame_max` (RabbitMQ 4.3 caps incoming frames at 8192 bytes until Open, regardless of the value later negotiated at Tune). Default: `null`, which applies `StreamConnection::DEFAULT_INITIAL_FRAME_SIZE` (8192). The value is applied to the connection — including a supplied `$streamConnection` — and overrides any pre-Open cap already set on it. Pass `initialFrameMax` to choose a different value, or `0` to disable the client-side pre-Open check. |
+| `$addressResolver` | `?AddressResolverInterface` | No | Maps the address the caller names to the address this connection dials — see [Address resolver](#address-resolver). Called once, before the socket opens; `null` (default) dials `$host:$port` unchanged. Ignored when `$streamConnection` is supplied (that connection owns its address). The resolver runs with `$host` and `$port` and returns `[$dialHost, $dialPort]`. |
+| `$saslMechanism` | `?SaslMechanismEnum` | No | SASL mechanism to authenticate with. `null` (default) keeps `SaslMechanismEnum::PLAIN` with `$user`/`$password`. `SaslMechanismEnum::EXTERNAL` and `SaslMechanismEnum::ANONYMOUS` send an empty SASL response (the broker derives the EXTERNAL user from the TLS client certificate, or logs ANONYMOUS in as its anonymous user), so `$user`/`$password` are ignored; selecting it without a `TlsConfig` (when this call dials itself) throws `InvalidArgumentException` before the socket opens. See [Security and TLS](../guide/security-and-tls.md#authentication). |
+| `$maxPublishers` | `int` | No | Maximum simultaneous live publishers on this connection, between 1 and `Connection::MAX_CONCURRENT_PUBLISHERS` (256, the default). Creating a publisher beyond the cap throws `InvalidArgumentException` before any frame is sent; super-stream partition producers count as they open lazily. See [Publisher and subscription ids are a per-connection resource](#publisher-and-subscription-ids-are-a-per-connection-resource) (#1160). |
+| `$maxSubscribers` | `int` | No | Maximum simultaneous live consumers on this connection, between 1 and `Connection::MAX_CONCURRENT_SUBSCRIPTIONS` (256, the default); same failure mode as `$maxPublishers`. A super-stream consumer is checked for its whole partition set before any partition subscribes. |
+| `$connectionName` | `?string` | No | Optional connection name sent as the `connection_name` peer property, visible in the management UI connection details. `null` (default) or empty sends nothing (#1162). |
+| `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
 
@@ -156,13 +177,128 @@ public static function create(
 
 ### Exceptions
 
-- `InvalidArgumentException` - If `requestedFrameMax`, `requestedHeartbeat`, `maxDeliverFrameSize`, or `initialFrameMax` is negative, or if `socketTimeout` is not positive. This is `CrazyGoat\RabbitStream\Exception\InvalidArgumentException`, which implements `RabbitStreamExceptionInterface` while still extending the native `\InvalidArgumentException`
+- `InvalidArgumentException` - If `requestedFrameMax`, `requestedHeartbeat`, `maxDeliverFrameSize`, or `initialFrameMax` is negative, if `socketTimeout` is not positive, or if the address resolver returns something other than a non-empty host and a port between 1 and 65535. This is `CrazyGoat\RabbitStream\Exception\InvalidArgumentException`, which implements `RabbitStreamExceptionInterface` while still extending the native `\InvalidArgumentException`
 - `ProtocolException` - If a request sent before `Open` completes serializes to a payload larger than `initialFrameMax` (the broker enforces `stream.initial_frame_max` until then); the exception names the offending command
-- `AuthenticationException` - If the server does not offer the PLAIN SASL mechanism. Invalid credentials are not reported as this type: the non-OK `SaslAuthenticate` response code is asserted during deserialization and raises a `ProtocolException` (of which `AuthenticationException` is a subclass)
+- `AuthenticationException` - If the server does not offer the selected SASL mechanism (PLAIN by default). Invalid credentials are not reported as this type: the non-OK `SaslAuthenticate` response code is asserted during deserialization and raises a `ProtocolException` (of which `AuthenticationException` is a subclass)
 - `UnexpectedResponseException` - If the server returns an unexpected response during handshake
 - `DeserializationException` - If a handshake response frame cannot be deserialized
 - `TimeoutException` - If a handshake write does not complete within `$socketTimeout`, or a handshake response does not arrive within the read timeout (30 s)
 - `ConnectionException` - If the TCP connection cannot be established, or a read or write fails during the handshake
+
+### Address resolver
+
+`Connection::create(addressResolver: ...)` accepts an
+`CrazyGoat\RabbitStream\Contract\AddressResolverInterface`. The resolver maps
+the address the caller names to the address this connection dials. It runs
+exactly once, before the socket opens, with the `$host` and `$port` arguments of
+`create()`, and returns the host and port to dial instead:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
+
+$resolver = new class implements AddressResolverInterface {
+    public function resolve(string $host, int $port): array
+    {
+        // Connect to node 2 instead of the load balancer that the caller names.
+        return $host === 'streams.example.com' ? ['10.0.1.12', 5552] : [$host, $port];
+    }
+};
+
+$connection = Connection::create(
+    host: 'streams.example.com',
+    port: 5552,
+    addressResolver: $resolver,
+);
+```
+
+- **Default:** `null`, which dials `$host:$port` unchanged. An application that
+  passes no resolver keeps today's behaviour.
+- **Once:** the resolver runs for the initial connection only. Nothing in the
+  library follows a broker redirect at runtime, so the connection dials one
+  address.
+- **Validation:** a result that is not a list of a non-empty host and a port
+  between 1 and 65535 raises `InvalidArgumentException` before the socket opens,
+  so the resolver — not `stream_socket_client()` — is named as the source of the
+  problem.
+- **Exceptions:** an exception thrown by `resolve()` is not caught or wrapped.
+  It propagates to the caller unchanged, and the socket is not opened, because
+  the resolver runs before the `StreamConnection` is built and connected. The
+  library's own `InvalidArgumentException` is the only exception it raises for a
+  resolver result.
+- **Logging:** when the resolver changes the address, `create()` writes one
+  `debug` record with the named and the dialed address. `NullLogger` (the
+  default) discards it.
+- **TLS:** the resolver changes the address that is dialed, not the name the
+  certificate must be issued for. When it changes the host and `TlsConfig` does
+  not set `peerName`, the caller's host stays the TLS peer name (and the SNI
+  value), so a certificate issued for the name the caller used still verifies; an
+  IP-literal peer name is never sent as SNI (RFC 6066), verification still uses it.
+  An explicit `TlsConfig::peerName` always wins (the library applies that change with `TlsConfig::withPeerName()`; callers can do the same). See
+  [Security and TLS](../guide/security-and-tls.md).
+- **Advertised address:** after the handshake, `getAdvertisedHost()` and
+  `getAdvertisedPort()` return the address the broker advertises. To connect
+  there, map the caller's address with a resolver — the client does not follow
+  it on its own.
+
+This address resolver is not the super-stream partition resolver. The partition
+resolver ([RoutingStrategy](super-stream-producer.md#routing-strategies),
+`HashRoutingStrategy`, `KeyRoutingStrategy`) decides which partition of a super
+stream a message is published to. The address resolver decides which broker
+address the initial socket connects to.
+
+### Automatic reconnect
+
+`Connection::create(reconnect: new ReconnectSettings(...))` opts in to automatic
+recovery after a socket loss. The default, `null`, is the previous behaviour: a
+lost socket surfaces as `ConnectionException` and the application creates a new
+connection. The full story is in the
+[Reconnect guide](../guide/reconnect.md#automatic-reconnect-opt-in); the rules
+in one place:
+
+- **What is replayed:** the same host, port and TLS options are dialled, and the
+  whole handshake runs again — `PeerProperties`, SASL with the selected mechanism, `Tune`, `Open`
+  and the optional `ExchangeCommandVersions` — so authentication, frame caps,
+  heartbeat and command versions match the first connection.
+- **Producers:** every producer is marked stale. The next `send()`,
+  `sendBatch()`, `sendBatchCompressed()` or `sendWithFilter()` re-runs `DeclarePublisher` with the same
+  name, so a named producer continues above its stored sequence.
+- **Consumers:** every subscription is marked lost. The next `read()` or
+  `readOne()` re-subscribes from the last processed offset. A `read()` that
+  discovers the loss retries the wait on the new socket within its own timeout,
+  so a consumer loop keeps working without a new `Consumer` object.
+- **In-flight publishes:** they were sent on the lost socket and are never
+  resent. Each is reported once through `onConfirm` with
+  `Producer::CONNECTION_LOST_ERROR_CODE`. A publish made after the recovery is a
+  new publishing id; whether a lost one reached the broker is unknown, so the
+  application decides.
+- **Lazy, not transparent:** only the consumer read path retries inside the
+  failing call. For a producer, the call that discovers the loss throws
+  `ConnectionException`; the next call reconnects. This is deliberate — an
+  automatic resend of a publish whose outcome is unknown would duplicate
+  messages for an anonymous producer.
+- **Attempts that end in a Close:** a server `Close` received on a socket the
+  recovery opened belongs to that attempt, not to the application's session. It
+  is retried like any other transport failure; if the attempt is abandoned, its
+  close code is forgotten, so a later operation may dial again and does not
+  report the throwaway attempt's close as if the application's session had been
+  closed.
+- **Bounds:** `ReconnectSettings` limits the attempts, the wall-clock budget
+  and the exponential back-off (see [ReconnectSettings](value-objects.md#reconnectsettings)).
+  The budget also caps the dial and every handshake read of an attempt, so a
+  broker that accepts TCP and then stops answering cannot hold the recovery far
+  past it. It is separate from the caller's read timeout, so a recovery can
+  outlast that timeout when the budget is larger. There is no unbounded default.
+  When the limits are exhausted the call throws `ConnectionException` with the
+  last failure as `getPrevious()`.
+- **Not recovered:** a server-initiated `Close` on the application's own socket
+  is final; its code and reason stay readable on the exception, and the next
+  call reports the close instead of redialling. `close()` also ends recovery
+  for good and drops the handler, so neither the release requests of its
+  producers/consumers nor the Close exchange can redial.
+- **Super streams:** partition producers and consumers share the connection, so
+  they recover through the same path; a topology change during an outage is
+  still reconciled by the next `MetadataUpdate`.
 
 ### Deliver frames need their own cap
 
@@ -209,8 +345,8 @@ surfaced later as an unrelated-looking "Cannot read: socket is not connected".
 When `create()` is called, it performs the following protocol handshake:
 
 1. **PeerProperties** - Exchange client/server capabilities
-2. **SaslHandshake** - Negotiate authentication mechanism (requires PLAIN)
-3. **SaslAuthenticate** - Authenticate with username/password
+2. **SaslHandshake** - Negotiate authentication mechanism (the selected one must be offered)
+3. **SaslAuthenticate** - Authenticate (PLAIN: username/password; EXTERNAL: empty response, user derived from the client certificate)
 4. **Tune** - Negotiate frame max and heartbeat settings
 5. **Open** - Open the virtual host
 6. **ExchangeCommandVersions** - Negotiate per-command versions (best effort; see below)
@@ -760,6 +896,94 @@ if ($storedOffset === null) {
 
 ---
 
+### resolveOffsetSpec()
+
+Resolve an offset specification to a concrete offset in a stream, on the
+broker, without subscribing.
+
+```php
+public function resolveOffsetSpec(
+    string $stream,
+    OffsetSpec $offsetSpec,
+    array $properties = []
+): int
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$stream` | `string` | Yes | Stream name |
+| `$offsetSpec` | `OffsetSpec` | Yes | Position to resolve: `OffsetSpec::first()`, `last()`, `next()`, `offset($n)` or `timestamp($ms)` |
+| `$properties` | `array<string, string>` | No | Optional request properties, sent verbatim. The broker understands `chunk_selector` (`user_data` or `all`), `filter.` keys such as `filter.0`, and `match-unfiltered`. The client does not validate them. Defaults to an empty map |
+
+#### Return Value
+
+`int` - The resolved offset.
+
+The answer is usually a **chunk id**, not a message offset. `first()` answers
+with the first chunk id, `last()` with the last chunk id, `offset($n)` with
+the id of the chunk that contains offset `n` (the offset of that chunk's first
+message), and `timestamp($ms)` with the first chunk whose chunk timestamp is
+at or after `$ms`. When the specification points at or past the end of the
+stream — `next()`, an offset above the last message, or a timestamp later
+than the last chunk's timestamp — the answer is the **next offset to be
+written** (the committed offset + 1). On a stream with several chunks an
+inside-stream answer can therefore be lower than a requested offset. On an
+empty stream, `first()`, `last()` and `next()` all answer `0`, while
+`getStreamStats()` reports `-1` for the chunk ids.
+
+#### Exceptions
+
+- `ProtocolException` - If the broker reported no `ResolveOffsetSpec` v1 support (RabbitMQ older than 4.3), returns a non-OK response code (for example `STREAM_NOT_EXIST` or `NO_OFFSET`), or the response has an unexpected command or version
+- `UnexpectedResponseException` - If the server returns an unexpected response
+- `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
+- `ConnectionException` - If the socket is not connected or a write or read fails; a broker whose command versions were not negotiated closes the connection on the unknown frame
+- `DeserializationException` - If the response frame cannot be deserialized
+- `TimeoutException` - If the response does not arrive in time
+
+#### Notes
+
+- **Requires RabbitMQ 4.3 or later.** The command was added in that release.
+  The client sends it as an unadvertised v1 frame: it advertises only Publish
+  in `ExchangeCommandVersions`, because advertising `ResolveOffsetSpec`
+  (`0x001f`) crashes RabbitMQ releases that never defined the key
+  (3.13 to 4.2). When the handshake reported the broker's command versions and
+  the list has no `ResolveOffsetSpec` v1 range, the method throws
+  `ProtocolException` before writing. When the optional
+  `ExchangeCommandVersions` exchange did not complete — RabbitMQ older than
+  3.11, a timeout, a non-OK reply or a malformed reply — no range is known and
+  the frame is sent; on a broker that predates 4.3 the unknown frame then
+  closes the connection.
+- The `$properties` map is passed to the broker unchanged and, on the
+  resolution path, does not change the returned offset; filtering applies when
+  a consumer subscribes.
+- Request and response serialization are covered by
+  `ResolveOffsetSpecRequestV1` and `ResolveOffsetSpecResponseV1`.
+
+#### Example
+
+```php
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
+
+$last = $connection->resolveOffsetSpec('events', OffsetSpec::last());
+
+$fromYesterday = $connection->resolveOffsetSpec(
+    'events',
+    OffsetSpec::timestamp((time() - 86400) * 1000)
+);
+
+$firstImportant = $connection->resolveOffsetSpec(
+    'events',
+    OffsetSpec::first(),
+    ['filter.0' => 'important', 'match-unfiltered' => 'true']
+);
+
+echo "Last chunk starts at {$last}, yesterday at {$fromYesterday}\n";
+```
+
+---
+
 ### storeOffset()
 
 Store an offset for a named consumer.
@@ -818,6 +1042,8 @@ Creating a 257th *simultaneous* producer (or consumer) throws
 `ConnectionException` naming the exhausted pool: close what you no longer need,
 or open another connection.
 
+The caps can be lowered per connection with `Connection::create(maxPublishers: ..., maxSubscribers: ...)` (#1160). Values must be between 1 and 256; creating beyond a configured cap throws `InvalidArgumentException` naming the cap, before any frame is sent. Super-stream partition producers count against `$maxPublishers` as they open lazily on first publish, while a super-stream consumer is checked for its whole partition set against `$maxSubscribers` before any partition subscribes.
+
 ```php
 foreach ($workUnits as $unit) {
     $producer = $connection->createProducer($unit->stream);
@@ -839,6 +1065,8 @@ public function createProducer(
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+    ?int $batchSize = null,
+    ?float $lingerSeconds = null,
 ): ProducerInterface
 ```
 
@@ -852,6 +1080,8 @@ public function createProducer(
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap on outstanding publishes. Default: `Producer::DEFAULT_MAX_PENDING_CONFIRMS`. |
 | `$redeclareTimeout` | `float` | No | How long a publish keeps retrying `DeclarePublisher` after a `MetadataUpdate` dropped the publisher. Default: `Producer::DEFAULT_REDECLARE_TIMEOUT` (5.0 s). See [Producer::isStale()](producer.md#isstale). |
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). Must be `>= 0`. |
+| `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and no larger than a positive `$maxPendingConfirms`. |
+| `$lingerSeconds` | `?float` | No | Flush the buffered sends once the oldest buffered message is this many seconds old (#1154). Requires `$batchSize`; must be greater than 0 when set. |
 
 #### Return Value
 
@@ -860,7 +1090,7 @@ public function createProducer(
 #### Exceptions
 
 - `ConnectionException` - If the socket is not connected, a write or read fails, or all 256 publisher ids of this connection are in use
-- `InvalidArgumentException` - If `$redeclareTimeout` or `$closeConfirmDrainTimeout` is negative, if `$name` is longer than 255 bytes, or if the serialized `DeclarePublisher` request exceeds the negotiated outgoing frame size
+- `InvalidArgumentException` - If `$redeclareTimeout` or `$closeConfirmDrainTimeout` is negative, if `$batchSize` is below 1 or above a positive `$maxPendingConfirms`, if `$name` is longer than 255 bytes, or if the serialized `DeclarePublisher` request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If the stream does not exist (the `DeclarePublisher` response code is asserted), or the response has an unexpected command or version
 - `UnexpectedResponseException` - If a named producer's sequence query receives an unexpected response
 - `DeserializationException` - If a response frame cannot be deserialized
@@ -911,6 +1141,8 @@ public function createConsumer(
     int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
     bool $verifyCrc = true,
     int $maxBufferSize = 1000,
+    ?callable $postFilter = null,
+    ?float $autoCommitIntervalSeconds = null,
 ): ConsumerInterface
 ```
 
@@ -931,6 +1163,8 @@ public function createConsumer(
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded. Default `32`, which is ample for real messages; a deeper frame is rejected with `DeserializationException`. Raise it only for a producer that legitimately nests deeper — each level costs a PHP stack frame. Because decoding is lazy, the limit is enforced by the accessor (`Message::getBody()`), not by `read()`. |
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
+| `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). |
 
 #### OffsetSpec Factory Methods
 
@@ -1075,6 +1309,8 @@ public function createSuperStreamConsumer(
     int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
     bool $verifyCrc = true,
     int $maxBufferSize = 1000,
+    ?callable $postFilter = null,
+    ?float $autoCommitIntervalSeconds = null,
 ): SuperStreamConsumerInterface
 ```
 
@@ -1092,6 +1328,8 @@ public function createSuperStreamConsumer(
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded. Default `32`; a deeper frame is rejected with `DeserializationException`. Passed through to every partition's `Consumer`. |
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
+| `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). |
 
 #### Return Value
 
@@ -1255,6 +1493,67 @@ if (isset($ranges[KeyEnum::PUBLISH->value])) {
     echo "Publish up to v{$ranges[KeyEnum::PUBLISH->value]->getMaxVersion()}\n";
 }
 ```
+
+---
+
+### getAdvertisedHost()
+
+The host the broker advertised in its Open response (`advertised_host`).
+
+```php
+public function getAdvertisedHost(): ?string;
+```
+
+The value comes from the handshake of `create()`. A broker behind a load
+balancer can name the address a client should use for later connections; the
+library reads the value and does not follow it on its own. Pass it to a later
+`create(addressResolver: ...)` when the connection should go there — see
+[Address resolver](#address-resolver). An automatic reconnect does not refresh
+it: the value stays from the first handshake, and a redial targets the address
+that was dialed the first time. This is not the super-stream partition
+resolver.
+
+#### Parameters
+
+None
+
+#### Return Value
+
+`?string` — the advertised host, or `null` when the broker sent none.
+
+#### Example
+
+```php
+$host = $connection->getAdvertisedHost();
+$port = $connection->getAdvertisedPort();
+if ($host !== null && $port !== null) {
+    echo "The broker advertises {$host}:{$port}\n";
+}
+```
+
+---
+
+### getAdvertisedPort()
+
+The port the broker advertised in its Open response (`advertised_port`).
+
+```php
+public function getAdvertisedPort(): ?int;
+```
+
+The broker sends the port as a decimal string; this getter returns it as an
+`int`. It returns `null` when the property is absent, is not one to five decimal
+digits, or is outside 1..65535, exactly like
+[`OpenResponseV1::getAdvertisedPort()`](open-response.md#getadvertisedport).
+
+#### Parameters
+
+None
+
+#### Return Value
+
+`?int` — the advertised port, or `null` when the broker sent none or an
+unusable value.
 
 ---
 

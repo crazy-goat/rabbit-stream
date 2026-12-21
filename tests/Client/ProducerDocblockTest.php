@@ -62,6 +62,7 @@ class ProducerDocblockTest extends TestCase
         'getRedeclareCount' => [],
         'isClosed' => [],
         'isStale' => [],
+        'onConnectionReestablished' => [],
         'querySequence' => [
             'ConnectionException',
             'DeserializationException',
@@ -71,6 +72,7 @@ class ProducerDocblockTest extends TestCase
             'UnexpectedResponseException',
         ],
         'send' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -78,6 +80,15 @@ class ProducerDocblockTest extends TestCase
             'TimeoutException',
         ],
         'sendBatch' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
+        'sendBatchCompressed' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -85,6 +96,15 @@ class ProducerDocblockTest extends TestCase
             'TimeoutException',
         ],
         'sendWithFilter' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
+        'flush' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -94,6 +114,7 @@ class ProducerDocblockTest extends TestCase
         'waitForConfirms' => [
             'ConnectionException',
             'DeserializationException',
+            'InvalidArgumentException',
             'ProtocolException',
             'TimeoutException',
         ],

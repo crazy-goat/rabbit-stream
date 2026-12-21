@@ -43,6 +43,9 @@ class ContractDocblockTest extends TestCase
      * @var array<string, list<string>>
      */
     private const EXPECTED_THROWS = [
+        // AddressResolverInterface
+        'AddressResolverInterface::resolve' => [],
+
         // ConnectionInterface
         'ConnectionInterface::createStream' => [
             'ProtocolException',
@@ -124,6 +127,14 @@ class ContractDocblockTest extends TestCase
             'DeserializationException',
             'TimeoutException',
         ],
+        'ConnectionInterface::resolveOffsetSpec' => [
+            'ProtocolException',
+            'UnexpectedResponseException',
+            'InvalidArgumentException',
+            'ConnectionException',
+            'DeserializationException',
+            'TimeoutException',
+        ],
         'ConnectionInterface::close' => [
             'ProtocolException',
             'UnexpectedResponseException',
@@ -172,6 +183,8 @@ class ContractDocblockTest extends TestCase
         ],
         'ConnectionInterface::supportsCommandVersion' => [],
         'ConnectionInterface::getSupportedCommandVersions' => [],
+        'ConnectionInterface::getAdvertisedHost' => [],
+        'ConnectionInterface::getAdvertisedPort' => [],
         'ConnectionInterface::isConnected' => [],
         'ConnectionInterface::storeOffset' => [
             'ConnectionException',
@@ -239,6 +252,7 @@ class ContractDocblockTest extends TestCase
 
         // ProducerInterface
         'ProducerInterface::send' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -246,6 +260,15 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
         ],
         'ProducerInterface::sendBatch' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
+        'ProducerInterface::sendBatchCompressed' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -253,6 +276,7 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
         ],
         'ProducerInterface::sendWithFilter' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -265,10 +289,19 @@ class ContractDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
+        'ProducerInterface::flush' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+        ],
         'ProducerInterface::waitForConfirms' => [
             'TimeoutException',
             'ConnectionException',
             'DeserializationException',
+            'InvalidArgumentException',
             'ProtocolException',
         ],
         'ProducerInterface::getLastPublishingId' => [],
@@ -287,6 +320,16 @@ class ContractDocblockTest extends TestCase
         'ProducerInterface::getLostConfirmCount' => [],
 
         // SuperStreamConsumerInterface
+        'SuperStreamConsumerInterface::markPartitionsStale' => [],
+        'SuperStreamConsumerInterface::isPartitionsStale' => [],
+        'SuperStreamConsumerInterface::refreshPartitions' => [
+            'ProtocolException',
+            'UnexpectedResponseException',
+            'ConnectionException',
+            'DeserializationException',
+            'TimeoutException',
+            'InvalidArgumentException',
+        ],
         'SuperStreamConsumerInterface::read' => [
             'ProtocolException',
             'UnexpectedResponseException',
@@ -332,6 +375,7 @@ class ContractDocblockTest extends TestCase
 
         // SuperStreamProducerInterface
         'SuperStreamProducerInterface::send' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',
@@ -340,6 +384,16 @@ class ContractDocblockTest extends TestCase
             'UnexpectedResponseException',
         ],
         'SuperStreamProducerInterface::sendBatch' => [
+            'ClosedProducerException',
+            'ConnectionException',
+            'DeserializationException',
+            'InvalidArgumentException',
+            'ProtocolException',
+            'TimeoutException',
+            'UnexpectedResponseException',
+        ],
+        'SuperStreamProducerInterface::sendBatchCompressed' => [
+            'ClosedProducerException',
             'ConnectionException',
             'DeserializationException',
             'InvalidArgumentException',

@@ -66,11 +66,12 @@ The connection handshake follows this exact sequence:
 
 ### 1. PeerProperties (0x0011 / 0x8011)
 
-The first step exchanges client and server capabilities. The client sends its properties, and the server responds with its capabilities. The client sends three properties:
+The first step exchanges client and server capabilities. The client sends its properties, and the server responds with its capabilities. The client sends three properties, plus a fourth when the caller sets one:
 
 - `product`: `rabbit-stream`
 - `version`: the version of the package that Composer installed, or `unknown` when Composer does not provide it
 - `platform`: `PHP` followed by the PHP version, for example `PHP 8.5.10`
+- `connection_name`: the value of `Connection::create(connectionName: ...)`, when a non-empty name is given (#1162); it appears in the management UI connection details as a client property
 
 **Purpose:**
 - Exchange version information
@@ -189,6 +190,91 @@ The `Connection::create()` method:
 2. Performs all 6 handshake steps automatically (the last one is skipped on brokers older than RabbitMQ 3.11)
 3. Negotiates frameMax and heartbeat values
 4. Returns a ready-to-use Connection object
+
+### Automatic reconnect (opt-in)
+
+By default a connection is single-use: a lost socket surfaces as
+`ConnectionException` and the application creates a new connection and new
+producers and consumers. Passing a
+[`ReconnectSettings`](../api-reference/value-objects.md#reconnectsettings) as the
+last argument of `create()` changes that:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    reconnect: new ReconnectSettings(maxAttempts: 10, maxElapsedSeconds: 60.0),
+);
+```
+
+When the loss is detected, the next operation dials the same address with the
+same TLS options and replays the whole handshake above — SASL, Tune, Open and
+the version exchange included — so the new socket has the same credentials,
+frame caps, heartbeat and command versions as the first one. Producers are then
+marked stale (the next publish re-declares the same name) and consumers
+subscription-lost (the next read re-subscribes from the last processed offset).
+A consumer `read()` retries inside its own timeout; a publish that meets the
+lost socket throws once and is never resent, because its outcome is unknown.
+The recovery is bounded by the settings and never runs forever. A
+server-initiated `Close` is not recovered. See the
+[Reconnect guide](reconnect.md#automatic-reconnect-opt-in) for the full rules.
+
+### Load balancers, the address resolver and the advertised address
+
+A broker behind a load balancer can be reached at an address other than the one
+it advertises for later connections. The Open response can carry
+`advertised_host` and `advertised_port` for that case, and the client reads
+them: `Connection::getAdvertisedHost()` and `Connection::getAdvertisedPort()`
+return them, or `null` when the broker sends none. The client does not follow
+the advertised address on its own.
+
+To choose the address that the **initial** connection dials, pass an
+`AddressResolverInterface` to `Connection::create()`. The resolver runs once,
+before the socket opens, with the host and port the caller named, and returns
+the host and port to dial instead:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
+
+$resolver = new class implements AddressResolverInterface {
+    public function resolve(string $host, int $port): array
+    {
+        // The application names the load balancer; the initial connection goes to one node.
+        return $host === 'streams.example.com' ? ['10.0.1.12', 5552] : [$host, $port];
+    }
+};
+
+$connection = Connection::create(
+    host: 'streams.example.com',
+    port: 5552,
+    addressResolver: $resolver,
+);
+```
+
+`null` (the default) dials the caller's address unchanged, so an application
+that passes no resolver keeps today's behaviour. A resolver that changes the
+host leaves the TLS peer name at the caller's host when `TlsConfig` sets no
+`peerName`, so the certificate is still checked against the name the caller
+used (see [Security and TLS](security-and-tls.md#tls-transport)). A value that is
+not a host and a port between 1 and 65535 raises `InvalidArgumentException`
+before the socket opens, and a change is logged at `debug` level when the
+connection has a logger.
+
+To connect to the address a broker advertised, read it from an existing
+connection and use it in the resolver of the next one:
+
+```php
+$host = $connection->getAdvertisedHost();
+$port = $connection->getAdvertisedPort();
+```
+
+Keep this **address resolver** apart from the super-stream **partition
+resolver**: the address resolver maps a broker address for the initial socket,
+while the partition resolver ([RoutingStrategy](super-streams.md#routing))
+decides which partition of a super stream a message goes to. They share no code
+and have nothing else in common.
 
 ## Low-Level Connection (StreamConnection)
 
@@ -524,8 +610,8 @@ This means:
 | SASL_HANDSHAKE | Mechanisms known | → AUTHENTICATED (SaslAuthenticate) |
 | AUTHENTICATED | User authenticated | → TUNED (Tune) |
 | TUNED | Parameters negotiated | → OPEN (Open) |
-| OPEN | Ready for use | → CLOSED (Close) |
-| CLOSED | Connection terminated | - |
+| OPEN | Ready for use | → START (opt-in reconnect after a socket loss), → CLOSED (Close) |
+| CLOSED | Connection terminated | - (a server-initiated Close and `close()` are final; a socket loss is not) |
 
 ## See Also
 

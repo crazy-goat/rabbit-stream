@@ -24,6 +24,34 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 interface SuperStreamConsumerInterface
 {
     /**
+     * Mark the current partition list stale after a reconnect, so the next
+     * read re-resolves the topology on the new socket (GitHub #1131).
+     */
+    public function markPartitionsStale(): void;
+
+    /**
+     * Whether the partition list needs to be refreshed before the next read.
+     *
+     * @return bool True when a topology refresh is pending.
+     */
+    public function isPartitionsStale(): bool;
+
+    /**
+     * Re-resolve the partition list now (normally done lazily on the next read).
+     * Consumers of partitions that disappeared are closed and dropped; a
+     * consumer is created and subscribed for each partition that appeared.
+     *
+     * @throws ProtocolException If the super stream is unavailable or a new partition
+     *         subscription is rejected.
+     * @throws UnexpectedResponseException If the partitions resolver receives an unexpected response.
+     * @throws InvalidArgumentException If a subscribe frame exceeds the outgoing frame size.
+     * @throws ConnectionException If the resolver or a new subscription encounters a socket failure.
+     * @throws DeserializationException If a response cannot be deserialized.
+     * @throws TimeoutException If a response does not arrive in time.
+     */
+    public function refreshPartitions(): void;
+
+    /**
      * Return whatever messages are already buffered across all partitions
      * without blocking; only if nothing is buffered anywhere does this run a
      * single bounded read against the connection and then collect whatever

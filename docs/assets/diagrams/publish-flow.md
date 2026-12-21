@@ -53,7 +53,7 @@ Basic Publish Flow:
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Named Producer Deduplication
+## Named Producer Resume
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -67,7 +67,8 @@ Basic Publish Flow:
 │  Producer (name=X) ──► Publish [ID=3] ──► Server (stored, last=3)           │
 │                                                                              │
 │  The client resumes at stored ID + 1; it never replays IDs 1-2.              │
-│  Deduplication state is per producer name, not per publisher id.             │
+│  The sequence is per stream and producer name, not per publisher id.         │
+│  The broker drops a publish at or below the stored sequence.                 │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

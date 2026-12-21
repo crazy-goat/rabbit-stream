@@ -60,6 +60,9 @@ CrazyGoat\RabbitStream\
 │   ├── KeyEnum
 │   └── ResponseCodeEnum
 │
+├── Internal\        # Internal helpers (final, @internal; outside the API freeze)
+│   └── OsirisChunkBounds
+│
 ├── Request\         # Client→Server commands
 │   ├── PublishRequestV1
 │   ├── SubscribeRequestV1

@@ -56,6 +56,30 @@ $testNamespace = rtrim($testPrefix, '\\');
 $classes = [];
 /** @var array<string, true> $sourceDirectories */
 $sourceDirectories = [$testNamespace => true];
+// Register every src/ directory as a namespace, even one with no PHP file yet:
+// docs may name a planned namespace before its first class lands (#1137).
+$namespaceForDirectory = static function (string $directory) use ($sourceRoot): string {
+    $relativeDirectory = substr($directory, strlen($sourceRoot));
+    while ($relativeDirectory !== '' && $relativeDirectory[0] === DIRECTORY_SEPARATOR) {
+        $relativeDirectory = substr($relativeDirectory, 1);
+    }
+    $directoryNamespace = str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDirectory);
+    return $directoryNamespace === ''
+        ? 'CrazyGoat\\RabbitStream'
+        : 'CrazyGoat\\RabbitStream\\' . $directoryNamespace;
+};
+if (is_dir($sourceRoot)) {
+    $sourceDirectoriesWalk = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($sourceRoot, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($sourceDirectoriesWalk as $entry) {
+        if ($entry instanceof SplFileInfo && $entry->isDir()) {
+            $sourceDirectories[$namespaceForDirectory($entry->getPathname())] = true;
+        }
+    }
+    $sourceDirectories[$namespaceForDirectory($sourceRoot)] = true;
+}
 $sourceFiles = new RecursiveIteratorIterator(
     new RecursiveDirectoryIterator($sourceRoot, FilesystemIterator::SKIP_DOTS)
 );
@@ -267,14 +291,7 @@ foreach ($sourceFiles as $sourceFile) {
         ];
     }
 
-    $relativeDirectory = substr($sourceFile->getPath(), strlen($sourceRoot));
-    while ($relativeDirectory !== '' && $relativeDirectory[0] === DIRECTORY_SEPARATOR) {
-        $relativeDirectory = substr($relativeDirectory, 1);
-    }
-    $directoryNamespace = str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDirectory);
-    $namespace = $directoryNamespace === ''
-        ? 'CrazyGoat\\RabbitStream'
-        : 'CrazyGoat\\RabbitStream\\' . $directoryNamespace;
+    $namespace = $namespaceForDirectory($sourceFile->getPath());
     $sourceDirectories[$namespace] = true;
 }
 
@@ -583,8 +600,10 @@ foreach ($markdownFiles as $markdownFile) {
                 $ignoreNextFence = true;
                 continue;
             }
-            if (preg_match('/^\s*(```+|~~~+)\s*([^\s`]*)/', $line, $matches)) {
-                $tag = strtolower($matches[2]);
+            // The full info string matters: 'php docs-lint-ignore' must be seen whole,
+            // not just its first token (#1119).
+            if (preg_match('/^\s*(```+|~~~+)\s*([^\s`][^`]*)?$/', $line, $matches)) {
+                $tag = strtolower(trim($matches[2] ?? ''));
                 $fence = $matches[1];
                 $fenceStart = $lineIndex + 2;
                 $fenceText = [];

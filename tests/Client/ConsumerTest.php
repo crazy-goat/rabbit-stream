@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
 use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\StoreOffsetRequestV1;
@@ -76,8 +77,11 @@ class ConsumerTest extends TestCase
      *     4: callable|null,
      * }
      */
-    private function makeConsumerWithHandlers(?OffsetSpec $offset = null, ?int $committedOffset = null): array
-    {
+    private function makeConsumerWithHandlers(
+        ?OffsetSpec $offset = null,
+        ?int $committedOffset = null,
+        ?callable $postFilter = null
+    ): array {
         $deliverCallback = null;
         $metadataHandler = null;
         $creditErrorHandler = null;
@@ -113,7 +117,8 @@ class ConsumerTest extends TestCase
             $connection,
             'test-stream',
             1,
-            $offset ?? OffsetSpec::first()
+            $offset ?? OffsetSpec::first(),
+            postFilter: $postFilter,
         );
 
         return [$connection, $consumer, $deliverCallback, $metadataHandler, $creditErrorHandler];
@@ -167,6 +172,41 @@ class ConsumerTest extends TestCase
             static fn(Message $message): int => $message->getOffset(),
             $consumer->read(timeout: 0.0)
         ));
+    }
+
+    public function testPostFilterDropsRejectedMessagesBeforeBuffering(): void
+    {
+        // GitHub #1155: the predicate runs in the delivery callback; rejected
+        // messages never reach drain()/read().
+        [, $consumer, $deliverCallback] = $this->makeConsumerWithHandlers(
+            postFilter: static fn(Message $message): bool => $message->getOffset() % 2 === 0,
+        );
+        $this->assertIsCallable($deliverCallback);
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m0', 'm1', 'm2', 'm3'], 0)));
+
+        $this->assertSame([0, 2], array_map(
+            static fn(Message $message): int => $message->getOffset(),
+            $consumer->drain()
+        ));
+        $this->assertSame([], $consumer->drain());
+    }
+
+    public function testPostFilterExceptionPropagatesAndBuffersNothing(): void
+    {
+        [, $consumer, $deliverCallback] = $this->makeConsumerWithHandlers(
+            postFilter: static function (Message $message): bool {
+                throw new \RuntimeException('predicate failed');
+            },
+        );
+        $this->assertIsCallable($deliverCallback);
+
+        try {
+            $deliverCallback($this->deliverOf($this->buildChunk(['m0'], 0)));
+            $this->fail('Expected the predicate exception to reach the caller');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('predicate failed', $exception->getMessage());
+        }
     }
 
     public function testNonAbsoluteOffsetSubscribeDoesNotFilterDeliveredMessages(): void
@@ -1041,6 +1081,68 @@ class ConsumerTest extends TestCase
         $consumer->close();
 
         $this->assertFalse($storeOffsetCalled, 'autoCommit=0 should not trigger storeOffset');
+    }
+
+    public function testAutoCommitIntervalStoresOnceTheIntervalElapses(): void
+    {
+        // GitHub #1158: with only the time trigger armed, processing
+        // messages stores nothing until the interval has elapsed since
+        // the last store; the store then resets count and timer.
+        $deliverCallback = null;
+        $storedOffsets = [];
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->any())
+            ->method('registerSubscriber')
+            ->willReturnCallback(function (int $id, callable $cb) use (&$deliverCallback): void {
+                $deliverCallback = $cb;
+            });
+        $connection->expects($this->any())
+            ->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$storedOffsets): void {
+                if ($request instanceof StoreOffsetRequestV1) {
+                    $storedOffsets[] = $request->toArray()['offset'];
+                }
+            });
+        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            autoCommitIntervalSeconds: 60.0,
+        );
+        $this->assertIsCallable($deliverCallback);
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m0', 'm1'], 0)));
+        $consumer->drain();
+        $this->assertSame([], $storedOffsets, 'no store before the interval elapses');
+
+        (new \ReflectionProperty($consumer, 'lastAutoCommitAt'))
+            ->setValue($consumer, microtime(true) - 3600);
+        $deliverCallback($this->deliverOf($this->buildChunk(['m2'], 2)));
+        $consumer->drain();
+        $this->assertSame([2], $storedOffsets, 'the elapsed interval stores the last processed offset');
+
+        $deliverCallback($this->deliverOf($this->buildChunk(['m3'], 3)));
+        $consumer->drain();
+        $this->assertSame([2], $storedOffsets, 'the store reset the timer, so the next message does not store again');
+    }
+
+    public function testAutoCommitIntervalMustBePositive(): void
+    {
+        $connection = $this->createMock(StreamConnection::class);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('autoCommitIntervalSeconds must be greater than 0');
+        new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            autoCommitIntervalSeconds: 0.0,
+        );
     }
 
     public function testReadOneIsConstantTimeAndReleasesBufferWhenDrained(): void
@@ -1942,6 +2044,41 @@ class ConsumerTest extends TestCase
         $this->assertSame(43, $resume->getValue());
     }
 
+    public function testSingleActiveConsumerActivationRejectsStoredOffsetOfPHPIntMax(): void
+    {
+        // GitHub #1108: PHP_INT_MAX + 1 is a float, so the activation resume must
+        // fail with a library exception naming the stored value, not a TypeError.
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->method('registerSubscriber');
+        $connection->method('sendMessage');
+        $connection->method('readMessage')->willReturn(new \stdClass());
+        $connection->method('request')->willReturnCallback(
+            static fn (object $request): object => $request instanceof QueryOffsetRequestV1
+                ? QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => PHP_INT_MAX])
+                : new \stdClass()
+        );
+
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            singleActiveConsumer: true,
+        );
+
+        $this->expectException(ProtocolException::class);
+        $this->expectExceptionMessage('Cannot resume past stored offset 9223372036854775807');
+        $this->invokeConsumerUpdate($consumer, true);
+    }
+
+    public function testNextOffsetAfterIncrementsAndRejectsPHPIntMax(): void
+    {
+        $this->assertSame(43, ConsumerSubscription::nextOffsetAfter(42));
+
+        $this->expectException(ProtocolException::class);
+        ConsumerSubscription::nextOffsetAfter(PHP_INT_MAX);
+    }
     private function setActive(Consumer $consumer, bool $active): void
     {
         (new \ReflectionProperty($consumer, 'active'))->setValue($consumer, $active);

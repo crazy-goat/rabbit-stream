@@ -146,9 +146,39 @@ class AmqpDecoderBudgetTest extends TestCase
         AmqpDecoder::decodeValue("\xe0\x02\x09\x40", 0);
     }
 
+    public function testDescribedZeroWidthArrayLimitBoundaryIsEightElements(): void
+    {
+        // Described constructor (0x00, ubyte descriptor 0x77) with a zero-width format (0x40):
+        // the zero-width limit applies to the format code after the descriptor.
+        $this->assertSame(
+            array_fill(0, 8, ['descriptor' => 0x77, 'value' => null]),
+            AmqpDecoder::decodeValue("\xe0\x05\x08\x00\x53\x77\x40", 0)[0]
+        );
+
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Array8 count 9 exceeds the limit of 8 zero-width elements');
+        AmqpDecoder::decodeValue("\xe0\x05\x09\x00\x53\x77\x40", 0);
+    }
+
+    #[RunInSeparateProcess]
+    public function testDescribedArrayElementsAreChargedAgainstTheBudget(): void
+    {
+        // 1000 described array32 values of 1000 elements each. The count charges alone
+        // (list 1000 + 1000 arrays x 1000) stay under MAX_DECODED_VALUES, but each element
+        // is a described value charged 2 more, like a standalone described value, so the
+        // total passes the limit and decoding throws.
+        $elements = 1000;
+        $inner = "\xf0" . pack('N', 4 + 4 + $elements) . pack('N', $elements)
+            . "\x00\x53\x77\x54" . str_repeat("\x01", $elements);
+        $body = $this->amqpValue($this->list32(1000, str_repeat($inner, 1000)));
+
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Decoded value limit exceeded');
+        AmqpDecoder::decodeMessage($body);
+    }
     public function testSmallZeroWidthArrayStillDecodesInFullMessage(): void
     {
-        // array8 of 5 nulls in 2 content bytes (size 2): within the zero-width bound.
+        // array8 of 5 nulls in 1 content byte, the constructor (size 2): within the zero-width bound.
         $this->assertSame(
             [null, null, null, null, null],
             AmqpDecoder::decodeMessage($this->amqpValue("\xe0\x02\x05\x40"))['body']
