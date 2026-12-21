@@ -354,6 +354,12 @@ interface ConnectionInterface
      * @param float $redeclareTimeout Seconds a stale publisher keeps retrying
      *                                 DeclarePublisher after a MetadataUpdate before
      *                                 ensureDeclared() gives up.
+     * @param int|null $batchSize Buffer send() messages and auto-flush one batch when the
+     *                                 buffer reaches this size (#1165). Null (the default) sends
+     *                                 immediately. Must be at least 1 and no larger than a positive
+     *                                 $maxPendingConfirms.
+     * @param float|null $lingerSeconds Flush the buffered sends once the oldest buffered
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults to
      *                                 Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
@@ -361,7 +367,8 @@ interface ConnectionInterface
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all publisher ids are in use.
-     * @throws InvalidArgumentException If $redeclareTimeout or
+     * @throws InvalidArgumentException If the connection already has maxPublishers live
+     *                                 publishers, $redeclareTimeout or
      *                                 $closeConfirmDrainTimeout is negative, $name is longer
      *                                 than 255 bytes, or the serialized DeclarePublisher
      *                                 request exceeds the negotiated outgoing frame size.
@@ -380,6 +387,8 @@ interface ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): ProducerInterface;
 
     /**
@@ -415,11 +424,16 @@ interface ConnectionInterface
      *                                 — see Consumer's constructor (#403).
      * @param int $maxBufferSize Message-bound back-pressure ceiling on unread
      *                                 messages; must be positive — see Consumer's constructor.
+     * @param callable|null $postFilter Optional client-side predicate called with each
+     *                                 delivered Message before buffering; returning false drops the
+     *                                 message. Null keeps every message (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all subscription ids are in use.
-     * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit is
+     * @throws InvalidArgumentException If the connection already has maxSubscribers live
+     *                                 consumers, $maxBufferSize is not positive, $initialCredit is
      *                                 outside 1..Consumer::MAX_CREDIT, $creditWindowBytes is
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
@@ -445,6 +459,8 @@ interface ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): ConsumerInterface;
 
     /**
@@ -527,6 +543,10 @@ interface ConnectionInterface
      *                                 partition's Consumer (#403).
      * @param int $maxBufferSize Message-bound back-pressure ceiling passed through
      *                                 to every partition's Consumer; must be positive.
+     * @param callable|null $postFilter Client-side predicate passed through to every
+     *                                 partition Consumer (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
+     *                                 through to every partition Consumer (#1158).
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -535,7 +555,8 @@ interface ConnectionInterface
      * @throws UnexpectedResponseException If a partitions() response has an unexpected type.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all subscription ids are in use.
-     * @throws InvalidArgumentException If a Consumer argument is out of range
+     * @throws InvalidArgumentException If the connection would exceed maxSubscribers live
+     *                                 consumers (counting every partition), or a Consumer argument is out of range
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
@@ -556,6 +577,8 @@ interface ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): SuperStreamConsumerInterface;
 
     /**

@@ -10,9 +10,11 @@ use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Request\PublishRequestV1;
@@ -311,6 +313,28 @@ class StreamConnectionTest extends TestCase
 
         self::assertNull((new \ReflectionProperty($connection, 'serverCloseCode'))->getValue($connection));
         self::assertNull((new \ReflectionProperty($connection, 'serverCloseReason'))->getValue($connection));
+    }
+
+    public function testConnectThrowsWhenAlreadyConnectedAndKeepsTheOpenStream(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+
+        try {
+            $connection->connect();
+            self::fail('connect() on an already connected instance must throw.');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('already connected', $exception->getMessage());
+        }
+
+        self::assertTrue($connection->isConnected());
+        $streamProp = new \ReflectionProperty($connection, 'stream');
+        self::assertSame($clientSocket, $streamProp->getValue($connection));
+
+        fclose($serverSocket);
+        fclose($clientSocket);
     }
 
     public function testReadFrameAcceptsFloatTimeout(): void
@@ -976,7 +1000,7 @@ class StreamConnectionTest extends TestCase
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
         (new \ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
 
         // A late reply for id 1 must not match the next request, so id 2 is used.
         $connection->sendMessage(new CreateRequestV1('after-wrap'));
@@ -1752,6 +1776,50 @@ class StreamConnectionTest extends TestCase
         fclose($serverSocket);
     }
 
+    public function testServerCloseStillClosesConnectionWhenTheAcknowledgementWriteTimesOut(): void
+    {
+        // GitHub #1132: a zero-byte write timeout while acknowledging the server
+        // Close does not close the transport inside writeAll(), so the cleanup
+        // must run anyway - otherwise the connection stays marked connected and
+        // the next operation reports a plain peer close instead of the server one.
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new class ('127.0.0.1', 5552) extends StreamConnection {
+            public function sendFrame(string $frame, ?float $timeout = null): int
+            {
+                throw new TimeoutException('write timed out with zero bytes written');
+            }
+        };
+        $this->injectSocket($connection, $clientSocket);
+
+        $reason = 'Server shutting down';
+        $content = pack('N', 42)
+            . pack('n', 0x0002)
+            . pack('n', strlen($reason))
+            . $reason;
+        fwrite($serverSocket, $this->buildFrame(0x0016, 1, $content));
+
+        try {
+            $connection->readLoop(maxFrames: 1, timeout: 1.0);
+            self::fail('The acknowledgement write timeout must reach the caller.');
+        } catch (TimeoutException $exception) {
+            self::assertStringContainsString('zero bytes', $exception->getMessage());
+        }
+
+        self::assertFalse($connection->isConnected());
+
+        try {
+            $connection->readLoop(maxFrames: 1, timeout: 0.1);
+            self::fail('The next operation must report the server close.');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString(
+                'Connection closed by server: code=2, reason=Server shutting down',
+                $exception->getMessage()
+            );
+        }
+
+        fclose($serverSocket);
+    }
     public function testDispatchMetadataUpdateInvokesRegisteredCallback(): void
     {
         [$serverSocket, $clientSocket] = $this->createSocketPair();
@@ -2249,8 +2317,7 @@ class StreamConnectionTest extends TestCase
      */
     public function testSplitSelectTimeoutKeepsMicrosecondsBelowOneMillion(): void
     {
-        $connection = new StreamConnection('127.0.0.1', 5552);
-        $method = new \ReflectionMethod($connection, 'splitSelectTimeout');
+        $method = new \ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
 
         // Aggregate violations and assert once: 500k individual assertions
         // made this the suite's dominant cost without adding discrimination.
@@ -2258,10 +2325,10 @@ class StreamConnectionTest extends TestCase
         $violations = [];
         $checked = 0;
 
-        $check = function (float $seconds) use ($method, $connection, &$violations, &$checked): void {
+        $check = function (float $seconds) use ($method, &$violations, &$checked): void {
             $checked++;
             /** @var array{int, int} $split */
-            $split = $method->invoke($connection, $seconds);
+            $split = $method->invoke(null, $seconds);
             [$sec, $usec] = $split;
 
             if ($sec < 0 || $usec < 0 || $usec >= 1_000_000) {
@@ -2308,9 +2375,7 @@ class StreamConnectionTest extends TestCase
      */
     public function testOnlySplitSelectTimeoutConvertsSecondsToMicroseconds(): void
     {
-        $source = (string) file_get_contents(__DIR__ . '/../src/StreamConnection.php');
-
-        $helper = new \ReflectionMethod(StreamConnection::class, 'splitSelectTimeout');
+        $helper = new \ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
         $helperStart = $helper->getStartLine();
         $helperEnd = $helper->getEndLine();
         self::assertIsInt($helperStart);
@@ -2322,24 +2387,42 @@ class StreamConnectionTest extends TestCase
         // net, so the pattern does not flag unrelated code.
         $pattern = '~[*/]\s*(?:1_000_000|1000000|1e6)(?![0-9_])~i';
 
+        // The conversion lives in StreamTransport (moved in #917 stage 6);
+        // both it and StreamConnection must convert nowhere else.
+        $files = [
+            'src/StreamConnection.php' => [
+                __DIR__ . '/../src/StreamConnection.php',
+                null,
+                null,
+            ],
+            'src/Internal/StreamTransport.php' => [
+                __DIR__ . '/../src/Internal/StreamTransport.php',
+                $helperStart,
+                $helperEnd,
+            ],
+        ];
+
         $offenders = [];
         $helperMatches = 0;
-        foreach (explode("\n", $this->codeWithoutComments($source)) as $index => $line) {
-            $found = preg_match_all($pattern, $line);
-            if ($found === false) {
-                continue;
-            }
-            if ($found === 0) {
-                continue;
-            }
+        foreach ($files as $label => [$path, $rangeStart, $rangeEnd]) {
+            $source = (string) file_get_contents($path);
+            foreach (
+                explode("
+", $this->codeWithoutComments($source)) as $index => $line
+            ) {
+                $found = preg_match_all($pattern, $line);
+                if ($found === false || $found === 0) {
+                    continue;
+                }
 
-            $lineNumber = $index + 1;
-            if ($lineNumber >= $helperStart && $lineNumber <= $helperEnd) {
-                $helperMatches += $found;
-                continue;
-            }
+                $lineNumber = $index + 1;
+                if ($rangeStart !== null && $lineNumber >= $rangeStart && $lineNumber <= $rangeEnd) {
+                    $helperMatches += $found;
+                    continue;
+                }
 
-            $offenders[] = sprintf('src/StreamConnection.php:%d: %s', $lineNumber, trim($line));
+                $offenders[] = sprintf('%s:%d: %s', $label, $lineNumber, trim($line));
+            }
         }
 
         // A broken regex must not turn this gate into a no-op: the helper's own
@@ -2352,8 +2435,10 @@ class StreamConnectionTest extends TestCase
         self::assertSame(
             [],
             $offenders,
-            "Route the timeout through splitSelectTimeout() instead of re-inlining the (sec, usec) split:\n"
-                . implode("\n", $offenders)
+            "Route the timeout through splitSelectTimeout() instead of re-inlining the (sec, usec) split:
+"
+                . implode("
+", $offenders)
         );
     }
 
@@ -3202,15 +3287,32 @@ class StreamConnectionTest extends TestCase
     /**
      * @param resource $stream
      */
+    /** Reflection over a private StreamConnection property, also for test subclasses. */
+    private function streamProperty(object $connection, string $name = 'stream'): \ReflectionProperty
+    {
+        try {
+            return new \ReflectionProperty($connection, $name);
+        } catch (\ReflectionException) {
+            return new \ReflectionProperty(StreamConnection::class, $name);
+        }
+    }
+
+    /** Call the private abandonCorrelation() to set up abandoned-id scenarios (#1198). */
+    private function abandonCorrelation(StreamConnection $connection, int $correlationId): void
+    {
+        (new \ReflectionMethod($connection, 'abandonCorrelation'))->invoke($connection, $correlationId);
+    }
+
+    /** @param resource $stream */
     private function injectSocket(StreamConnection $connection, $stream): void
     {
         // connect() would normally do this; an injected socket pair bypasses it.
         stream_set_blocking($stream, false);
 
-        $reflection = new \ReflectionProperty($connection, 'stream');
+        $reflection = $this->streamProperty($connection);
         $reflection->setValue($connection, $stream);
 
-        $connectedProp = new \ReflectionProperty($connection, 'connected');
+        $connectedProp = $this->streamProperty($connection, 'connected');
         $connectedProp->setValue($connection, true);
     }
 
@@ -4004,7 +4106,7 @@ class StreamConnectionTest extends TestCase
         } catch (TimeoutException) {
             // expected
         }
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
 
         // The broker's late reply for correlation 1 must not be handed to the
         // next caller as if it were theirs; the reply for correlation 2 is.
@@ -4036,7 +4138,7 @@ class StreamConnectionTest extends TestCase
         } catch (TimeoutException) {
             // Expected: the id is then marked abandoned by the client layer.
         }
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
 
         fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1) . pack('n', 0x0005)));
         fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 2) . pack('n', 1)));
@@ -4087,12 +4189,48 @@ class StreamConnectionTest extends TestCase
         fclose($clientSocket);
     }
 
+    public function testNestedRequestParksMalformedOuterReplyUntilItsOwnerReadsIt(): void
+    {
+        // GitHub #1060: the nested request (correlation 2) must not fail on the
+        // malformed reply of the outer request (correlation 1); the error is
+        // parked for the outer request, which is the caller that receives it.
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+
+        fwrite($serverSocket, $this->buildFrame(0x001a, 1, pack('N', 9) . pack('C', 1) . pack('C', 1)));
+        // Malformed outer reply: correlation id 1 with no response code after it.
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1)));
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 2) . pack('n', 1)));
+
+        $nested = null;
+        $connection->registerConsumerUpdateHandler(
+            1,
+            function () use ($connection, &$nested): OffsetSpec {
+                $nested = $connection->request(new CreateRequestV1('nested'), 1.0);
+                return OffsetSpec::offset(42);
+            }
+        );
+
+        try {
+            $connection->request(new CreateRequestV1('outer'), 1.0);
+            self::fail('Expected the outer request to receive the deserialization error');
+        } catch (DeserializationException) {
+            // Expected: the malformed reply belongs to the outer request.
+        }
+
+        self::assertInstanceOf(CreateResponseV1::class, $nested);
+        self::assertSame(2, $nested->getCorrelationId());
+
+        fclose($serverSocket);
+        fclose($clientSocket);
+    }
     public function testAbandonedCorrelationIdsAreClearedByClose(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
         $property = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
 
-        $connection->abandonCorrelation(1);
+        $this->abandonCorrelation($connection, 1);
         $this->assertSame([1 => true], $property->getValue($connection));
 
         // A closed connection can never read the late reply, so the id has no
@@ -4107,7 +4245,7 @@ class StreamConnectionTest extends TestCase
         $property = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
 
         for ($id = 1; $id <= 500; $id++) {
-            $connection->abandonCorrelation($id);
+            $this->abandonCorrelation($connection, $id);
         }
 
         $abandoned = $property->getValue($connection);
@@ -4266,7 +4404,7 @@ class StreamConnectionTest extends TestCase
 
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
-        $connection->abandonCorrelation(7);
+        $this->abandonCorrelation($connection, 7);
         $connection->registerConnectionLostHandler(1, function (): void {
             throw new RuntimeException('connection-lost handler failed');
         });

@@ -90,6 +90,55 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         $this->assertSame(60, $totalReceived);
     }
 
+    public function testSendBatchCompressedPublishesCompressedSubBatchesPerPartition(): void
+    {
+        // GitHub #1134: one compressed sub-batch per destination partition,
+        // read back through the normal per-partition consumers.
+        if (!extension_loaded('zlib')) {
+            self::markTestSkipped('ext-zlib is required for compressed batches');
+        }
+
+        $this->assertNotNull($this->connection);
+
+        $this->superStreamName = 'test-ssp-compressed-' . uniqid();
+        $partitions = [
+            $this->superStreamName . '-0',
+            $this->superStreamName . '-1',
+            $this->superStreamName . '-2',
+        ];
+        $this->connection->createSuperStream($this->superStreamName, $partitions, ['0', '1', '2']);
+
+        $producer = $this->connection->createSuperStreamProducer($this->superStreamName);
+        $pairs = [];
+        $expected = [];
+        for ($i = 0; $i < 20; $i++) {
+            $pairs[] = ["compressed-{$i}", "key-{$i}"];
+            $expected[] = "compressed-{$i}";
+        }
+        $producer->sendBatchCompressed($pairs);
+        $producer->waitForConfirms(timeout: 5.0);
+        $producer->close();
+
+        $received = [];
+        foreach ($partitions as $partition) {
+            $consumer = $this->connection->createConsumer($partition, OffsetSpec::first());
+            $deadline = time() + 5;
+            while (time() < $deadline) {
+                $messages = $consumer->read(timeout: 0.5);
+                if ($messages === []) {
+                    break;
+                }
+                foreach ($messages as $msg) {
+                    $received[] = $msg->getBody();
+                }
+            }
+            $consumer->close();
+        }
+
+        sort($received);
+        sort($expected);
+        $this->assertSame($expected, $received);
+    }
     public function testKeyRoutingUsesBrokerBindings(): void
     {
         $this->assertNotNull($this->connection);

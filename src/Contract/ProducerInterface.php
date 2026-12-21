@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Contract;
 
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -14,7 +15,9 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 interface ProducerInterface
 {
     /**
-     * Publish a single message.
+     * Publish a single message. With a batch size configured on the producer,
+     * the message is buffered instead and sent when the buffer fills or
+     * flush() is called (#1165).
      *
      * @param string $message plain payload; it is automatically wrapped in an AMQP 1.0
      *                        Data section on the wire, so consumers see the same string
@@ -25,6 +28,7 @@ interface ProducerInterface
      * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function send(string $message, ?float $timeout = null): void;
 
@@ -40,6 +44,7 @@ interface ProducerInterface
      * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendBatch(array $messages, ?float $timeout = null): void;
 
@@ -64,11 +69,34 @@ interface ProducerInterface
      * @throws InvalidArgumentException If the serialized compressed request exceeds the
      *                           frame size limit, ext-zlib is not loaded, the batch holds
      *                           more than 65535 messages, its uncompressed records exceed
-     *                           32 MiB, or it is larger than a positive maxPendingConfirms.
+     *                           32 MiB, it is larger than a positive maxPendingConfirms, or the
+     *                           producer is named (compressed batches would silently weaken
+     *                           deduplication, #1135).
      * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
+
+    /**
+     * Publish every message buffered by send() as one batch.
+     *
+     * Only meaningful when the producer was created with a batch size:
+     * send() then buffers messages and flushes automatically when the
+     * buffer reaches that size, or here on demand (#1165). With no batch
+     * size configured, or an empty buffer, this is a no-op. Publishing
+     * ids and pending-confirm slots are assigned at flush time, exactly
+     * like sendBatch(); a failed flush keeps the buffer intact.
+     *
+     * @throws ConnectionException If the socket is not connected or a write/read fails.
+     * @throws DeserializationException If a frame read while draining back-pressure
+     *                           cannot be deserialized.
+     * @throws InvalidArgumentException If the serialized request exceeds the frame size limit.
+     * @throws ProtocolException If the broker rejects a re-declare or sends an unexpected frame.
+     * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
+     */
+    public function flush(): void;
 
     /**
      * Publish a single message tagged with a stream-filtering value (Publish v2).
@@ -84,6 +112,7 @@ interface ProducerInterface
      * @throws ProtocolException If $filterValue is non-null but the broker lacks Publish v2,
      *                                 or a re-declare is rejected.
      * @throws TimeoutException If the write or a back-pressure drain times out.
+     * @throws ClosedProducerException If the producer is already closed.
      */
     public function sendWithFilter(string $message, ?string $filterValue, ?float $timeout = null): void;
 
@@ -102,9 +131,16 @@ interface ProducerInterface
 
     /**
      * Block until every outstanding publish has been confirmed or reported failed.
+     * Buffered sends are flushed first, so they are awaited too (#1165).
+     *
+     * Publishes a close() drain timeout already reported as failed are not waited
+     * for again: they can never be confirmed (the publisher is unregistered), so
+     * a waitForConfirms() after such a timeout returns at once instead of
+     * burning the whole timeout or reporting the ids a second time (#1101).
      *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
+     * @throws InvalidArgumentException If flushing buffered sends exceeds the frame size limit.
      * @throws ConnectionException If the socket is not connected or a read fails.
      * @throws DeserializationException If a frame read while waiting cannot be deserialized.
      * @throws ProtocolException If a server-push frame read while waiting has an unexpected version or command.
@@ -167,6 +203,8 @@ interface ProducerInterface
      * exchange in close(), or a bounded close confirm-drain timeout. Each one is
      * reported through onConfirm as failed; a drain timeout uses
      * Producer::DRAIN_TIMEOUT_ERROR_CODE and leaves the ids in getPendingConfirms().
+     * Publishes abandoned because the close() drain itself threw are reported
+     * with Producer::CLOSE_DRAIN_FAILED_ERROR_CODE and cleared.
      *
      * @return int Cumulative number of publishes reported lost.
      */

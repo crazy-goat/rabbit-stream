@@ -72,6 +72,8 @@ $consumer = $connection->createConsumer(
     int $creditWindowBytes = 8 * 1024 * 1024, // Optional: adaptive credit window in bytes (0 = fixed initialCredit)
     int $maxDecodeDepth = 32,         // Optional: max AMQP nesting depth accepted when decoding
     bool $verifyCrc = true,           // Optional: verify CRC-32 for every delivered chunk
+        ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
+        ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
     int $maxBufferSize = 1000,        // Optional: Target buffer bound (message-granular)
 ): ConsumerInterface
 ```
@@ -92,6 +94,8 @@ $consumer = $connection->createConsumer(
 | `$creditWindowBytes` | `int` | No | Adaptive credit window in **bytes** (default 8 MiB). The consumer keeps `ceil(creditWindowBytes / observed average chunk size)` chunks in flight, never fewer than `$initialCredit`, never more than 32,767. `0` pins the window to `$initialCredit` chunks. See [Flow Control](../guide/flow-control.md#initial-credit-and-the-adaptive-window). |
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded (default `32`). Must be at least 1. A deeper frame is rejected with `DeserializationException` — the guard that stops a small malicious frame from exhausting the PHP stack. |
 | `$verifyCrc` | `bool` | No | Verify the CRC-32 in each delivered chunk header (default `true`). A mismatch is rejected with `DeserializationException`; disable only when the cost matters or corruption is handled upstream. |
+| `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. Dropped messages do not count as processed. |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158); evaluated when messages are processed, must be greater than 0 when set. |
 | `$maxBufferSize` | `int` | No | Target ceiling, in **messages** (not chunks), on unread messages held in the client-side buffer. See [Flow Control](#flow-control) for the exact chunk-vs-message contract — once the buffer is full no new credit is granted, but every chunk already granted (in flight) is still accepted in full (messages are never dropped), so the buffer can exceed this by the chunks in flight (each granted within the target in force then, ≤ `MAX_CREDIT`; a later shrink of `creditTarget` does not revoke them), not by a single chunk's worth. |
 
 ### Where the Decode Limit Applies

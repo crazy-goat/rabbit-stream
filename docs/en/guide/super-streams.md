@@ -229,7 +229,7 @@ routed to that partition — creating a `SuperStreamProducer` for a
 **Topology changes are handled for you.** When a partition becomes
 unavailable (it was deleted, or its leader moved), the broker pushes a
 `MetadataUpdate` and the `SuperStreamProducer` marks its topology stale. The
-next `send()`/`sendBatch()` re-resolves the partition list, closes the
+next `send()`/`sendBatch()`/`sendBatchCompressed()` re-resolves the partition list, closes the
 producers of partitions that no longer exist, and clears the routing
 strategy's cache; the per-partition `Producer` re-declares itself the same way
 it does on a plain stream (see
@@ -341,6 +341,7 @@ literal derived name `"-{$partition}"`, so its sequence is not read.
 |--------|-------------|
 | `send(string $message, string $routingKey, ?float $timeout = null): void` | Route and publish one message |
 | `sendBatch(array $messages, ?float $timeout = null): void` | `array<array{0: string, 1: string}>` of `[message, routingKey]` pairs — grouped per destination partition, one batch send per partition |
+| `sendBatchCompressed(array $messages, ?float $timeout = null): void` | Same pairs, grouped per destination partition, each partition batch sent as one gzip-compressed sub-batch (#1134) |
 | `waitForConfirms(float $timeout = 5.0): void` | Waits across every partition producer opened so far |
 | `getPendingConfirms(): int` | Sum of pending confirms across all opened partition producers |
 | `getPartitions(): array` | The super stream's partition names, as resolved at creation time |

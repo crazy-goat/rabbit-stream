@@ -66,11 +66,12 @@ The connection handshake follows this exact sequence:
 
 ### 1. PeerProperties (0x0011 / 0x8011)
 
-The first step exchanges client and server capabilities. The client sends its properties, and the server responds with its capabilities. The client sends three properties:
+The first step exchanges client and server capabilities. The client sends its properties, and the server responds with its capabilities. The client sends three properties, plus a fourth when the caller sets one:
 
 - `product`: `rabbit-stream`
 - `version`: the version of the package that Composer installed, or `unknown` when Composer does not provide it
 - `platform`: `PHP` followed by the PHP version, for example `PHP 8.5.10`
+- `connection_name`: the value of `Connection::create(connectionName: ...)`, when a non-empty name is given (#1162); it appears in the management UI connection details as a client property
 
 **Purpose:**
 - Exchange version information

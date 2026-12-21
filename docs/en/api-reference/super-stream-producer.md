@@ -13,6 +13,7 @@ class SuperStreamProducer implements SuperStreamProducerInterface
 
     public function send(string $message, string $routingKey, ?float $timeout = null): void;
     public function sendBatch(array $messages, ?float $timeout = null): void;
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void;
     public function waitForConfirms(float $timeout = 5.0): void;
     public function getPendingConfirms(): int;
     public function getPartitions(): array;
@@ -107,6 +108,7 @@ public function send(string $message, string $routingKey, ?float $timeout = null
 - `InvalidArgumentException` - `HashRoutingStrategy` with an empty partition list (should not happen — partitions are resolved at construction)
 - `NoRouteForKeyException` - `KeyRoutingStrategy` when the broker has no binding for `$routingKey`
 - `ConnectionException` - If the connection is lost
+- `ClosedProducerException` - If a partition producer is already closed
 
 #### Example
 
@@ -144,6 +146,10 @@ public function sendBatch(array $messages, ?float $timeout = null): void
 
 `void`
 
+#### Exceptions
+
+- `ClosedProducerException` - If a partition producer is already closed
+
 #### Example
 
 ```php
@@ -159,6 +165,50 @@ $producer->sendBatch([
 - Messages are grouped by destination partition first, then sent with one `Producer::sendBatch()` call per partition — so two messages routed to the same partition share a network frame even if their routing keys differ
 - Empty input array is a no-op
 - If a routing key resolves to more than one partition (possible with `KeyRoutingStrategy`), the message is queued into every one of them
+
+### sendBatchCompressed()
+
+Publish multiple messages as one gzip-compressed sub-batch per destination
+partition, each message routed independently - the compressed counterpart
+of `sendBatch()`.
+
+```php
+/**
+ * @param list<array{0: string, 1: string}> $messages list of [message, routingKey] pairs
+ */
+public function sendBatchCompressed(array $messages, ?float $timeout = null): void
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$messages` | `list<array{0: string, 1: string}>` | Yes | `[message, routingKey]` pairs |
+| `$timeout` | `?float` | No | Socket write timeout in seconds |
+
+#### Return Value
+
+`void`
+
+#### Exceptions
+
+- `ClosedProducerException` - If a partition producer is already closed
+
+#### Example
+
+```php
+$producer->sendBatchCompressed([
+    ['Order #1 payload', 'customer-123'],
+    ['Order #2 payload', 'customer-456'],
+]);
+```
+
+#### Notes
+
+- Messages are grouped by destination partition first, then sent with one compressed `Producer::sendBatchCompressed()` call per partition
+- The per-partition limits apply to each partition batch: at most 65535 messages, 32 MiB of uncompressed records, ext-zlib required, and the negotiated frame size
+- Empty input array is a no-op
+- If a routing key resolves to more than one partition, the message is queued into every one of them
 
 ---
 

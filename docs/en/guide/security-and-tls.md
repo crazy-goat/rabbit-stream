@@ -4,7 +4,12 @@ This guide covers the security settings of the client. It describes the SASL mec
 
 ## Authentication
 
-The client uses the SASL `PLAIN` mechanism only. `Connection::create()` checks that the broker offers `PLAIN`. If the broker does not offer it, the method throws `AuthenticationException`.
+The client authenticates with SASL `PLAIN` by default: `Connection::create()` checks that the broker offers `PLAIN`. If the broker does not offer the selected mechanism, the method throws `AuthenticationException` naming it.
+
+Pass `saslMechanism: SaslMechanismEnum::ANONYMOUS` to log in as the broker anonymous user (guest by default): the client sends an empty SASL response and the configured user and password are ignored, over plaintext or TLS. The broker must offer `ANONYMOUS`.
+
+Pass `saslMechanism: SaslMechanismEnum::EXTERNAL` to log in with the TLS client certificate instead. The client sends an empty SASL response and the broker derives the username from the certificate, so the configured user and password are ignored. EXTERNAL needs a `TlsConfig` with a client certificate; selecting it for a connection this call dials itself, without one, throws `InvalidArgumentException` before the socket opens. The broker must offer `EXTERNAL` in its SaslHandshake reply; not every broker build does. Automatic reconnect replays the selected mechanism.
+
 
 `PLAIN` sends the password as plain text. Use TLS when the network is not trusted. (Not tested.)
 
@@ -53,7 +58,7 @@ $connection = Connection::create(
 
 The client completes the TLS handshake, with the client certificate and the key passphrase, within `socketTimeout`. After the handshake, the client sends the SASL messages over the encrypted connection. The E2E test `tests/E2E/TlsConnectionE2ETest.php` checks this flow against a broker with mutual TLS.
 
-The client certificate does not replace the PLAIN login. The broker checks the certificate in the TLS handshake, then checks the PLAIN login. The E2E test `testPublishAndConsumeOverMutualTls` in `tests/E2E/TlsConnectionE2ETest.php` covers both checks.
+With PLAIN, the client certificate does not replace the login: the broker checks the certificate in the TLS handshake, then checks the PLAIN login. With `SaslMechanismEnum::EXTERNAL` it does replace it, as described under Authentication above. The E2E test `testPublishAndConsumeOverMutualTls` in `tests/E2E/TlsConnectionE2ETest.php` covers both checks.
 
 With TLS 1.3, `connect()` can succeed when the broker rejects the client certificate. The rejection shows on the first read. The client then throws `ConnectionException`. Its message starts with `TLS peer rejected the connection:` and names the TLS alert. [TLS peer rejection](error-handling.md#tls-peer-rejection) shows an example.
 
@@ -65,15 +70,17 @@ With TLS 1.3, `connect()` can succeed when the broker rejects the client certifi
 | `localCert` | `null` | Client certificate for mutual TLS. |
 | `localPk` | `null` | Private key of the client certificate. |
 | `passphrase` | `null` | Passphrase of the private key. Read it with `getPassphrase()`. |
-| `peerName` | `null` | Host name for the SNI extension and for the certificate name check. Set it when the host is an IP address. |
+| `peerName` | `null` | Host name for the SNI extension and for the certificate name check. Set it when the host is an IP address; an IP-literal peer name is verified against but never sent as SNI. |
 | `verifyPeer` | `true` | Check the broker certificate. |
 | `verifyPeerName` | `true` | Check that the certificate matches the host name. |
 
 The passphrase is a private property. `getPassphrase()` returns it. The passphrase does not appear in `var_export()`, `serialize()`, `json_encode()`, the `(array)` cast, debug output or stack traces. Debug output shows `***` instead.
 
+`TlsConfig::withPeerName($peerName)` returns a copy with another peer name, keeping every other field (including the private passphrase, still read with `getPassphrase()`); it returns the same instance when the name does not change. Use it to vary the peer name per broker without rebuilding the whole config by hand.
+
 Verification is on by default. Set `verifyPeer` and `verifyPeerName` to `false` only for a local test broker with a self-signed certificate. Do not do this in production.
 
-When the host is an IP address and `peerName` is not set, the client sends no SNI host name. Set `peerName` to send a host name. (Tested: `tests/Client/TlsSniTest.php`.)
+When the effective peer name is an IP address - the host, an explicitly set `peerName`, or the caller host an address resolver mapped from - the client sends no SNI host name, because an IP literal is not a valid SNI HostName (RFC 6066 section 3); the certificate check still uses the peer name. Set `peerName` to a host name to send one. (Tested: `tests/Client/TlsSniTest.php`.)
 
 When an [address resolver](connection-lifecycle.md#load-balancers-the-address-resolver-and-the-advertised-address) changes the host that is dialed, the caller's host stays the peer name (and the SNI value) unless `peerName` sets another one, so a certificate issued for the name the caller used still verifies. An explicit `peerName` always wins.
 

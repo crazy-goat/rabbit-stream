@@ -266,22 +266,7 @@ class OsirisChunkParser
                 // uncompressedSize and compressedSize is never required here.
                 $compressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
 
-                if ($codec === self::CODEC_NONE && $subBatchRecords * 4 > $compressedSize) {
-                    throw new DeserializationException(sprintf(
-                        'Sub-batch declares %d records but only %d bytes of data (minimum 4 bytes per record)',
-                        $subBatchRecords,
-                        $compressedSize
-                    ));
-                }
-
-                if ($subBatchRecords * 4 > $uncompressedSize) {
-                    throw new DeserializationException(sprintf(
-                        'Sub-batch declares %d records but uncompressedSize %d cannot hold them ' .
-                        '(minimum 4 bytes per record)',
-                        $subBatchRecords,
-                        $uncompressedSize
-                    ));
-                }
+                self::assertSubBatchRecordCounts($codec, $subBatchRecords, $uncompressedSize, $compressedSize);
 
                 // The sub-batch payload IS message data (it holds the inner records
                 // read below), so this copy stays — unlike the outer data-section
@@ -502,22 +487,7 @@ class OsirisChunkParser
                 $uncompressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
                 $compressedSize = OsirisChunkBounds::readUint32At($chunkBytes, $dataEnd, $pos);
 
-                if ($codec === self::CODEC_NONE && $subBatchRecords * 4 > $compressedSize) {
-                    throw new DeserializationException(sprintf(
-                        'Sub-batch declares %d records but only %d bytes of data (minimum 4 bytes per record)',
-                        $subBatchRecords,
-                        $compressedSize
-                    ));
-                }
-
-                if ($subBatchRecords * 4 > $uncompressedSize) {
-                    throw new DeserializationException(sprintf(
-                        'Sub-batch declares %d records but uncompressedSize %d cannot hold them ' .
-                        '(minimum 4 bytes per record)',
-                        $subBatchRecords,
-                        $uncompressedSize
-                    ));
-                }
+                self::assertSubBatchRecordCounts($codec, $subBatchRecords, $uncompressedSize, $compressedSize);
 
                 // $pos now sits past the whole sub-batch (checkBytesAt advances it), which
                 // is where the outer loop resumes once this inner loop is done. The inner
@@ -650,6 +620,35 @@ class OsirisChunkParser
         }
 
         return $decoded;
+    }
+
+    /**
+     * Each sub-batch record costs at least 4 bytes (a uint32 size prefix) in
+     * the declared uncompressed size; for codec 0 the wire bytes are the
+     * records, so they must hold 4 bytes per record as well (#1141).
+     */
+    private static function assertSubBatchRecordCounts(
+        int $codec,
+        int $subBatchRecords,
+        int $uncompressedSize,
+        int $compressedSize
+    ): void {
+        if ($codec === self::CODEC_NONE && $subBatchRecords * 4 > $compressedSize) {
+            throw new DeserializationException(sprintf(
+                'Sub-batch declares %d records but only %d bytes of data (minimum 4 bytes per record)',
+                $subBatchRecords,
+                $compressedSize
+            ));
+        }
+
+        if ($subBatchRecords * 4 > $uncompressedSize) {
+            throw new DeserializationException(sprintf(
+                'Sub-batch declares %d records but uncompressedSize %d cannot hold them ' .
+                '(minimum 4 bytes per record)',
+                $subBatchRecords,
+                $uncompressedSize
+            ));
+        }
     }
 
     private static function assertRecordCount(int $recordCount, int $numRecords): void

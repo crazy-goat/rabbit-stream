@@ -70,9 +70,11 @@ same paths that already handle a `MetadataUpdate`:
   that were still buffered are dropped and delivered again from the resumed
   offset, so consumption stays at-least-once.
 - **Super-stream producers and consumers** use the same connection, so their
-  partition producers and consumers recover through the same path. A topology
-  change that happened during the outage is reconciled by the next
-  `MetadataUpdate`.
+  partition producers and consumers recover through the same path. The
+  reconnect also marks their partition lists stale: the next publish or read
+  re-resolves the topology on the new socket, subscribing new partitions and
+  dropping vanished ones, because a change made during the outage never
+  arrives as a `MetadataUpdate` on the new socket (#1131).
 
 ### Lazy, not transparent
 
@@ -311,6 +313,16 @@ while (true) {
 
 The loop never ends. It reads the messages of the `orders` stream, and it starts again after a connection loss. The consumer reads from the stored offset, so a message after the last stored offset can arrive again.
 
+## Retry and back-off inside the client
+
+Every retry loop inside the client is bounded and backs off between attempts (#1164):
+
+- Producer re-declare after the broker drops a publisher: exponential back-off from 0.05s doubling to 1.0s, bounded by the publish re-declare timeout. A response code other than stream-not-exist or stream-not-available stops at once.
+- Consumer re-subscribe after the broker drops a subscription: attempts are scheduled with the same 0.05s-to-1.0s exponential back-off. Between attempts, reads service the socket until the next attempt is due or the caller deadline passes.
+- Automatic reconnect: the attempt count, wall-clock budget and back-off come from the reconnect settings, and every handshake read is capped by the remaining budget.
+- Socket waits (reads, writes, confirm drains, back-pressure): a signal interruption retries with whatever is left of the caller deadline; the unbounded frame loop counts consecutive interruptions and fails loudly instead of spinning.
+
+One path is caller-driven instead: while a super-stream topology is stale, each publish or read makes exactly one partitions attempt and surfaces the broker error synchronously, so the attempt rate is the caller loop rate. Throttling it inside the client would change the failure mode of those calls, so it stays unthrottled.
 ## Related Pages
 
 - [Error Handling](error-handling.md) - Exception types and retry choices

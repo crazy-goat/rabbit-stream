@@ -38,6 +38,7 @@ AMQP 1.0 uses a type-tag system where each value is prefixed with a format code:
 | 0x70 | uint | Unsigned int | 4 bytes |
 | 0x71 | int | Signed int | 4 bytes |
 | 0x72 | float | IEEE 754 float | 4 bytes |
+| 0x73 | char | Unicode code point (uint32), decoded to a UTF-8 string (#1166) | 4 bytes |
 | 0x80 | ulong | Unsigned long | 8 bytes |
 | 0x81 | long | Signed long | 8 bytes |
 | 0x82 | double | IEEE 754 double | 8 bytes |
@@ -54,6 +55,8 @@ AMQP 1.0 uses a type-tag system where each value is prefixed with a format code:
 | 0xd0 | list32 | List (32-bit length) | 4 bytes header + items |
 | 0xd1 | map32 | Map (32-bit length) | 4 bytes header + pairs |
 | 0x00 | described | Described type | descriptor + value |
+
+The decimal types (0x74 decimal32, 0x84 decimal64, 0x94 decimal128) are not decoded yet: they raise an unsupported-type `DeserializationException` (#1206).
 
 ### Fixed-Width Types
 
@@ -313,6 +316,9 @@ being valid AMQP 1.0.
 | A string AmqpValue (0x77) followed by a Data section | The Data bytes are joined to the AmqpValue string, for example `XY` |
 | An AmqpSequence (0x76) or a non-string AmqpValue (0x77) followed by a Data section | The Data body replaces the earlier body, with no error. For example, an AmqpSequence `[42]` then Data `Y` gives `Y` |
 | A Data section followed by an AmqpValue (0x77) | The AmqpValue replaces the Data body, for example `X` |
+| Two or more AmqpSequence sections (0x76) | Valid AMQP 1.0: their elements are concatenated in order, for example `[42]` then `[43]` gives `[42, 43]` (#1052) |
+| A Data section (0x75) followed by an AmqpSequence (0x76) | The sequence replaces the Data body, for example Data `Y` then `[42]` gives `[42]` |
+| Two AmqpValue sections (0x77) | The last one wins |
 
 Osiris chunks have two more tolerated forms. See
 [Error Handling](./osiris-chunk-format.md#error-handling).

@@ -302,6 +302,50 @@ per super stream.
 
 - `InvalidArgumentException` - If `$partition` is not one of this consumer's partitions
 
+### markPartitionsStale()
+
+Mark the partition list stale. Called by the connection after an automatic
+reconnect, because a topology change during the outage never arrives as a
+`MetadataUpdate` on the new socket; the next read then re-resolves it.
+
+```php
+public function markPartitionsStale(): void
+```
+
+---
+
+### isPartitionsStale()
+
+Whether a reconnect marked the partition list stale, so the next read
+re-resolves the topology.
+
+```php
+public function isPartitionsStale(): bool
+```
+
+---
+
+### refreshPartitions()
+
+Re-resolve the partition list now, instead of lazily on the next read. The
+partition list is re-read from the broker (a `Partitions` request), consumers
+of partitions that no longer exist are closed and dropped, and a consumer
+is created and subscribed for each partition that appeared. Kept partitions
+keep their consumer, which re-subscribes on the next read.
+
+```php
+public function refreshPartitions(): void
+```
+
+#### Exceptions
+
+- `ProtocolException` - If the super stream is unavailable or a new partition subscription is rejected
+- `UnexpectedResponseException` - If the partitions resolver receives an unexpected response
+- `InvalidArgumentException` - If a subscribe frame exceeds the outgoing frame size
+- `ConnectionException` - If the resolver or a new subscription encounters a socket failure
+- `DeserializationException` - If a response cannot be deserialized
+- `TimeoutException` - If a response does not arrive in time
+
 ---
 
 ## Lifecycle Methods

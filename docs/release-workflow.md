@@ -36,6 +36,9 @@ The CI step `api-signature` (`bin/check-api-signature.php`) compares `src/` with
 API freeze (#917), so the check skips them. It fails when a public member is removed or changed.
 It fails when a new abstract or interface method is added to a type that exists in the tag. It
 also checks protected members of non-final classes, because subclasses use them.
+Public signatures must not name `Internal` types: they are excluded from both
+dumps, so the check fails when a public signature, parent or interface mentions
+one (#1139).
 
 A constructor is an exception. The check passes when a constructor gains optional parameters at
 the end. Each new parameter must have a default value. The check fails when a constructor

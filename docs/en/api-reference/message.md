@@ -461,7 +461,7 @@ public function getContentType(): ?string
 
 #### Return Value
 
-`?string` - The content type (e.g., `application/json`, `text/plain`), or `null`
+`?string` - The content type (e.g., `application/json`, `text/plain`), or `null`. The value is `null` when the property is missing, and also when it has another AMQP type (for example an int, a bool or a double). Such a value is not a string, so the method does not convert it (#1008).
 
 #### Example
 
@@ -497,7 +497,7 @@ public function getSubject(): ?string
 
 #### Return Value
 
-`?string` - The subject/topic, or `null` if not set
+`?string` - The subject/topic, or `null` if not set. The value is also `null` when the property has another AMQP type (for example an int, a bool or a double); such a value is not converted (#1008).
 
 #### Example
 
@@ -558,7 +558,7 @@ public function getGroupId(): ?string
 
 #### Return Value
 
-`?string` - The group ID, or `null` if not set
+`?string` - The group ID, or `null` if not set. The value is also `null` when the property has another AMQP type (for example an int, a bool or a double); such a value is not converted (#1008).
 
 #### Example
 

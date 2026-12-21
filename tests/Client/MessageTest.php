@@ -391,7 +391,7 @@ class MessageTest extends TestCase
         $this->assertNull($msg->getContentType());
     }
 
-    public function testContentTypeCastsIntToString(): void
+    public function testContentTypeReturnsNullForInt(): void
     {
         $msg = new Message(
             offset: 0,
@@ -399,9 +399,41 @@ class MessageTest extends TestCase
             body: '',
             properties: ['content-type' => 123]
         );
-        $this->assertSame('123', $msg->getContentType());
+        $this->assertNull($msg->getContentType());
     }
 
+    public function testGetContentTypeReturnsString(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['content-type' => 'text/plain']
+        );
+        $this->assertSame('text/plain', $msg->getContentType());
+    }
+
+    public function testGetContentTypeReturnsNullForBool(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['content-type' => true]
+        );
+        $this->assertNull($msg->getContentType());
+    }
+
+    public function testGetContentTypeReturnsNullForFloat(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['content-type' => 1.3e24]
+        );
+        $this->assertNull($msg->getContentType());
+    }
     public function testSubjectReturnsNullForNonScalarValue(): void
     {
         $msg = new Message(
@@ -479,6 +511,94 @@ class MessageTest extends TestCase
         $this->assertNull($msg->getCreationTime());
     }
 
+    public function testGetSubjectReturnsString(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['subject' => 'test-subject']
+        );
+        $this->assertSame('test-subject', $msg->getSubject());
+    }
+
+    public function testGetSubjectReturnsNullForBool(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['subject' => true]
+        );
+        $this->assertNull($msg->getSubject());
+    }
+
+    public function testGetSubjectReturnsNullForFloat(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['subject' => 1.3e24]
+        );
+        $this->assertNull($msg->getSubject());
+    }
+
+    public function testStringGettersReadDecodedPropertiesSection(): void
+    {
+        // GitHub #1008: a real AMQP Properties section - sym8 content-type,
+        // str8 subject and group-id - decodes to plain strings.
+        $str8 = static fn (string $value): string => chr(0xa1) . pack('C', strlen($value)) . $value;
+        $sym8 = static fn (string $value): string => chr(0xa3) . pack('C', strlen($value)) . $value;
+        $null = chr(0x40);
+        $fields = $str8('msg-1')
+            . $null . $null
+            . $str8('test-subject')
+            . $null . $null
+            . $sym8('text/plain')
+            . $null . $null . $null
+            . $str8('group-1');
+        $list = chr(0xc0) . pack('C', strlen($fields) + 1) . chr(11) . $fields;
+        $rawData = chr(0x00) . chr(0x70) . pack('N', 115) . $list;
+        $msg = Message::fromRawEntry(offset: 1, timestamp: 1000, rawData: $rawData);
+
+        $this->assertSame('text/plain', $msg->getContentType());
+        $this->assertSame('test-subject', $msg->getSubject());
+        $this->assertSame('group-1', $msg->getGroupId());
+    }
+
+    public function testGetGroupIdReturnsString(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['group-id' => 'group-1']
+        );
+        $this->assertSame('group-1', $msg->getGroupId());
+    }
+
+    public function testGetGroupIdReturnsNullForBool(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['group-id' => true]
+        );
+        $this->assertNull($msg->getGroupId());
+    }
+
+    public function testGetGroupIdReturnsNullForFloat(): void
+    {
+        $msg = new Message(
+            offset: 0,
+            timestamp: 0,
+            body: '',
+            properties: ['group-id' => 1.3e24]
+        );
+        $this->assertNull($msg->getGroupId());
+    }
     public function testGroupIdReturnsNullForNonScalarValue(): void
     {
         $msg = new Message(

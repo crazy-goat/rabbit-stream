@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1;
 use PHPUnit\Framework\TestCase;
 
@@ -26,6 +27,36 @@ class ResolveOffsetSpecResponseV1Test extends TestCase
         $this->assertSame(123456, $response->getOffset());
     }
 
+    public function testRejectsNonOffsetOffsetType(): void
+    {
+        // OffsetType 5 (timestamp): the value must not come back as a plain offset (#1124).
+        $raw = pack('n', 0x801f)
+            . pack('n', 1)
+            . pack('N', 7)
+            . pack('n', 0x0001)
+            . pack('n', 0x0005)
+            . pack('J', 1797252830236);
+
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Unexpected ResolveOffsetSpec response offset type 5');
+        ResolveOffsetSpecResponseV1::fromStreamBuffer(new ReadBuffer($raw));
+    }
+
+    public function testFromArrayRejectsNonOffsetOffsetType(): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Unexpected ResolveOffsetSpec response offset type 5');
+        ResolveOffsetSpecResponseV1::fromArray(['correlationId' => 7, 'offset' => 42, 'offsetType' => 5]);
+    }
+
+    public function testFromArrayAcceptsOffsetTypeFourAndMissingKey(): void
+    {
+        $withType = ResolveOffsetSpecResponseV1::fromArray(['correlationId' => 7, 'offset' => 42, 'offsetType' => 4]);
+        $this->assertSame(42, $withType->getOffset());
+
+        $withoutType = ResolveOffsetSpecResponseV1::fromArray(['correlationId' => 7, 'offset' => 43]);
+        $this->assertSame(43, $withoutType->getOffset());
+    }
     public function testThrowsOnErrorResponseCode(): void
     {
         $raw = pack('n', 0x801f)

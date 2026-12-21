@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Contract\KeyVersionInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
+use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
 use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -96,6 +97,77 @@ class ConnectionHandshakeTest extends TestCase
         $this->assertSame('PHP ' . PHP_VERSION, $properties['platform']);
     }
 
+    public function testCreateSendsConnectionNamePeerProperty(): void
+    {
+        // GitHub #1162: a non-empty connection name rides along as the
+        // connection_name peer property; empty sends nothing extra.
+        $sent = [];
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $message) use (&$sent): void {
+                $sent[] = $message;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturn(new SaslAuthenticateResponseV1());
+
+        try {
+            Connection::create(streamConnection: $streamConnection, connectionName: 'my-worker-1162');
+            $this->fail('Expected UnexpectedResponseException after the PeerProperties step');
+        } catch (UnexpectedResponseException) {
+            // Only the first request matters here.
+        }
+
+        $this->assertInstanceOf(PeerPropertiesRequestV1::class, $sent[0]);
+        $sent[0]->withCorrelationId(1);
+        $buffer = new ReadBuffer($sent[0]->toStreamBuffer()->getContents());
+        $buffer->getUint16();
+        $buffer->getUint16();
+        $buffer->getUint32();
+        $this->assertSame(4, $buffer->getUint32());
+
+        $properties = [];
+        for ($i = 0; $i < 4; $i++) {
+            $key = (string) $buffer->getString();
+            $properties[$key] = $buffer->getString();
+        }
+        $this->assertSame('my-worker-1162', $properties['connection_name']);
+    }
+
+    public function testCreateOmitsEmptyConnectionNamePeerProperty(): void
+    {
+        // GitHub #1162: a non-empty connection name rides along as the
+        // connection_name peer property; empty sends nothing extra.
+        $sent = [];
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $message) use (&$sent): void {
+                $sent[] = $message;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturn(new SaslAuthenticateResponseV1());
+
+        try {
+            Connection::create(streamConnection: $streamConnection, connectionName: '');
+            $this->fail('Expected UnexpectedResponseException after the PeerProperties step');
+        } catch (UnexpectedResponseException) {
+            // Only the first request matters here.
+        }
+
+        $this->assertInstanceOf(PeerPropertiesRequestV1::class, $sent[0]);
+        $sent[0]->withCorrelationId(1);
+        $buffer = new ReadBuffer($sent[0]->toStreamBuffer()->getContents());
+        $buffer->getUint16();
+        $buffer->getUint16();
+        $buffer->getUint32();
+        $this->assertSame(3, $buffer->getUint32());
+
+        $properties = [];
+        for ($i = 0; $i < 3; $i++) {
+            $key = (string) $buffer->getString();
+            $properties[$key] = $buffer->getString();
+        }
+        $this->assertArrayNotHasKey('connection_name', $properties);
+    }
     public function testInstalledVersionFallsBackToUnknownWhenPackageIsNotInstalled(): void
     {
         $method = new ReflectionMethod(Connection::class, 'installedVersion');
@@ -133,6 +205,123 @@ class ConnectionHandshakeTest extends TestCase
         Connection::create(streamConnection: $streamConnection);
     }
 
+    public function testExternalMechanismCompletesHandshakeWithEmptyCredentials(): void
+    {
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['EXTERNAL']),
+                new SaslAuthenticateResponseV1(),
+                new TuneRequestV1(131072, 60),
+                new OpenResponseV1(),
+                $this->commandVersionsResponse(),
+            );
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::EXTERNAL,
+        );
+
+        $this->assertInstanceOf(Connection::class, $connection);
+        $auth = null;
+        foreach ($capturedRequests as $captured) {
+            if ($captured instanceof SaslAuthenticateRequestV1) {
+                $auth = $captured;
+            }
+        }
+        $this->assertNotNull($auth);
+        $this->assertSame('EXTERNAL', $auth->toArray()['mechanism']);
+        $this->assertSame('', $auth->toArray()['username']);
+
+        unset($connection);
+    }
+
+    public function testCreateThrowsWhenExternalMechanismNotSupported(): void
+    {
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['PLAIN']),
+            );
+
+        $this->expectException(AuthenticationException::class);
+        $this->expectExceptionMessage('EXTERNAL SASL mechanism not supported by server');
+
+        Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::EXTERNAL,
+        );
+    }
+
+    public function testExternalWithoutTlsThrowsBeforeDialing(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('SaslMechanismEnum::EXTERNAL requires a TLS configuration');
+
+        Connection::create(saslMechanism: SaslMechanismEnum::EXTERNAL);
+    }
+    public function testAnonymousMechanismCompletesHandshakeWithEmptyCredentials(): void
+    {
+        // GitHub #1163: ANONYMOUS needs no TLS and sends no credentials.
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $capturedRequests = [];
+        $streamConnection->method('sendMessage')
+            ->willReturnCallback(function (object $request) use (&$capturedRequests): void {
+                $capturedRequests[] = $request;
+            });
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['ANONYMOUS']),
+                new SaslAuthenticateResponseV1(),
+                new TuneRequestV1(131072, 60),
+                new OpenResponseV1(),
+                $this->commandVersionsResponse(),
+            );
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::ANONYMOUS,
+        );
+
+        $this->assertInstanceOf(Connection::class, $connection);
+        $auth = null;
+        foreach ($capturedRequests as $captured) {
+            if ($captured instanceof SaslAuthenticateRequestV1) {
+                $auth = $captured;
+            }
+        }
+        $this->assertNotNull($auth);
+        $this->assertSame('ANONYMOUS', $auth->toArray()['mechanism']);
+        $this->assertSame('', $auth->toArray()['username']);
+
+        unset($connection);
+    }
+
+    public function testCreateThrowsWhenAnonymousMechanismNotSupported(): void
+    {
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls(
+                $this->peerPropertiesResponse(),
+                new SaslHandshakeResponseV1(['PLAIN']),
+            );
+
+        $this->expectException(AuthenticationException::class);
+        $this->expectExceptionMessage('ANONYMOUS SASL mechanism not supported by server');
+
+        Connection::create(
+            streamConnection: $streamConnection,
+            saslMechanism: SaslMechanismEnum::ANONYMOUS,
+        );
+    }
     public function testCreateThrowsOnUnexpectedSaslHandshakeResponse(): void
     {
         $streamConnection = $this->createMock(StreamConnection::class);
@@ -513,6 +702,8 @@ class ConnectionHandshakeTest extends TestCase
             'maxDeliverFrameSize' => ['maxDeliverFrameSize', 'maxDeliverFrameSize must not be negative'],
             'socketTimeout' => ['socketTimeout', 'socketTimeout must be greater than 0'],
             'initialFrameMax' => ['initialFrameMax', 'initialFrameMax must not be negative'],
+            'maxPublishers zero' => ['maxPublishers', 'maxPublishers must be between 1 and 256'],
+            'maxSubscribers above maximum' => ['maxSubscribers', 'maxSubscribers must be between 1 and 256'],
         ];
     }
 
@@ -553,6 +744,14 @@ class ConnectionHandshakeTest extends TestCase
                 'socketTimeout' => Connection::create(
                     streamConnection: $streamConnection,
                     socketTimeout: 0.0,
+                ),
+                'maxPublishers' => Connection::create(
+                    streamConnection: $streamConnection,
+                    maxPublishers: 0,
+                ),
+                'maxSubscribers' => Connection::create(
+                    streamConnection: $streamConnection,
+                    maxSubscribers: 257,
                 ),
                 'initialFrameMax' => Connection::create(
                     streamConnection: $streamConnection,

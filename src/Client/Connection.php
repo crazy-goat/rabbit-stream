@@ -15,6 +15,7 @@ use CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
 use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
@@ -107,18 +108,26 @@ class Connection implements ConnectionInterface
     /** @var array<int, Consumer> Live consumers, keyed by subscription id — also the id allocation map */
     private array $consumers = [];
 
+    /** @var array<int, \WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
+    private array $superStreamProducers = [];
+
+    /** @var array<int, \WeakReference<SuperStreamConsumer>> Super-stream consumers to mark partition-stale after a reconnect (#1131) */
+    private array $superStreamConsumers = [];
+
     private function __construct(
         private readonly StreamConnection $streamConnection,
         private readonly LoggerInterface $logger,
         private readonly ?string $advertisedHost = null,
         private readonly ?int $advertisedPort = null,
+        private readonly int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+        private readonly int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
     ) {
     }
 
     /**
      * Connect to a broker, run the full handshake and return a ready connection.
      *
-     * The handshake exchanges PeerProperties, negotiates SASL (PLAIN only),
+     * The handshake exchanges PeerProperties, negotiates SASL (the selected mechanism,
      * authenticates, negotiates frame max and heartbeat at Tune, opens the
      * virtual host, and finally exchanges supported command versions (best
      * effort — skipped on brokers older than RabbitMQ 3.11, which do not
@@ -126,7 +135,8 @@ class Connection implements ConnectionInterface
      * rejects it leaves the connection on the v1 baseline). It is kept out of
      * the constructor so a connection is never observable half-initialised.
      *
-     * @param string $host Broker hostname or IP.
+     * @param string $host Broker hostname or IP; an IPv6 address may be given
+     *                             with or without brackets.
      * @param int $port Broker stream-protocol port.
      * @param string $user SASL username.
      * @param string $password SASL password.
@@ -169,6 +179,23 @@ class Connection implements ConnectionInterface
      *                                 peer name stays $host unless $tls sets its own; see
      *                                 {@see dialTlsConfig()}. An exception it throws propagates to
      *                                 the caller unchanged, before the socket is opened.
+     * @param int $maxPublishers Maximum simultaneous live publishers on this connection,
+     *                                 between 1 and MAX_CONCURRENT_PUBLISHERS. Creating a publisher
+     *                                 beyond the cap throws InvalidArgumentException before any frame
+     *                                 is sent; super-stream partition producers count as they open
+     *                                 lazily (#1160).
+     * @param int $maxSubscribers Maximum simultaneous live consumers on this connection,
+     *                                 between 1 and MAX_CONCURRENT_SUBSCRIPTIONS; same failure
+     *                                 mode as $maxPublishers.
+     * @param string|null $connectionName Optional connection name sent as the
+     *                                 connection_name peer property (visible in the management
+     *                                 UI connection details). Null or empty sends nothing (#1162).
+     * @param SaslMechanismEnum|null $saslMechanism SASL mechanism to authenticate with;
+     *                                 null (the default) keeps PLAIN with $user/$password.
+     *                                 EXTERNAL and ANONYMOUS send an empty SASL response; the broker derives
+     *                                 the user from the TLS client certificate, so $user/$password
+     *                                 are ignored; it requires $tls (with a client certificate)
+     *                                 when this call dials itself (#1153).
      * @param ReconnectSettings|null $reconnect Opt-in automatic reconnect; null (the default) keeps
      *                                 the previous behaviour, in which a lost socket is never reopened
      *                                 by the library and the application opens a new connection itself.
@@ -193,12 +220,13 @@ class Connection implements ConnectionInterface
      * @return self A fully established and authenticated connection.
      * @throws InvalidArgumentException If $requestedFrameMax, $requestedHeartbeat,
      *                                 $maxDeliverFrameSize or $initialFrameMax is negative,
-     *                                 $socketTimeout is not greater than 0, or $addressResolver
+     *                                 $socketTimeout is not greater than 0, $maxPublishers or
+     *                                 $maxSubscribers is outside its 1..256 range, or $addressResolver
      *                                 returns something other than a non-empty host and a port
      *                                 between 1 and 65535.
      * @throws ConnectionException If the TCP connection cannot be established, or a read
      *                                 or write fails during the handshake.
-     * @throws AuthenticationException If the server does not offer the PLAIN mechanism.
+     * @throws AuthenticationException If the server does not offer the selected SASL mechanism.
      * @throws ProtocolException If a pre-Open request exceeds $initialFrameMax, a handshake
      *                                 response carries a non-OK code (for example invalid
      *                                 credentials), or a frame has an unexpected command or
@@ -227,7 +255,12 @@ class Connection implements ConnectionInterface
         ?int $initialFrameMax = null,
         ?AddressResolverInterface $addressResolver = null,
         ?ReconnectSettings $reconnect = null,
+        ?SaslMechanismEnum $saslMechanism = null,
+        int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
+        int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+        ?string $connectionName = null,
     ): self {
+        $mechanism = $saslMechanism ?? SaslMechanismEnum::PLAIN;
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
             throw new InvalidArgumentException('requestedFrameMax must not be negative');
         }
@@ -243,11 +276,28 @@ class Connection implements ConnectionInterface
         if ($initialFrameMax !== null && $initialFrameMax < 0) {
             throw new InvalidArgumentException('initialFrameMax must not be negative');
         }
+        if ($maxPublishers < 1 || $maxPublishers > self::MAX_CONCURRENT_PUBLISHERS) {
+            throw new InvalidArgumentException(sprintf(
+                'maxPublishers must be between 1 and %d',
+                self::MAX_CONCURRENT_PUBLISHERS
+            ));
+        }
+        if ($maxSubscribers < 1 || $maxSubscribers > self::MAX_CONCURRENT_SUBSCRIPTIONS) {
+            throw new InvalidArgumentException(sprintf(
+                'maxSubscribers must be between 1 and %d',
+                self::MAX_CONCURRENT_SUBSCRIPTIONS
+            ));
+        }
 
         $logger ??= new NullLogger();
         $serializer ??= new PhpBinarySerializer();
 
         if (!$streamConnection instanceof \CrazyGoat\RabbitStream\StreamConnection) {
+            if ($mechanism === SaslMechanismEnum::EXTERNAL && !$tls instanceof \CrazyGoat\RabbitStream\VO\TlsConfig) {
+                throw new InvalidArgumentException(
+                    'SaslMechanismEnum::EXTERNAL requires a TLS configuration with a client certificate'
+                );
+            }
             [$dialHost, $dialPort] = self::resolveDialAddress($addressResolver, $host, $port, $logger);
             $streamConnection = new StreamConnection(
                 $dialHost,
@@ -265,6 +315,8 @@ class Connection implements ConnectionInterface
             $logger,
             $user,
             $password,
+            $mechanism,
+            $connectionName,
             $vhost,
             $requestedFrameMax,
             $requestedHeartbeat,
@@ -277,6 +329,8 @@ class Connection implements ConnectionInterface
             $logger,
             $openResponse->getAdvertisedHost(),
             $openResponse->getAdvertisedPort(),
+            $maxPublishers,
+            $maxSubscribers,
         );
 
         // Opt-in automatic reconnect (#916): the handler redials this very
@@ -289,6 +343,8 @@ class Connection implements ConnectionInterface
                 $logger,
                 $user,
                 $password,
+                $mechanism,
+                $connectionName,
                 $vhost,
                 $requestedFrameMax,
                 $requestedHeartbeat,
@@ -311,7 +367,7 @@ class Connection implements ConnectionInterface
      *
      * Shared by {@see create()} and the opt-in automatic reconnect of #916, so
      * a redial negotiates exactly what the first connection did: PeerProperties,
-     * SASL PLAIN, Tune, Open and the optional ExchangeCommandVersions. It also
+     * SASL with the selected mechanism, Tune, Open and the optional ExchangeCommandVersions. It also
      * restores the frame caps, the heartbeat interval and the command versions
      * that the handshake negotiated, because a new socket starts from the
      * StreamConnection defaults.
@@ -320,6 +376,9 @@ class Connection implements ConnectionInterface
      * @param LoggerInterface $logger Logger for the version-exchange record.
      * @param string $user SASL username.
      * @param string $password SASL password.
+     * @param SaslMechanismEnum $mechanism Mechanism selected in create(); EXTERNAL and
+     *                                 ANONYMOUS ignore $user/$password.
+     * @param string|null $connectionName Sent as the connection_name peer property when non-empty.
      * @param string $vhost Virtual host to open.
      * @param int|null $requestedFrameMax Requested control-frame max in bytes.
      * @param int|null $requestedHeartbeat Requested heartbeat interval in seconds.
@@ -333,7 +392,7 @@ class Connection implements ConnectionInterface
      *                                 recovery budget by more than one I/O call (#916).
      * @return OpenResponseV1 The Open response, which carries the advertised address.
      * @throws ConnectionException If a read or write fails during the handshake.
-     * @throws AuthenticationException If the server does not offer the PLAIN mechanism.
+     * @throws AuthenticationException If the server does not offer the selected SASL mechanism.
      * @throws ProtocolException If a pre-Open request exceeds $initialFrameMax, a handshake
      *                                 response carries a non-OK code, or a frame has an
      *                                 unexpected command or version.
@@ -346,6 +405,8 @@ class Connection implements ConnectionInterface
         LoggerInterface $logger,
         string $user,
         #[\SensitiveParameter] string $password,
+        SaslMechanismEnum $mechanism,
+        ?string $connectionName,
         string $vhost,
         ?int $requestedFrameMax,
         ?int $requestedHeartbeat,
@@ -360,12 +421,17 @@ class Connection implements ConnectionInterface
         // succeeds.
         $streamConnection->setPreOpenMaxFrameSize($initialFrameMax);
 
-        // 1. PeerProperties: product, version and platform identify this client to the broker
-        $streamConnection->sendMessage(new PeerPropertiesRequestV1(
+        // 1. PeerProperties: product, version and platform identify this client to the broker;
+        // the optional connection_name names this connection in the management UI (#1162).
+        $peerProperties = [
             new KeyValue('product', 'rabbit-stream'),
             new KeyValue('version', self::installedVersion('crazy-goat/rabbit-stream')),
             new KeyValue('platform', 'PHP ' . PHP_VERSION),
-        ));
+        ];
+        if ($connectionName !== null && $connectionName !== '') {
+            $peerProperties[] = new KeyValue('connection_name', $connectionName);
+        }
+        $streamConnection->sendMessage(new PeerPropertiesRequestV1(...$peerProperties));
         $peerResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$peerResponse instanceof PeerPropertiesResponseV1) {
             throw UnexpectedResponseException::create(PeerPropertiesResponseV1::class, $peerResponse);
@@ -377,14 +443,19 @@ class Connection implements ConnectionInterface
         if (!$handshakeResponse instanceof SaslHandshakeResponseV1) {
             throw UnexpectedResponseException::create(SaslHandshakeResponseV1::class, $handshakeResponse);
         }
-        // Verify PLAIN mechanism is available
+        // Verify the selected mechanism is available; PLAIN keeps its
+        // historical failure message, EXTERNAL names itself the same way (#1153).
         $mechanisms = $handshakeResponse->getMechanisms();
-        if (!in_array('PLAIN', $mechanisms, true)) {
-            throw new AuthenticationException("PLAIN SASL mechanism not supported by server");
+        if (!in_array($mechanism->value, $mechanisms, true)) {
+            throw new AuthenticationException($mechanism->value . ' SASL mechanism not supported by server');
         }
 
         // 3. SaslAuthenticate
-        $streamConnection->sendMessage(new SaslAuthenticateRequestV1('PLAIN', $user, $password));
+        $streamConnection->sendMessage(new SaslAuthenticateRequestV1(
+            $mechanism->value,
+            $mechanism === SaslMechanismEnum::PLAIN ? $user : '',
+            $mechanism === SaslMechanismEnum::PLAIN ? $password : ''
+        ));
         $authResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
         if (!$authResponse instanceof SaslAuthenticateResponseV1) {
             throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $authResponse);
@@ -655,6 +726,26 @@ class Connection implements ConnectionInterface
                 foreach ($this->consumers as $consumer) {
                     $consumer->onConnectionReestablished();
                 }
+                // Super streams keep the partition list from creation time, and no
+                // MetadataUpdate arrives for a change made while the socket was
+                // down: mark them stale so the next publish/read re-resolves the
+                // topology on the new socket (#1131).
+                foreach ($this->superStreamProducers as $index => $reference) {
+                    $superProducer = $reference->get();
+                    if ($superProducer === null) {
+                        unset($this->superStreamProducers[$index]);
+                        continue;
+                    }
+                    $superProducer->markPartitionsStale();
+                }
+                foreach ($this->superStreamConsumers as $index => $reference) {
+                    $superConsumer = $reference->get();
+                    if ($superConsumer === null) {
+                        unset($this->superStreamConsumers[$index]);
+                        continue;
+                    }
+                    $superConsumer->markPartitionsStale();
+                }
 
                 return;
             }
@@ -763,7 +854,8 @@ class Connection implements ConnectionInterface
      * peer name, which defaults to the host it dials — the resolved one. When
      * the resolver changes the host and the caller did not choose a peer name,
      * the caller's host therefore becomes the peer name (and, as with an
-     * explicit TlsConfig::$peerName, the SNI value — GitHub #929), so a
+     * explicit TlsConfig::$peerName, the SNI value — GitHub #929; when that name
+     * is an IP literal no SNI is sent at all, GitHub #1127), so a
      * certificate issued for the name the caller asked for still verifies.
      *
      * @param TlsConfig|null $tls Caller's TLS options, or `null` for plaintext.
@@ -1249,7 +1341,15 @@ class Connection implements ConnectionInterface
                 throw UnexpectedResponseException::create(CloseResponseV1::class, $response);
             }
         } finally {
-            $this->streamConnection->close();
+            // A throwing connection-lost handler inside the socket close must
+            // never replace an in-flight Close exchange exception (#979, #1115).
+            try {
+                $this->streamConnection->close();
+            } catch (\Throwable $e) {
+                $this->logger->warning('Failed to close the underlying stream connection during connection close', [
+                    'exception' => $e,
+                ]);
+            }
         }
     }
 
@@ -1370,14 +1470,23 @@ class Connection implements ConnectionInterface
      * @param float $redeclareTimeout Seconds a stale publisher keeps retrying
      *                                 DeclarePublisher after a MetadataUpdate before
      *                                 ensureDeclared() gives up.
+     * @param int|null $batchSize Buffer send() messages and auto-flush one batch when the
+     *                                 buffer reaches this size (#1165). Null (the default) sends
+     *                                 immediately. Must be at least 1 and no larger than a positive
+     *                                 $maxPendingConfirms.
+     * @param float|null $lingerSeconds Flush the buffered sends once the oldest buffered
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults
      *                                 to Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT.
+     * @param float|null $lingerSeconds Time-based flush: flush the send() buffer once its oldest
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @return ProducerInterface A declared producer whose publisher id stays reserved by
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all MAX_CONCURRENT_PUBLISHERS publisher ids are in use.
-     * @throws InvalidArgumentException If $redeclareTimeout or
+     * @throws InvalidArgumentException If the connection already has maxPublishers live
+     *                                 publishers, $redeclareTimeout or
      *                                 $closeConfirmDrainTimeout is negative, $name is longer
      *                                 than 255 bytes, or the serialized DeclarePublisher
      *                                 request exceeds the negotiated outgoing frame size.
@@ -1396,6 +1505,8 @@ class Connection implements ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): ProducerInterface {
         return $this->newProducer(
             $stream,
@@ -1403,7 +1514,10 @@ class Connection implements ConnectionInterface
             $onConfirm,
             $maxPendingConfirms,
             $redeclareTimeout,
-            $closeConfirmDrainTimeout
+            $closeConfirmDrainTimeout,
+            null,
+            $batchSize,
+            $lingerSeconds
         );
     }
 
@@ -1424,7 +1538,20 @@ class Connection implements ConnectionInterface
         float $redeclareTimeout,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $sequenceFloor = null,
+        ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): Producer {
+        if (
+            $this->maxPublishers < self::MAX_CONCURRENT_PUBLISHERS
+            && count($this->producers) >= $this->maxPublishers
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot create a publisher: this connection already has %d live publishers (maxPublishers = %d). ' .
+                'Close a producer you no longer need, or open another connection',
+                count($this->producers),
+                $this->maxPublishers
+            ));
+        }
         $publisherId = $this->allocateId(
             $this->publisherIdCursor,
             $this->producers,
@@ -1445,6 +1572,8 @@ class Connection implements ConnectionInterface
             logger: $this->logger,
             closeConfirmDrainTimeout: $closeConfirmDrainTimeout,
             sequenceFloor: $sequenceFloor,
+            batchSize: $batchSize,
+            lingerSeconds: $lingerSeconds,
         );
         $this->producers[$publisherId] = $producer;
         return $producer;
@@ -1566,12 +1695,18 @@ class Connection implements ConnectionInterface
      *                                 overshoot by the chunks in flight, not by a single chunk).
      *                                 Must be positive. See Consumer's constructor and class
      *                                 docblock for the full chunk-vs-message contract.
+     * @param callable|null $postFilter Optional client-side predicate called with each
+     *                                 delivered Message before buffering; returning false drops the
+     *                                 message. Null keeps every message (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds,
+     *                                 passed through from createConsumer() (#1158).
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all MAX_CONCURRENT_SUBSCRIPTIONS subscription ids are in
      *                                 use.
-     * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit is
+     * @throws InvalidArgumentException If the connection already has maxSubscribers live
+     *                                 consumers, $maxBufferSize is not positive, $initialCredit is
      *                                 outside 1..Consumer::MAX_CREDIT, $creditWindowBytes is
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
@@ -1597,7 +1732,21 @@ class Connection implements ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): ConsumerInterface {
+        if (
+            $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
+            && count($this->consumers) >= $this->maxSubscribers
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot create a consumer: this connection ' .
+                'already has %d live consumers (maxSubscribers = %d). ' .
+                'Close a consumer you no longer need, or open another connection',
+                count($this->consumers),
+                $this->maxSubscribers
+            ));
+        }
         $subscriptionId = $this->allocateId(
             $this->subscriptionIdCursor,
             $this->consumers,
@@ -1623,6 +1772,8 @@ class Connection implements ConnectionInterface
                 unset($this->consumers[$id]);
             },
             verifyCrc: $verifyCrc,
+            postFilter: $postFilter,
+            autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
@@ -1725,6 +1876,7 @@ class Connection implements ConnectionInterface
             \Closure::fromCallable($factory),
             fn(): array => $this->partitions($superStream),
         );
+        $this->superStreamProducers[] = \WeakReference::create($producer);
 
         // A MetadataUpdate on any partition makes the producer re-resolve the
         // topology before its next publish. WeakReference: the handler must not
@@ -1769,6 +1921,10 @@ class Connection implements ConnectionInterface
      *                                 partition's Consumer.
      * @param int $maxBufferSize Message-bound back-pressure ceiling, passed through
      *                                 to every partition's Consumer. Must be positive.
+     * @param callable|null $postFilter Client-side predicate passed through to every
+     *                                 partition Consumer (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
+     *                                 through to every partition Consumer (#1158).
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -1778,7 +1934,8 @@ class Connection implements ConnectionInterface
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all MAX_CONCURRENT_SUBSCRIPTIONS subscription ids are in
      *                                 use.
-     * @throws InvalidArgumentException If a Consumer argument is out of range
+     * @throws InvalidArgumentException If the connection would exceed maxSubscribers live
+     *                                 consumers (counting every partition), or a Consumer argument is out of range
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
@@ -1799,25 +1956,44 @@ class Connection implements ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
+        if (
+            $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
+            && count($this->consumers) + count($partitions) > $this->maxSubscribers
+        ) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot create a super-stream consumer: it needs %d subscriptions but this connection ' .
+                'already has %d live consumers (maxSubscribers = %d). ' .
+                'Close a consumer you no longer need, or open another connection',
+                count($partitions),
+                count($this->consumers),
+                $this->maxSubscribers
+            ));
+        }
+
+        $makeConsumer = (fn(string $partition): ConsumerInterface => $this->createConsumer(
+            $partition,
+            $offset,
+            $name,
+            $autoCommit,
+            $initialCredit,
+            singleActiveConsumer: $singleActiveConsumer,
+            superStream: $superStream,
+            creditWindowBytes: $creditWindowBytes,
+            maxDecodeDepth: $maxDecodeDepth,
+            verifyCrc: $verifyCrc,
+            maxBufferSize: $maxBufferSize,
+            postFilter: $postFilter,
+            autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
+        ));
 
         /** @var array<string, ConsumerInterface> $consumers partition stream name => Consumer */
         $consumers = [];
         foreach ($partitions as $partition) {
-            $consumers[$partition] = $this->createConsumer(
-                $partition,
-                $offset,
-                $name,
-                $autoCommit,
-                $initialCredit,
-                singleActiveConsumer: $singleActiveConsumer,
-                superStream: $superStream,
-                creditWindowBytes: $creditWindowBytes,
-                maxDecodeDepth: $maxDecodeDepth,
-                verifyCrc: $verifyCrc,
-                maxBufferSize: $maxBufferSize,
-            );
+            $consumers[$partition] = $makeConsumer($partition);
         }
 
         $readLoop = function (float $timeout): int {
@@ -1844,7 +2020,16 @@ class Connection implements ConnectionInterface
             }
         };
 
-        return new SuperStreamConsumer($partitions, $consumers, \Closure::fromCallable($readLoop));
+        $superConsumer = new SuperStreamConsumer(
+            $partitions,
+            $consumers,
+            \Closure::fromCallable($readLoop),
+            fn(): array => $this->partitions($superStream),
+            \Closure::fromCallable($makeConsumer),
+        );
+        $this->superStreamConsumers[] = \WeakReference::create($superConsumer);
+
+        return $superConsumer;
     }
 
     /**

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\AddressResolverInterface;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
@@ -27,6 +29,127 @@ final class TlsSniTest extends TestCase
         }
 
         self::assertNull($this->sniForHost('[::1]', null, '[::1]'));
+    }
+
+    public function testUnbracketedIpv6HostSendsNoServerName(): void
+    {
+        // GitHub #1009: an unbracketed IPv6 host is bracketed for the dial URL,
+        // and is still an IP literal for SNI purposes.
+        if (@stream_socket_server('tcp://[::1]:0') === false) {
+            self::markTestSkipped('IPv6 loopback is not available');
+        }
+
+        self::assertNull($this->sniForHost('::1', null, '[::1]'));
+    }
+
+    public function testHostNameSendsServerName(): void
+    {
+        // Guards isIpLiteral() against matching ordinary host names: a host name
+        // with no explicit peer name must reach the ClientHello as SNI (#1009).
+        self::assertSame('localhost', $this->sniForHost('localhost', null, '127.0.0.1'));
+    }
+
+    public function testUnbracketedIpv6ConnectsOverPlainTcp(): void
+    {
+        $server = @stream_socket_server('tcp://[::1]:0', $errorCode, $errorMessage);
+        if ($server === false) {
+            self::markTestSkipped('IPv6 loopback is not available');
+        }
+
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+        $connection = new StreamConnection('::1', $port, socketTimeout: 2.0);
+
+        try {
+            $connection->connect();
+            self::assertTrue($connection->isConnected());
+        } finally {
+            $connection->close();
+            fclose($server);
+        }
+    }
+
+    public function testConnectFailureMessageShowsBracketedIpv6Host(): void
+    {
+        $server = @stream_socket_server('tcp://[::1]:0', $errorCode, $errorMessage);
+        if ($server === false) {
+            self::markTestSkipped('IPv6 loopback is not available');
+        }
+
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+        fclose($server);
+
+        $connection = new StreamConnection('::1', $port, socketTimeout: 0.5);
+
+        try {
+            $connection->connect();
+            self::fail('Expected ConnectionException for a closed port');
+        } catch (ConnectionException $exception) {
+            self::assertStringContainsString('tcp://[::1]:' . $port, $exception->getMessage());
+        }
+    }
+    public function testIpPeerNameSendsNoServerName(): void
+    {
+        // An explicit IP-literal peerName is verified against but never sent as SNI (#1127).
+        self::assertNull($this->sniForHost('127.0.0.1', '10.9.9.9', '127.0.0.1'));
+    }
+
+    public function testAddressResolverWithIpCallerHostSendsNoServerName(): void
+    {
+        // GitHub #1127: the resolver path derives the peer name from the caller
+        // host; with an IP caller host that name must not reach the ClientHello.
+        self::assertNull($this->sniViaConnectionCreate('10.9.9.9'));
+    }
+
+    public function testAddressResolverWithHostNameCallerSendsHostNameAsServerName(): void
+    {
+        self::assertSame('broker.local', $this->sniViaConnectionCreate('broker.local'));
+    }
+
+    /**
+     * Connect through Connection::create() with a resolver that maps the caller
+     * host to a listener that never answers the TLS handshake, and return the SNI
+     * host name from the ClientHello the listener received.
+     */
+    private function sniViaConnectionCreate(string $callerHost): ?string
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
+        self::assertIsResource($server, "Cannot listen: {$errorMessage} ({$errorCode})");
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+
+        $resolver = new class ($port) implements AddressResolverInterface {
+            public function __construct(private readonly int $port)
+            {
+            }
+
+            /** @return array{string, int} */
+            public function resolve(string $host, int $port): array
+            {
+                return ['127.0.0.1', $this->port];
+            }
+        };
+
+        try {
+            Connection::create(
+                $callerHost,
+                5552,
+                socketTimeout: 0.5,
+                tls: new TlsConfig(verifyPeer: false, verifyPeerName: false),
+                addressResolver: $resolver,
+            );
+            self::fail('Expected ConnectionException: the listener never answers the handshake');
+        } catch (ConnectionException) {
+            // Expected: the listener does not speak TLS.
+        }
+
+        $client = stream_socket_accept($server, 2.0);
+        fclose($server);
+        self::assertIsResource($client, 'No connection reached the listener');
+
+        try {
+            return $this->readServerName($client);
+        } finally {
+            fclose($client);
+        }
     }
 
     public function testPeerNameIsSentAsServerNameForIpHost(): void

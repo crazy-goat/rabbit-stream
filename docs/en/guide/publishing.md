@@ -56,6 +56,10 @@ $producer->sendBatch($messages);
 
 Batch publishing reduces network overhead and improves throughput significantly.
 
+### Buffering with automatic flush by batch size
+
+When messages arrive one at a time, pass `batchSize` to `createProducer()` (#1165): `send()` then buffers and automatically publishes one batch when the buffer reaches that size. Call `flush()` to send a partial batch early; `waitForConfirms()` and `close()` flush first, and the other publish methods flush before sending so order is preserved. Publishing ids are assigned at flush time, like `sendBatch()`, and a failed flush keeps the buffer for a retry. Without `batchSize`, `send()` keeps its immediate behaviour. Super-stream producers are not buffered by this option. Add `lingerSeconds` to also flush a buffer whose oldest message has waited that long (#1154): on the next `send()` the aged buffer goes out as its own batch first. Linger requires `batchSize` and is evaluated on `send()` calls only (there is no background timer).
+
 ### Sending a Compressed Batch
 
 To store a batch as a compressed Osiris sub-batch, use `sendBatchCompressed()`:
@@ -88,6 +92,7 @@ Requirements and limits:
   On the wire the sub-batch entry carries the first message's id and the broker
   confirms only that lead id; the producer fans the confirmation (or publish
   error) out to every message in the batch.
+- Named producers cannot use it: the broker stores only the sub-batch lead publishing id, so inner messages would fall outside broker-side deduplication. `sendBatchCompressed()` on a named producer throws `InvalidArgumentException` before anything is sent (#1135); use `sendBatch()` there, or an anonymous producer here.
 - Empty arrays are a no-op. Like `sendBatch()`, this uses Publish v1, so there
   is no per-message filter value; use `sendBatch()` or `sendWithFilter()` when
   filtering is needed.
@@ -150,7 +155,7 @@ $stream->sendMessage($request);
 
 ### Closing the Producer
 
-Always close producers when you are done. This frees resources on the server. `close()` drains the unconfirmed publishes, waiting at most `$closeConfirmDrainTimeout` (default `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT`, 2.0 s). If the connection is lost, or the DeletePublisher request fails, the remaining publishing IDs are reported once through `onConfirm` as failed with the client-side `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`). When the drain timeout expires first, the still-unconfirmed IDs are reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`) instead, and they stay in `getPendingConfirms()`. Both codes are outside the broker response-code range, and both paths include the IDs in `getLostConfirmCount()`. The outcomes are unknown. Decide whether to resend, based on your delivery guarantees.
+Always close producers when you are done. This frees resources on the server. `close()` drains the unconfirmed publishes, waiting at most `$closeConfirmDrainTimeout` (default `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT`, 2.0 s). If the connection is lost, or the DeletePublisher request fails, the remaining publishing IDs are reported once through `onConfirm` as failed with the client-side `Producer::CONNECTION_LOST_ERROR_CODE` (`0x10000`). When the drain timeout expires first, the still-unconfirmed IDs are reported once through `onConfirm` as failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`) instead, and they stay in `getPendingConfirms()`. The drain bound covers waiting for confirms only: after it expires, `close()` still runs one `onConfirm` call per stranded ID, so a slow callback on a producer with many stranded IDs can extend `close()` beyond `$closeConfirmDrainTimeout`. A later `waitForConfirms()` returns at once for those IDs instead of waiting again or reporting them twice. If the drain itself throws - a malformed frame, a protocol error, or your `onConfirm` callback throws while a confirm frame is being dispatched - `close()` reports the still-unconfirmed IDs once through `onConfirm` as failed with `Producer::CLOSE_DRAIN_FAILED_ERROR_CODE` (`0x10002`), counts them in `getLostConfirmCount()`, removes them from `getPendingConfirms()`, and then rethrows the drain exception. Both codes are outside the broker response-code range, and both paths include the IDs in `getLostConfirmCount()`. The outcomes are unknown. Decide whether to resend, based on your delivery guarantees. After `close()`, every publish method throws `ClosedProducerException` and writes nothing - including `sendBatch([])` - because the publisher id has been released and the next producer on the connection normally reuses it. Create a new producer to publish again.
 
 ```php
 $producer->close();

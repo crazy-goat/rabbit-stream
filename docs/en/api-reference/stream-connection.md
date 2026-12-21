@@ -28,7 +28,7 @@ public function __construct(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `$host` | `string` | `'127.0.0.1'` | RabbitMQ server hostname or IP address |
+| `$host` | `string` | `'127.0.0.1'` | RabbitMQ server hostname or IP address; an IPv6 address may be given with or without brackets |
 | `$port` | `int` | `5552` | RabbitMQ Stream protocol port |
 | `$logger` | `LoggerInterface` | `NullLogger` | PSR-3 logger for debug output |
 | `$serializer` | `BinarySerializerInterface` | `PhpBinarySerializer` | Binary serializer for frame encoding |
@@ -41,14 +41,14 @@ public function __construct(
 
 ### connect()
 
-Establishes the TCP socket connection to the RabbitMQ server. With a `TlsConfig`, the `ssl://` transport completes the TLS handshake inside this call, within `$socketTimeout`. The stream is closed when `connect()` fails.
+Establishes the TCP socket connection to the RabbitMQ server. Calling it on an already connected instance throws a `ConnectionException` and leaves the open stream untouched; call `close()` before reconnecting. With a `TlsConfig`, the `ssl://` transport completes the TLS handshake inside this call, within `$socketTimeout`. The stream is closed when `connect()` fails.
 
 ```php
 public function connect(): void
 ```
 
 **Throws:**
-- `ConnectionException` - If socket creation, connection or the TLS handshake fails, or if the stream cannot be put in non-blocking mode
+- `ConnectionException` - If socket creation, connection or the TLS handshake fails, if the stream cannot be put in non-blocking mode, or if the connection is already open
 
 **Example:**
 ```php
@@ -828,14 +828,6 @@ Check whether the broker supports a command version. Version 1 is assumed when t
 
 ```php
 public function supportsCommandVersion(KeyEnum $key, int $version): bool
-```
-
-### abandonCorrelation()
-
-Mark a timed-out request correlation ID as abandoned so a late response is discarded.
-
-```php
-public function abandonCorrelation(int $correlationId): void
 ```
 
 ### registerCreditErrorHandler()

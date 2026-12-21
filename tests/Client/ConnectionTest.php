@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Internal\HandshakeNegotiation;
@@ -46,6 +47,7 @@ use CrazyGoat\RabbitStream\Response\SaslAuthenticateResponseV1;
 use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
+use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\Broker;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
@@ -158,6 +160,50 @@ class ConnectionTest extends TestCase
         $this->assertGreaterThanOrEqual(1, count($capturedRequests));
         $this->assertInstanceOf(CloseRequestV1::class, $capturedRequests[0]);
         $this->assertTrue($closeCalled, 'close() should have been called on StreamConnection');
+    }
+
+    public function testCloseKeepsCloseExchangeExceptionWhenSocketCloseThrows(): void
+    {
+        // GitHub #1115: a throwing connection-lost handler inside the socket
+        // close in the finally block must not replace the Close exchange
+        // exception, only be logged (#979 rule).
+        $streamConnection = $this->createMockStreamConnection();
+        $streamConnection->method('readMessage')
+            ->willThrowException(new ProtocolException('close refused'));
+        $streamConnection->method('close')
+            ->willThrowException(new \RuntimeException('handler exploded'));
+
+        $logger = new RecordingLogger();
+        $connection = $this->createConnectionWithMock($streamConnection, logger: $logger);
+
+        try {
+            $connection->close();
+            $this->fail('Expected the Close exchange ProtocolException to reach the caller');
+        } catch (ProtocolException $exception) {
+            $this->assertSame('close refused', $exception->getMessage());
+        }
+
+        $this->assertCount(1, $logger->warningMessages());
+        $this->assertStringContainsString(
+            'Failed to close the underlying stream connection during connection close',
+            $logger->warningMessages()[0]
+        );
+    }
+
+    public function testCloseLogsSocketCloseFailureWhenExchangeSucceeds(): void
+    {
+        $streamConnection = $this->createMockStreamConnection();
+        $streamConnection->method('readMessage')
+            ->willReturnCallback(fn(): CloseResponseV1 => new CloseResponseV1());
+        $streamConnection->method('close')
+            ->willThrowException(new \RuntimeException('handler exploded'));
+
+        $logger = new RecordingLogger();
+        $connection = $this->createConnectionWithMock($streamConnection, logger: $logger);
+
+        $connection->close();
+
+        $this->assertCount(1, $logger->warningMessages());
     }
 
     public function testStreamExistsReturnsTrueWhenStreamExists(): void
@@ -1046,6 +1092,34 @@ class ConnectionTest extends TestCase
         $this->assertInstanceOf(Producer::class, $producer);
     }
 
+    public function testCreateConsumerPassesPostFilter(): void
+    {
+        // GitHub #1155: createConsumer(postFilter:) reaches the Consumer.
+        $connection = $this->createConnectionWithMock($this->mockForConsumers());
+
+        $consumer = $connection->createConsumer(
+            'stream',
+            OffsetSpec::first(),
+            postFilter: static fn(): bool => false,
+        );
+
+        $reflection = new \ReflectionProperty(Consumer::class, 'postFilter');
+        $predicate = $reflection->getValue($consumer);
+        $this->assertInstanceOf(\Closure::class, $predicate);
+        $this->assertFalse($predicate(new \CrazyGoat\RabbitStream\Client\Message(0, 0)));
+    }
+
+    public function testCreateProducerPassesBatchSize(): void
+    {
+        // GitHub #1165: createProducer(batchSize:) reaches the Producer.
+        $connection = $this->createConnectionWithMock($this->mockForProducers());
+
+        $producer = $connection->createProducer('stream', batchSize: 3);
+
+        $reflection = new \ReflectionProperty(Producer::class, 'batchSize');
+        $this->assertSame(3, $reflection->getValue($producer));
+    }
+
     public function testCreateProducerPassesCloseConfirmDrainTimeout(): void
     {
         $streamConnection = $this->createMockStreamConnection();
@@ -1143,6 +1217,37 @@ class ConnectionTest extends TestCase
             ['order-service-orders-1', 'order-service'],
             $this->sequenceReferences($requests),
             'A later partition reads its own derived name, not the first partition\'s'
+        );
+    }
+
+    public function testCreateSuperStreamProducerReadsTheLegacyNameOnEveryCreation(): void
+    {
+        // GitHub #1113 (decision 2026-12-15): the 1.x derived-name sequence
+        // is re-read on every partition-producer creation for the life of
+        // 2.x - never gated on the plain sequence - so a still-running 1.x
+        // writer under the derived name cannot collide with resumed ids.
+        $requests = [];
+        $streamConnection = $this->createSuperStreamMock(
+            $requests,
+            ['orders-0'],
+            plainSequence: 7,
+            legacySequence: 41,
+        );
+        $connection = $this->createConnectionWithMock($streamConnection);
+
+        $first = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $first->send('message', 'routing-key');
+
+        $second = $connection->createSuperStreamProducer('orders', name: 'order-service');
+        $second->send('message', 'routing-key');
+
+        $this->assertSame(
+            [
+                'order-service-orders-0', 'order-service',
+                'order-service-orders-0', 'order-service',
+            ],
+            $this->sequenceReferences($requests),
+            'the legacy name is queried again on the second creation, not gated on the plain sequence being zero'
         );
     }
 
@@ -1449,6 +1554,51 @@ class ConnectionTest extends TestCase
         $connection->createProducer('stream');
     }
 
+    public function testCreateProducerFailsAtConfiguredMaxPublishers(): void
+    {
+        // GitHub #1160: with maxPublishers = 2 the third live producer fails
+        // locally with InvalidArgumentException, before id-space exhaustion.
+        $connection = $this->createConnectionWithMock($this->mockForProducers(), maxPublishers: 2);
+
+        $connection->createProducer('stream');
+        $connection->createProducer('stream');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/maxPublishers = 2/');
+        $connection->createProducer('stream');
+    }
+
+    public function testCreateConsumerFailsAtConfiguredMaxSubscribers(): void
+    {
+        $connection = $this->createConnectionWithMock($this->mockForConsumers(), maxSubscribers: 1);
+
+        $connection->createConsumer('stream', OffsetSpec::first());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessageMatches('/maxSubscribers = 1/');
+        $connection->createConsumer('stream', OffsetSpec::first());
+    }
+
+    public function testSuperStreamConsumerFailsBeforeSubscribingAnyPartition(): void
+    {
+        // The whole partition set must fit the cap before any partition subscribes,
+        // so a rejected super-stream consumer leaves no live subscriptions behind.
+        $streamConnection = $this->createMockStreamConnection();
+        $streamConnection->method('registerSubscriber');
+        $streamConnection->method('sendMessage');
+        $streamConnection->method('readMessage')->willReturn(new PartitionsResponseV1(['p0', 'p1']));
+        $streamConnection->method('close');
+        $connection = $this->createConnectionWithMock($streamConnection, maxSubscribers: 1);
+
+        try {
+            $connection->createSuperStreamConsumer('orders', OffsetSpec::first());
+            $this->fail('Expected InvalidArgumentException');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString('maxSubscribers = 1', $exception->getMessage());
+        }
+
+        $this->assertSame([], $this->consumersOf($connection));
+    }
     public function testClosingAConsumerReleasesItsIdAndReference(): void
     {
         $connection = $this->createConnectionWithMock($this->mockForConsumers());
@@ -1746,14 +1896,26 @@ class ConnectionTest extends TestCase
         return $mock;
     }
 
-    private function createConnectionWithMock(StreamConnection $mock, ?LoggerInterface $logger = null): Connection
-    {
+    private function createConnectionWithMock(
+        StreamConnection $mock,
+        ?LoggerInterface $logger = null,
+        ?int $maxPublishers = null,
+        ?int $maxSubscribers = null,
+    ): Connection {
         $reflection = new \ReflectionClass(Connection::class);
         $constructor = $reflection->getConstructor();
         $this->assertNotNull($constructor, 'Connection class must have a constructor');
 
         $connection = $reflection->newInstanceWithoutConstructor();
-        $constructor->invoke($connection, $mock, $logger ?? new NullLogger());
+        $constructor->invoke(
+            $connection,
+            $mock,
+            $logger ?? new NullLogger(),
+            null,
+            null,
+            $maxPublishers ?? Connection::MAX_CONCURRENT_PUBLISHERS,
+            $maxSubscribers ?? Connection::MAX_CONCURRENT_SUBSCRIPTIONS,
+        );
 
         return $connection;
     }

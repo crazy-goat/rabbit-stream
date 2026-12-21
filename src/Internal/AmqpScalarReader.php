@@ -122,6 +122,25 @@ final class AmqpScalarReader
         return $value;
     }
 
+    /**
+     * Read an AMQP char: a uint32 Unicode code point (#1166). Surrogates and
+     * values above U+10FFFF are not valid scalar values and are rejected.
+     */
+    public static function readChar(string $data, int &$position): string
+    {
+        if ($position + 3 >= strlen($data)) {
+            throw new DeserializationException('Unexpected end of data reading char');
+        }
+        $codePoint = self::unpackIntAt('N', $data, $position, 'char');
+        $position += 4;
+        if ($codePoint > 0x10FFFF || ($codePoint >= 0xD800 && $codePoint <= 0xDFFF)) {
+            throw new DeserializationException(sprintf(
+                'Invalid AMQP char code point U+%04X',
+                $codePoint
+            ));
+        }
+        return mb_chr($codePoint, 'UTF-8');
+    }
     public static function readUint64(string $data, int &$position): int
     {
         if ($position + 7 >= strlen($data)) {
@@ -144,9 +163,10 @@ final class AmqpScalarReader
         if ($position + 7 >= strlen($data)) {
             throw new DeserializationException('Unexpected end of data reading int64');
         }
-        // 'J' unpacks as a native 64-bit PHP int, which is already signed (PHP has
-        // no unsigned 64-bit type), so no manual sign correction is needed here —
-        // unlike the 16/32-bit readers, where 'n'/'N' return an unsigned value.
+        // 'J' is PHP's big-endian unsigned 64-bit format; on the 64-bit builds
+        // this library requires it unpacks to a native signed PHP int, so no
+        // manual sign correction is needed here — unlike the 16/32-bit readers,
+        // where 'n'/'N' return an unsigned value (#1207).
         $value = self::unpackIntAt('J', $data, $position, 'int64');
         $position += 8;
         return $value;
@@ -209,105 +229,74 @@ final class AmqpScalarReader
 
     // Variable-width type readers
 
-    public static function readBinary8(string $data, int &$position): string
+    /**
+     * Shared 8-bit-length variable-width reader (#1143). The bounds form is
+     * an addition: an 8-bit length cannot overflow the position sum.
+     */
+    private static function readVariableWidth8(string $data, int &$position, string $what): string
     {
         if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading binary8 length');
+            throw new DeserializationException('Unexpected end of data reading ' . $what . ' length');
         }
         $length = ord($data[$position]);
         $position++;
         if ($position + $length > strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading binary8 content');
+            throw new DeserializationException('Unexpected end of data reading ' . $what . ' content');
         }
         $value = substr($data, $position, $length);
         $position += $length;
         return $value;
+    }
+
+    /**
+     * Shared 32-bit-length variable-width reader (#1143). The bounds form is
+     * a subtraction, never $position + $length: on 32-bit PHP an attacker-
+     * supplied 32-bit $length near PHP_INT_MAX makes that addition overflow
+     * to a negative int and skip the check entirely (#451).
+     * strlen($data) - $position is always >= 0 here, so it cannot overflow.
+     */
+    private static function readVariableWidth32(string $data, int &$position, string $what): string
+    {
+        if ($position + 3 >= strlen($data)) {
+            throw new DeserializationException('Unexpected end of data reading ' . $what . ' length');
+        }
+        $length = self::unpackIntAt('N', $data, $position, $what . ' length');
+        $position += 4;
+        if ($length < 0 || $length > strlen($data) - $position) {
+            throw new DeserializationException('Unexpected end of data reading ' . $what . ' content');
+        }
+        $value = substr($data, $position, $length);
+        $position += $length;
+        return $value;
+    }
+
+    public static function readBinary8(string $data, int &$position): string
+    {
+        return self::readVariableWidth8($data, $position, 'binary8');
     }
 
     public static function readBinary32(string $data, int &$position): string
     {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading binary32 length');
-        }
-        $length = self::unpackIntAt('N', $data, $position, 'binary32 length');
-        $position += 4;
-        // Written as a subtraction, never as $position + $length: on 32-bit PHP an
-        // attacker-supplied 32-bit $length near PHP_INT_MAX makes that addition
-        // overflow to a negative int and skip the check entirely (#451).
-        // strlen($data) - $position is always >= 0 here, so it cannot overflow.
-        if ($length < 0 || $length > strlen($data) - $position) {
-            throw new DeserializationException('Unexpected end of data reading binary32 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
+        return self::readVariableWidth32($data, $position, 'binary32');
     }
 
     public static function readString8(string $data, int &$position): string
     {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading string8 length');
-        }
-        $length = ord($data[$position]);
-        $position++;
-        if ($position + $length > strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading string8 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
+        return self::readVariableWidth8($data, $position, 'string8');
     }
 
     public static function readString32(string $data, int &$position): string
     {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading string32 length');
-        }
-        $length = self::unpackIntAt('N', $data, $position, 'string32 length');
-        $position += 4;
-        // Written as a subtraction, never as $position + $length: on 32-bit PHP an
-        // attacker-supplied 32-bit $length near PHP_INT_MAX makes that addition
-        // overflow to a negative int and skip the check entirely (#451).
-        // strlen($data) - $position is always >= 0 here, so it cannot overflow.
-        if ($length < 0 || $length > strlen($data) - $position) {
-            throw new DeserializationException('Unexpected end of data reading string32 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
+        return self::readVariableWidth32($data, $position, 'string32');
     }
 
     public static function readSymbol8(string $data, int &$position): string
     {
-        if ($position >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading symbol8 length');
-        }
-        $length = ord($data[$position]);
-        $position++;
-        if ($position + $length > strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading symbol8 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
+        return self::readVariableWidth8($data, $position, 'symbol8');
     }
 
     public static function readSymbol32(string $data, int &$position): string
     {
-        if ($position + 3 >= strlen($data)) {
-            throw new DeserializationException('Unexpected end of data reading symbol32 length');
-        }
-        $length = self::unpackIntAt('N', $data, $position, 'symbol32 length');
-        $position += 4;
-        // Written as a subtraction, never as $position + $length: on 32-bit PHP an
-        // attacker-supplied 32-bit $length near PHP_INT_MAX makes that addition
-        // overflow to a negative int and skip the check entirely (#451).
-        // strlen($data) - $position is always >= 0 here, so it cannot overflow.
-        if ($length < 0 || $length > strlen($data) - $position) {
-            throw new DeserializationException('Unexpected end of data reading symbol32 content');
-        }
-        $value = substr($data, $position, $length);
-        $position += $length;
-        return $value;
+        return self::readVariableWidth32($data, $position, 'symbol32');
     }
 }

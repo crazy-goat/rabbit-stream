@@ -41,9 +41,16 @@ class SaslAuthenticateRequestV1 implements
 
     public function toStreamBuffer(): WriteBuffer
     {
+        // EXTERNAL and ANONYMOUS carry no credentials: EXTERNAL lets the broker
+        // derive the user from the TLS client certificate, ANONYMOUS logs in as
+        // the broker anonymous user, so both send an empty SASL response (#1153, #1163).
+        $response = in_array($this->mechanism, ['EXTERNAL', 'ANONYMOUS'], true)
+            ? ''
+            : "\0" . $this->username . "\0" . $this->password->reveal();
+
         return self::getKeyVersion($this->getCorrelationId())
             ->addString($this->mechanism)
-            ->addBytes("\0" . $this->username . "\0" . $this->password->reveal());
+            ->addBytes($response);
     }
 
     /** @return array<string, string> */

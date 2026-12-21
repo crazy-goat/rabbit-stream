@@ -8,7 +8,9 @@ use CrazyGoat\RabbitStream\Client\AmqpMessageEncoder;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\ClosedProducerException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
@@ -300,6 +302,266 @@ class ProducerTest extends TestCase
             AmqpMessageEncoder::encodeDataSection('msg3'),
             $messages[2]['data']
         );
+    }
+
+    public function testSendBuffersUntilBatchSizeIsReached(): void
+    {
+        // GitHub #1165: with a batch size set, send() buffers and one batch
+        // frame goes out exactly when the buffer fills.
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames): void {
+                if ($request instanceof PublishRequestV1) {
+                    $frames[] = $request;
+                }
+            });
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 3);
+
+        $producer->send('m1');
+        $producer->send('m2');
+        $this->assertCount(0, $frames);
+        $this->assertSame(0, $producer->getPendingConfirms());
+
+        $producer->send('m3');
+        $this->assertCount(1, $frames);
+        $this->assertSame(3, $producer->getPendingConfirms());
+        $messages = $frames[0]->toArray()['messages'];
+        $this->assertIsArray($messages);
+        $this->assertIsArray($messages[0]);
+        $this->assertIsArray($messages[2]);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('m1'), $messages[0]['data']);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('m3'), $messages[2]['data']);
+    }
+
+    public function testFlushSendsBufferedMessagesAndIsNoOpWhenEmpty(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames): void {
+                if ($request instanceof PublishRequestV1) {
+                    $frames[] = $request;
+                }
+            });
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 10);
+
+        $producer->flush();
+        $this->assertCount(0, $frames);
+
+        $producer->send('a');
+        $producer->send('b');
+        $producer->flush();
+        $this->assertCount(1, $frames);
+        $this->assertSame(2, $producer->getPendingConfirms());
+
+        $producer->flush();
+        $this->assertCount(1, $frames, 'second flush with an empty buffer sends nothing');
+    }
+
+    public function testSendBatchFlushesTheBufferFirstToPreserveOrder(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames): void {
+                if ($request instanceof PublishRequestV1) {
+                    $frames[] = $request;
+                }
+            });
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 10);
+
+        $producer->send('buffered');
+        $producer->sendBatch(['direct']);
+
+        $this->assertCount(2, $frames);
+        $first = $frames[0]->toArray()['messages'];
+        $second = $frames[1]->toArray()['messages'];
+        $this->assertIsArray($first);
+        $this->assertIsArray($second);
+        $this->assertIsArray($first[0]);
+        $this->assertIsArray($second[0]);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('buffered'), $first[0]['data']);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('direct'), $second[0]['data']);
+    }
+
+    public function testWaitForConfirmsFlushesBufferedSendsFirst(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames): void {
+                if ($request instanceof PublishRequestV1) {
+                    $frames[] = $request;
+                }
+            });
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 10);
+        $producer->send('x');
+
+        try {
+            $producer->waitForConfirms(timeout: 0.05);
+            $this->fail('Expected TimeoutException: the flushed publish is never confirmed by the mock');
+        } catch (TimeoutException) {
+            // The flush reached the wire; only the confirm never arrives.
+        }
+
+        $this->assertCount(1, $frames, 'waitForConfirms must flush the buffer before waiting');
+    }
+
+    public function testCloseFlushesBufferedSendsBeforeDeletePublisher(): void
+    {
+        // GitHub #1165: close() publishes the buffer before releasing the
+        // publisher, and the flush failure path keeps the producer open.
+        $events = [];
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$events): void {
+                if ($request instanceof PublishRequestV1) {
+                    $events[] = 'publish';
+                }
+            });
+        $connection->method('request')
+            ->willReturnCallback(function ($request) use (&$events): object {
+                $events[] = 'request:' . $request::class;
+                return new \stdClass();
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, closeConfirmDrainTimeout: 0.0, batchSize: 10);
+        $producer->send('buffered');
+
+        $producer->close();
+
+        $publishAt = array_search('publish', $events, true);
+        $deleteAt = null;
+        foreach ($events as $index => $event) {
+            if (str_contains($event, 'DeletePublisherRequestV1')) {
+                $deleteAt = $index;
+            }
+        }
+        $this->assertNotFalse($publishAt);
+        $this->assertNotNull($deleteAt);
+        $this->assertLessThan($deleteAt, $publishAt);
+    }
+
+    public function testFlushOnClosedProducerThrows(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $producer = new Producer($connection, 'test-stream', 1, closeConfirmDrainTimeout: 0.0, batchSize: 2);
+        $producer->close();
+
+        $this->expectException(ClosedProducerException::class);
+        $producer->flush();
+    }
+
+    public function testFailedFlushKeepsBufferForRetry(): void
+    {
+        // GitHub #1165: a flush whose write fails keeps every buffered
+        // message for a later retry, in order.
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $attempts = 0;
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames, &$attempts): void {
+                if ($request instanceof PublishRequestV1) {
+                    $attempts++;
+                    if ($attempts === 1) {
+                        throw new ConnectionException('write failed');
+                    }
+                    $frames[] = $request;
+                }
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 2);
+        $producer->send('a');
+
+        try {
+            $producer->send('b');
+            $this->fail('Expected ConnectionException from the triggering flush');
+        } catch (ConnectionException) {
+        }
+
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $producer->flush();
+        $this->assertCount(1, $frames);
+        $messages = $frames[0]->toArray()['messages'];
+        $this->assertIsArray($messages);
+        $this->assertIsArray($messages[0]);
+        $this->assertIsArray($messages[1]);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('a'), $messages[0]['data']);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('b'), $messages[1]['data']);
+    }
+
+    public function testBatchSizeBelowOneIsRejected(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('batchSize must be at least 1');
+        new Producer($connection, 'test-stream', 1, batchSize: 0);
+    }
+
+    public function testBatchSizeAboveMaxPendingConfirmsIsRejected(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('batchSize 5 exceeds maxPendingConfirms limit 3');
+        new Producer($connection, 'test-stream', 1, maxPendingConfirms: 3, batchSize: 5);
+    }
+
+    public function testLingerFlushesAgedBufferOnNextSend(): void
+    {
+        // GitHub #1154: when the buffer is older than the linger limit,
+        // the next send() flushes it as its own batch first.
+        $connection = $this->createProducerStreamConnectionMock();
+        $frames = [];
+        $connection->method('sendMessage')
+            ->willReturnCallback(function ($request) use (&$frames): void {
+                if ($request instanceof PublishRequestV1) {
+                    $frames[] = $request;
+                }
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, batchSize: 10, lingerSeconds: 60.0);
+        $producer->send('m0');
+        $this->assertCount(0, $frames);
+
+        (new \ReflectionProperty($producer, 'bufferedSince'))
+            ->setValue($producer, microtime(true) - 3600);
+        $producer->send('m1');
+
+        $this->assertCount(1, $frames, 'the aged buffer must flush on the next send');
+        $this->assertSame(1, $producer->getPendingConfirms());
+        $first = $frames[0]->toArray()['messages'];
+        $this->assertIsArray($first);
+        $this->assertIsArray($first[0]);
+        $this->assertSame(AmqpMessageEncoder::encodeDataSection('m0'), $first[0]['data']);
+
+        $producer->send('m2');
+        $this->assertCount(1, $frames, 'the fresh buffer is not aged yet');
+        $producer->flush();
+        $this->assertCount(2, $frames);
+        $second = $frames[1]->toArray()['messages'];
+        $this->assertIsArray($second);
+        $this->assertCount(2, $second);
+    }
+
+    public function testLingerRequiresBatchSize(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('lingerSeconds requires batchSize to be set');
+        new Producer($connection, 'test-stream', 1, lingerSeconds: 1.0);
+    }
+
+    public function testLingerMustBePositive(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('lingerSeconds must be greater than 0');
+        new Producer($connection, 'test-stream', 1, batchSize: 2, lingerSeconds: 0.0);
     }
 
     public function testSendBatchCompressedAcceptsOptionalWriteTimeout(): void
@@ -649,6 +911,51 @@ class ProducerTest extends TestCase
         $producer->sendBatchCompressed(array_fill(0, 65536, ''));
     }
 
+
+    public function testSendBatchCompressedRejectsNamedProducer(): void
+    {
+        // GitHub #1135 (decision 2026-12-15): the broker stores only the
+        // sub-batch lead id, so compressed batches cannot honour named-
+        // producer deduplication and are rejected before any frame.
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->method('request')
+            ->willReturnCallback(function (object $request): object {
+                if ($request instanceof \CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1) {
+                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 1,
+                        'sequence' => 0,
+                    ]);
+                }
+                return new \stdClass();
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, name: 'dedup-producer');
+        $connection->expects($this->never())->method('sendMessage');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('sendBatchCompressed() cannot be used on a named producer');
+        $producer->sendBatchCompressed(['a', 'b']);
+    }
+
+    public function testSendBatchCompressedRejectsNamedProducerEvenWhenEmpty(): void
+    {
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->method('request')
+            ->willReturnCallback(function (object $request): object {
+                if ($request instanceof \CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1) {
+                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                        'correlationId' => 1,
+                        'sequence' => 0,
+                    ]);
+                }
+                return new \stdClass();
+            });
+
+        $producer = new Producer($connection, 'test-stream', 1, name: 'dedup-producer');
+
+        $this->expectException(InvalidArgumentException::class);
+        $producer->sendBatchCompressed([]);
+    }
 
     public function testSendBatchCompressedAcceptsExactly65535Records(): void
     {
@@ -1487,6 +1794,62 @@ class ProducerTest extends TestCase
         $this->assertTrue($producer->isClosed());
     }
 
+    public function testPublishMethodsThrowAfterCloseAndWriteNoFrame(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->never())->method('sendMessage');
+
+        $producer = new Producer($connection, 'test-stream', 3);
+        $producer->close();
+
+        foreach (
+            [
+            fn () => $producer->send('late'),
+            fn () => $producer->sendWithFilter('late', 'filter'),
+            fn () => $producer->sendBatch(['late']),
+            fn () => $producer->sendBatch([]),
+            fn () => $producer->sendBatchCompressed(['late']),
+            fn () => $producer->sendBatchCompressed([]),
+            ] as $publish
+        ) {
+            try {
+                $publish();
+                self::fail('Publishing on a closed producer must throw.');
+            } catch (ClosedProducerException $exception) {
+                self::assertStringContainsString('closed', $exception->getMessage());
+            }
+        }
+
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
+
+    public function testClosedProducerCannotPublishIntoANewProducerWithTheSameId(): void
+    {
+        [$connection] = $this->connectionCapturingHandlers();
+        $sentFrames = 0;
+        $connection->method('sendMessage')->willReturnCallback(
+            function () use (&$sentFrames): void {
+                $sentFrames++;
+            }
+        );
+
+        $first = new Producer($connection, 'test-stream', 1);
+        $first->close();
+        $second = new Producer($connection, 'test-stream', 1);
+        $second->send('ok');
+
+        try {
+            $first->send('late');
+            self::fail('A closed producer must not publish under a reused publisher id.');
+        } catch (ClosedProducerException) {
+        }
+
+        self::assertSame(1, $sentFrames, "Only the live producers frame may be written.");
+        self::assertSame(0, $first->getPendingConfirms());
+        self::assertSame(1, $second->getPendingConfirms());
+    }
     public function testStalePublisherStillReleasesItsIdOnClose(): void
     {
         [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();
@@ -1847,6 +2210,98 @@ class ProducerTest extends TestCase
         $this->assertSame(0, $producer->getPendingConfirms(), 'pendingConfirms must reach 0 after close()');
     }
 
+    public function testCloseReportsInFlightPublishesLostWhenTheDrainThrows(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $frameError = new DeserializationException('malformed PublishConfirm frame');
+        $connection->expects($this->once())->method('readLoop')->willThrowException($frameError);
+
+        /** @var ConfirmationStatus[] $results */
+        $results = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: function (ConfirmationStatus $status) use (&$results): void {
+                $results[] = $status;
+            },
+        );
+        $producer->send('msg1');
+        $producer->send('msg2');
+
+        try {
+            $producer->close();
+            self::fail('close() must rethrow the drain exception.');
+        } catch (DeserializationException $exception) {
+            self::assertSame($frameError, $exception);
+        }
+
+        self::assertCount(2, $results);
+        self::assertSame([0, 1], array_map(
+            static fn (ConfirmationStatus $s): ?int => $s->getPublishingId(),
+            $results
+        ));
+        foreach ($results as $status) {
+            self::assertFalse($status->isConfirmed());
+            self::assertSame(Producer::CLOSE_DRAIN_FAILED_ERROR_CODE, $status->getErrorCode());
+        }
+        self::assertSame(2, $producer->getLostConfirmCount());
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
+
+    public function testCloseReportsRemainingPublishesLostWhenTheConfirmCallbackThrowsDuringTheDrain(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $registeredCallbacks = null;
+        $connection->expects($this->any())->method('registerPublisher')->willReturnCallback(
+            function ($id, $onConfirm, $onError) use (&$registeredCallbacks): void {
+                $registeredCallbacks = ['onConfirm' => $onConfirm, 'onError' => $onError];
+            }
+        );
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->once())->method('readLoop')->willReturnCallback(
+            function () use (&$registeredCallbacks): int {
+                $this->assertNotNull($registeredCallbacks);
+                ($registeredCallbacks['onConfirm'])([0]);
+                return 1;
+            }
+        );
+
+        /** @var ConfirmationStatus[] $results */
+        $results = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: function (ConfirmationStatus $status) use (&$results): void {
+                $results[] = $status;
+                if ($status->isConfirmed()) {
+                    throw new \RuntimeException('user callback failed');
+                }
+            },
+        );
+        $producer->send('msg1');
+        $producer->send('msg2');
+
+        try {
+            $producer->close();
+            self::fail('close() must rethrow the callback exception from the drain.');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('user callback failed', $exception->getMessage());
+        }
+
+        self::assertCount(2, $results);
+        self::assertTrue($results[0]->isConfirmed());
+        self::assertFalse($results[1]->isConfirmed());
+        self::assertSame(1, $results[1]->getPublishingId());
+        self::assertSame(Producer::CLOSE_DRAIN_FAILED_ERROR_CODE, $results[1]->getErrorCode());
+        self::assertSame(1, $producer->getLostConfirmCount());
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
     public function testCloseConfirmsArrivingDuringDeletePublisherExchangeAreNotDropped(): void
     {
         $connection = $this->createProducerStreamConnectionMock();
@@ -2120,6 +2575,88 @@ class ProducerTest extends TestCase
         $this->assertCount(1, $logger->warningMessages(), 'the drain timeout still emits one warning');
     }
 
+    public function testWaitForConfirmsAfterDrainTimeoutReturnsImmediatelyWithoutReportingTwice(): void
+    {
+        // GitHub #1101: the ids a close() drain timeout already reported stay in
+        // pendingConfirms (#989) but can never be confirmed again (the publisher is
+        // unregistered). waitForConfirms() must neither wait for them nor report
+        // them a second time.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $readLoopCalls = 0;
+        $connection->expects($this->any())->method('readLoop')->willReturnCallback(
+            function () use (&$readLoopCalls): int {
+                $readLoopCalls++;
+                return 0;
+            }
+        );
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+        $producer->close();
+
+        self::assertCount(3, $statuses);
+        self::assertSame(3, $producer->getLostConfirmCount());
+        $readLoopCallsAfterClose = $readLoopCalls;
+
+        $producer->waitForConfirms(5.0);
+
+        self::assertSame(
+            $readLoopCallsAfterClose,
+            $readLoopCalls,
+            'waitForConfirms() must not wait for ids that can never arrive'
+        );
+        self::assertCount(3, $statuses, 'no id may be reported twice');
+        self::assertSame(3, $producer->getLostConfirmCount(), 'the lost counter must not change');
+        self::assertSame(3, $producer->getPendingConfirms(), 'the stranded ids stay visible (#989)');
+    }
+
+    public function testWaitForConfirmsAfterDrainTimeoutDoesNotReportTwiceWhenTheSocketIsLost(): void
+    {
+        // GitHub #1101: with the socket lost afterwards, the old code waited for
+        // the stranded ids and then reported them again from the connection-loss
+        // path with a different code. The ids are already reported, so nothing
+        // may be reported or counted again.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
+        // Connected for close(), disconnected afterwards.
+        $connection->method('isConnected')->willReturn(true, false);
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1']);
+        $producer->close();
+
+        $producer->waitForConfirms(0.1);
+
+        self::assertCount(2, $statuses, 'each id is reported exactly once');
+        foreach ($statuses as $status) {
+            self::assertSame(Producer::DRAIN_TIMEOUT_ERROR_CODE, $status->getErrorCode());
+        }
+        self::assertSame(2, $producer->getLostConfirmCount());
+    }
     public function testCloseDrainTimeoutKeepsReportingAfterAThrowingCallback(): void
     {
         // #919: a throwing onConfirm must not skip the other ids. Unlike the
