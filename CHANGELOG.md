@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 - **Chore: `rector.php` uses `withPhpSets(php81: true)` instead of the deprecated `LevelSetList::UP_TO_PHP_81` (#1088)** — Rector 2.9.4 printed a deprecation warning on every run. The PHP target stays 8.1 (`withPhpVersion(PHP_81)`), and the dry run reports no change.
+- **Docs: the SuperStreamProducer page lists `$closeConfirmDrainTimeout` (#1112)** — the constructor fence and parameter table now show all seven parameters of `Connection::createSuperStreamProducer()`, a new Exceptions note says a negative `$closeConfirmDrainTimeout` is reported by each partition's `Producer` when it is created (first publish to that partition), not by the factory, and the `close()` notes say each open partition waits up to that budget.
 
 ### Fixed
 - **StreamConnection: `connect()` throws when already connected instead of leaking the open stream (#1130)** — a second `connect()` call used to open a new socket and overwrite the stream property without closing the previous resource, leaking its descriptor. `connect()` now throws `ConnectionException` before touching any state when the instance is connected; call `close()` first. `Connection::create()` and automatic reconnect (#916) already close before redialing and are unaffected.

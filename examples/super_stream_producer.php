@@ -36,6 +36,7 @@ try {
 // Default routing strategy (HashRoutingStrategy): the routing key is hashed
 // with MurmurHash3 x86_32 (seed 104729), matching the Java/.NET clients, so
 // producers in different languages agree on which partition a key lands on.
+// Every partition's producer uses the name 'super-stream-producer' unchanged.
 $producer = $connection->createSuperStreamProducer($superStream, name: 'super-stream-producer');
 
 $customers = ['customer-1', 'customer-2', 'customer-3', 'customer-4', 'customer-5'];
