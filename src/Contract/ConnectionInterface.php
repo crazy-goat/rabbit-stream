@@ -257,6 +257,57 @@ interface ConnectionInterface
     public function queryOffset(string $reference, string $stream): ?int;
 
     /**
+     * Resolve an offset specification to a concrete offset in a stream.
+     *
+     * The answer is usually a chunk id, not a message offset. `first()` answers
+     * with the first chunk id, `last()` with the last chunk id, `offset($n)`
+     * with the id of the chunk that contains offset `n` (the offset of that
+     * chunk's first message), and `timestamp($ms)` with the first chunk whose
+     * chunk timestamp is at or after `$ms`. When the specification points at or
+     * past the end of the stream — `next()`, an offset above the last message,
+     * or a timestamp later than the last chunk's timestamp — the answer is the
+     * next offset to be written (the committed offset + 1). On a stream with
+     * several chunks an inside-stream answer can therefore be lower than a
+     * requested offset. On an empty stream, `first()`, `last()` and `next()`
+     * all answer `0`.
+     *
+     * The command was added in RabbitMQ 4.3. The client sends it without
+     * advertising it in ExchangeCommandVersions, because advertising
+     * `RESOLVE_OFFSET_SPEC` (`0x001f`) crashes RabbitMQ 3.13–4.2, which
+     * never defined the key. When the handshake reported the broker's command
+     * versions and the list has no ResolveOffsetSpec v1 range, this method
+     * throws a ProtocolException before writing, so an old broker does not lose
+     * the connection. When the optional ExchangeCommandVersions exchange did
+     * not complete — RabbitMQ older than 3.11, a timeout, a non-OK reply or a
+     * malformed reply — no range is known and the frame is sent; on a broker
+     * that predates 4.3 its unknown-frame close then surfaces as a
+     * ConnectionException.
+     *
+     * @param string $stream Stream name.
+     * @param OffsetSpec $offsetSpec Position to resolve.
+     * @param array<string, string> $properties Optional ResolveOffsetSpec request
+     *                                 properties, sent verbatim. The broker understands `chunk_selector`
+     *                                 (`user_data` or `all`), `filter.` keys such as `filter.0`,
+     *                                 and `match-unfiltered`; the client does not validate them.
+     * @return int The resolved offset: a chunk id, or the next offset to be written for a
+     *                                 specification at or past the end of the stream.
+     * @throws ProtocolException If the broker reported no ResolveOffsetSpec v1 support
+     *                                 (RabbitMQ < 4.3), returns a non-OK response code (for
+     *                                 example STREAM_NOT_EXIST or NO_OFFSET), or the response
+     *                                 has an unexpected command or version.
+     * @throws UnexpectedResponseException If the server replies with something other than a
+     *                                 ResolveOffsetSpec response.
+     * @throws InvalidArgumentException If the serialized request exceeds the negotiated
+     *                                 outgoing frame size.
+     * @throws ConnectionException If the socket is not connected or a write or read fails; a
+     *                                 broker whose command versions were not negotiated closes
+     *                                 the connection on the unknown frame.
+     * @throws DeserializationException If the response frame cannot be deserialized.
+     * @throws TimeoutException If the response does not arrive in time.
+     */
+    public function resolveOffsetSpec(string $stream, OffsetSpec $offsetSpec, array $properties = []): int;
+
+    /**
      * Close the connection and every producer and consumer it owns.
      *
      * Idempotent: after the first call the method returns immediately. A
@@ -303,6 +354,12 @@ interface ConnectionInterface
      * @param float $redeclareTimeout Seconds a stale publisher keeps retrying
      *                                 DeclarePublisher after a MetadataUpdate before
      *                                 ensureDeclared() gives up.
+     * @param int|null $batchSize Buffer send() messages and auto-flush one batch when the
+     *                                 buffer reaches this size (#1165). Null (the default) sends
+     *                                 immediately. Must be at least 1 and no larger than a positive
+     *                                 $maxPendingConfirms.
+     * @param float|null $lingerSeconds Flush the buffered sends once the oldest buffered
+     *                                 message is this many seconds old (#1154). Requires $batchSize.
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults to
      *                                 Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
@@ -310,7 +367,8 @@ interface ConnectionInterface
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all publisher ids are in use.
-     * @throws InvalidArgumentException If $redeclareTimeout or
+     * @throws InvalidArgumentException If the connection already has maxPublishers live
+     *                                 publishers, $redeclareTimeout or
      *                                 $closeConfirmDrainTimeout is negative, $name is longer
      *                                 than 255 bytes, or the serialized DeclarePublisher
      *                                 request exceeds the negotiated outgoing frame size.
@@ -329,6 +387,8 @@ interface ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $batchSize = null,
+        ?float $lingerSeconds = null,
     ): ProducerInterface;
 
     /**
@@ -364,11 +424,16 @@ interface ConnectionInterface
      *                                 — see Consumer's constructor (#403).
      * @param int $maxBufferSize Message-bound back-pressure ceiling on unread
      *                                 messages; must be positive — see Consumer's constructor.
+     * @param callable|null $postFilter Optional client-side predicate called with each
+     *                                 delivered Message before buffering; returning false drops the
+     *                                 message. Null keeps every message (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all subscription ids are in use.
-     * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit is
+     * @throws InvalidArgumentException If the connection already has maxSubscribers live
+     *                                 consumers, $maxBufferSize is not positive, $initialCredit is
      *                                 outside 1..Consumer::MAX_CREDIT, $creditWindowBytes is
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
@@ -394,6 +459,8 @@ interface ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): ConsumerInterface;
 
     /**
@@ -476,6 +543,10 @@ interface ConnectionInterface
      *                                 partition's Consumer (#403).
      * @param int $maxBufferSize Message-bound back-pressure ceiling passed through
      *                                 to every partition's Consumer; must be positive.
+     * @param callable|null $postFilter Client-side predicate passed through to every
+     *                                 partition Consumer (#1155).
+     * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
+     *                                 through to every partition Consumer (#1158).
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -484,7 +555,8 @@ interface ConnectionInterface
      * @throws UnexpectedResponseException If a partitions() response has an unexpected type.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
      *                                 all subscription ids are in use.
-     * @throws InvalidArgumentException If a Consumer argument is out of range
+     * @throws InvalidArgumentException If the connection would exceed maxSubscribers live
+     *                                 consumers (counting every partition), or a Consumer argument is out of range
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
@@ -505,6 +577,8 @@ interface ConnectionInterface
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
     ): SuperStreamConsumerInterface;
 
     /**
@@ -557,6 +631,31 @@ interface ConnectionInterface
      * @return array<int, CommandVersion> Supported ranges keyed by protocol command key.
      */
     public function getSupportedCommandVersions(): array;
+
+    /**
+     * The host the broker advertised in its Open response (`advertised_host`).
+     *
+     * A broker behind a load balancer can name the address a client should use
+     * for later connections. The library reads the value during the handshake
+     * of {@see \CrazyGoat\RabbitStream\Client\Connection::create()} and never
+     * follows it on its own: pass it to a later `create(addressResolver: ...)`
+     * when the connection should go there. This is not the super-stream
+     * partition resolver.
+     *
+     * @return string|null The advertised host, or null when the broker sent none.
+     */
+    public function getAdvertisedHost(): ?string;
+
+    /**
+     * The port the broker advertised in its Open response (`advertised_port`).
+     *
+     * The broker sends the port as a decimal string; this returns it as an
+     * `int`, or null when the property is absent or outside 1..65535.
+     *
+     * @return int|null The advertised port, or null when the broker sent none or an
+     *                  unusable value.
+     */
+    public function getAdvertisedPort(): ?int;
 
     /**
      * Store the offset for a named consumer on a stream.

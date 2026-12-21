@@ -45,6 +45,18 @@ composer test:unit
 ./vendor/bin/phpunit --testsuite unit
 ```
 
+On PHP 8.5 with Xdebug 3 in `develop` mode the suite can crash with exit 139
+(SIGSEGV) in `tests/Client/ConnectionTest.php`
+(`testProducerIdsAreReusedSoALongLivedWorkerNeverRunsOut`). The test passes on its
+own, and CI has no Xdebug, so CI does not reproduce the crash. Run the suite with
+Xdebug off:
+
+```bash
+XDEBUG_MODE=off composer test:unit
+# OR
+php -d xdebug.mode=off ./vendor/bin/phpunit --testsuite unit
+```
+
 ### E2E Tests Only
 
 E2E tests need a running RabbitMQ broker. Run this command from the project root:

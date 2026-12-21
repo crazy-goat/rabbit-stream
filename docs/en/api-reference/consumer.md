@@ -72,6 +72,8 @@ $consumer = $connection->createConsumer(
     int $creditWindowBytes = 8 * 1024 * 1024, // Optional: adaptive credit window in bytes (0 = fixed initialCredit)
     int $maxDecodeDepth = 32,         // Optional: max AMQP nesting depth accepted when decoding
     bool $verifyCrc = true,           // Optional: verify CRC-32 for every delivered chunk
+        ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
+        ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
     int $maxBufferSize = 1000,        // Optional: Target buffer bound (message-granular)
 ): ConsumerInterface
 ```
@@ -92,6 +94,8 @@ $consumer = $connection->createConsumer(
 | `$creditWindowBytes` | `int` | No | Adaptive credit window in **bytes** (default 8 MiB). The consumer keeps `ceil(creditWindowBytes / observed average chunk size)` chunks in flight, never fewer than `$initialCredit`, never more than 32,767. `0` pins the window to `$initialCredit` chunks. See [Flow Control](../guide/flow-control.md#initial-credit-and-the-adaptive-window). |
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded (default `32`). Must be at least 1. A deeper frame is rejected with `DeserializationException` — the guard that stops a small malicious frame from exhausting the PHP stack. |
 | `$verifyCrc` | `bool` | No | Verify the CRC-32 in each delivered chunk header (default `true`). A mismatch is rejected with `DeserializationException`; disable only when the cost matters or corruption is handled upstream. |
+| `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. Dropped messages do not count as processed. |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158); evaluated when messages are processed, must be greater than 0 when set. |
 | `$maxBufferSize` | `int` | No | Target ceiling, in **messages** (not chunks), on unread messages held in the client-side buffer. See [Flow Control](#flow-control) for the exact chunk-vs-message contract — once the buffer is full no new credit is granted, but every chunk already granted (in flight) is still accepted in full (messages are never dropped), so the buffer can exceed this by the chunks in flight (each granted within the target in force then, ≤ `MAX_CREDIT`; a later shrink of `creditTarget` does not revoke them), not by a single chunk's worth. |
 
 ### Where the Decode Limit Applies
@@ -517,6 +521,25 @@ unavailable (a `MetadataUpdate` frame: the stream was deleted, or its leader
 moved) and it has not been re-established yet. `read()`/`readOne()` keep
 trying to re-subscribe while this is `true`.
 
+### onConnectionReestablished()
+
+```php
+public function onConnectionReestablished(): void
+```
+
+Internal callback of the opt-in automatic reconnect
+([`ReconnectSettings`](value-objects.md#reconnectsettings)). The owning
+`Connection` calls it after it has redialled and replayed the handshake. The
+subscription is marked lost and unread chunks and credit accounting are
+dropped, exactly as after a `MetadataUpdate`, so the next `read()`/`readOne()`
+re-subscribes from the last processed offset through `resubscribeIfLost()`.
+Because the stream itself did not move during a broker restart, the consumer
+does not treat it as recreated and keeps its resume position.
+
+Not part of the public API; do not call it from application code.
+
+---
+
 ### getResubscribeCount()
 
 ```php
@@ -574,6 +597,17 @@ Close the consumer and unsubscribe from the stream.
 ```php
 public function close(): void
 ```
+
+`close()` never redials. A subscription the broker already dropped is released
+locally without an `Unsubscribe`, and with automatic reconnect enabled a
+transport already known to be lost is not reopened just to say goodbye **or to
+persist the final auto-commit offset**. Skipping that store means the last
+partial auto-commit batch is not persisted, so a resume redelivers from the last
+stored offset — at-least-once, the same model as the rest of the consumer. The
+subscription id is released in every case, also when a store or the
+`Unsubscribe` fails. A connection without automatic reconnect keeps the
+previous behaviour of attempting the store and the `Unsubscribe` and reporting
+their failure.
 
 #### Parameters
 
@@ -678,7 +712,7 @@ while ($message = $consumer->readOne()) {
 $consumer->close();
 ```
 
-**Pros:** Exactly-once processing, fault-tolerant  
+**Pros:** At-least-once processing with at most one message reprocessed after a crash (between processing and `storeOffset()`), fault-tolerant  
 **Cons:** More complex, requires careful offset management
 
 ### Pattern 3: Auto-Commit Consumer
@@ -898,6 +932,13 @@ try {
 ```
 
 ### Consumer Recovery
+
+With automatic reconnect enabled
+([`Connection::create(reconnect: ...)`](connection.md#automatic-reconnect)),
+a `read()`/`readOne()` that meets a lost socket redials and re-subscribes
+within its own timeout, so the loop below is only needed for the default,
+non-reconnecting connection. The manual pattern is also the place to add
+back-off and a retry limit when reconnect is disabled.
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;

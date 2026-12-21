@@ -295,6 +295,20 @@ if ($message->getContentType() === 'application/json' && is_string($body)) {
 
 For complete Message API documentation, see [Message API Reference](../api-reference/message.md).
 
+### Client-Side Post-Filter
+
+Broker-side filters (above) narrow by filter value. For finer control, pass a `postFilter` predicate to `createConsumer()`: it runs on each delivered message after the broker filter and, when it returns `false`, the message is dropped before buffering and never reaches `read()` (#1155).
+
+```php
+$consumer = $connection->createConsumer(
+    stream: 'orders',
+    offset: OffsetSpec::next(),
+    postFilter: static fn(Message $message): bool => $message->getSubject() === 'priority',
+);
+```
+
+Dropped messages do not count as processed: a trailing run of dropped messages at a resume point is replayed and dropped again. A predicate that throws propagates to the `read()` caller and the chunk is not buffered, like a decode failure. The predicate receives the lazily decoded `Message`, so reading the body forces AMQP decoding of that message.
+
 ## 4. Offset Tracking and Resume
 
 Offset tracking allows consumers to persist their position in a stream and resume from that point after a restart.
@@ -426,7 +440,8 @@ $consumer = $connection->createConsumer(
     'events',
     OffsetSpec::first(),
     name: 'auto-consumer',
-    autoCommit: 100  // Store offset every 100 messages
+    autoCommit: 100, // Store offset every 100 messages
+    autoCommitIntervalSeconds: 5.0, // or store at most once per 5 seconds (#1158)
 );
 ```
 
@@ -472,7 +487,7 @@ $consumer = $connection->createConsumer('events', $offset, name: 'auto-consumer'
 
 | Approach | Pros | Cons |
 |----------|------|------|
-| Manual commit | Exactly-once processing | More code, slower |
+| Manual commit | At most one message reprocessed after a crash (at-least-once) | More code, slower |
 | Auto-commit | Less code, faster | May reprocess up to N messages after crash |
 
 ### Best Practices
@@ -981,6 +996,12 @@ try {
 ```
 
 ### Consumer Recovery Pattern
+
+The loop below is the manual recovery pattern for the default connection.
+With [opt-in automatic reconnect](reconnect.md#automatic-reconnect-opt-in)
+(`Connection::create(reconnect: ...)`) a `read()` that meets a lost socket
+redials and re-subscribes within its own timeout, so the consumer object is
+reused and this outer loop is only needed when reconnect is disabled.
 
 ```php
 use CrazyGoat\RabbitStream\Exception\ConnectionException;

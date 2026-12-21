@@ -350,18 +350,26 @@ class Message
         return $this->properties['correlation-id'] ?? null;
     }
 
+    /**
+     * Only a string (symbol) gives a value. A missing value, or a value
+     * of another type (bool, int, double, list), gives null.
+     */
     public function getContentType(): ?string
     {
         $this->ensureDecoded();
         $value = $this->properties['content-type'] ?? null;
-        return is_scalar($value) ? (string) $value : null;
+        return is_string($value) ? $value : null;
     }
 
+    /**
+     * Only a string (string) gives a value. A missing value, or a value
+     * of another type (bool, int, double, list), gives null.
+     */
     public function getSubject(): ?string
     {
         $this->ensureDecoded();
         $value = $this->properties['subject'] ?? null;
-        return is_scalar($value) ? (string) $value : null;
+        return is_string($value) ? $value : null;
     }
 
     /**
@@ -377,10 +385,14 @@ class Message
         return is_int($value) ? $value : null;
     }
 
+    /**
+     * Only a string (string) gives a value. A missing value, or a value
+     * of another type (bool, int, double, list), gives null.
+     */
     public function getGroupId(): ?string
     {
         $this->ensureDecoded();
         $value = $this->properties['group-id'] ?? null;
-        return is_scalar($value) ? (string) $value : null;
+        return is_string($value) ? $value : null;
     }
 }

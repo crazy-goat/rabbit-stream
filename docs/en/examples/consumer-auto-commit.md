@@ -276,7 +276,7 @@ Process: ✓   ✓   ✓   ✓   ✓   ✓   ✓   ✓   ✓   ✓   ✓   ✓  
 | **Durability** | High (store after each message) | Medium (store every N messages) |
 | **Performance** | Lower (more server round-trips) | Higher (fewer round-trips) |
 | **Code complexity** | Higher (explicit storeOffset calls) | Lower (automatic) |
-| **Reprocessing** | None (exactly-once) | Up to N messages (at-least-once) |
+| **Reprocessing** | At most 1 message (at-least-once) | Up to N messages (at-least-once) |
 
 ### Choosing the Auto-Commit Interval
 

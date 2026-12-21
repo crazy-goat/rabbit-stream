@@ -70,6 +70,71 @@ class PublishTest extends E2ETestCase
         $connection->close();
     }
 
+    public function testBufferedSendFlushesAtBatchSize(): void
+    {
+        // GitHub #1165: batchSize buffers send() calls; the batch reaching
+        // the size publishes all of them, confirmed like sendBatch().
+        $connection = $this->connect();
+
+        $confirmedIds = [];
+        $producer = $connection->createProducer(
+            stream: $this->streamName,
+            onConfirm: function (ConfirmationStatus $status) use (&$confirmedIds): void {
+                if ($status->isConfirmed()) {
+                    $confirmedIds[] = $status->getPublishingId();
+                }
+            },
+            batchSize: 3,
+        );
+
+        $producer->send('buffered-1');
+        $producer->send('buffered-2');
+        $this->assertSame(0, $producer->getPendingConfirms());
+        $producer->send('buffered-3');
+        $producer->waitForConfirms(timeout: 5.0);
+
+        $this->assertSame([0, 1, 2], $confirmedIds);
+
+        $producer->close();
+        $connection->close();
+    }
+
+    public function testLingerFlushesAgedBufferOnNextSend(): void
+    {
+        // GitHub #1154: with batchSize + linger, a send() after the
+        // linger elapsed flushes the aged buffer as its own batch.
+        $connection = $this->connect();
+
+        $confirmedIds = [];
+        $producer = $connection->createProducer(
+            stream: $this->streamName,
+            onConfirm: function (ConfirmationStatus $status) use (&$confirmedIds): void {
+                if ($status->isConfirmed()) {
+                    $confirmedIds[] = $status->getPublishingId();
+                }
+            },
+            batchSize: 10,
+            lingerSeconds: 0.2,
+        );
+
+        $producer->send('aged');
+        $this->assertSame(0, $producer->getPendingConfirms());
+
+        usleep(250000);
+        $producer->send('fresh');
+        $this->assertSame(
+            1,
+            $producer->getPendingConfirms(),
+            'the aged message flushed on this send; the fresh one is buffered'
+        );
+
+        $producer->waitForConfirms(timeout: 5.0);
+        $this->assertSame([0, 1], $confirmedIds);
+
+        $producer->close();
+        $connection->close();
+    }
+
     public function testPublishMultipleMessages(): void
     {
         $connection = $this->connect();

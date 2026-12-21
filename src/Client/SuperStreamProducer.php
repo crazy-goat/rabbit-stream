@@ -150,6 +150,25 @@ class SuperStreamProducer implements SuperStreamProducerInterface
         }
     }
 
+    public function sendBatchCompressed(array $messages, ?float $timeout = null): void
+    {
+        if ($messages === []) {
+            return;
+        }
+        $this->ensureFreshPartitions();
+
+        /** @var array<string, list<string>> $grouped partition => messages */
+        $grouped = [];
+        foreach ($messages as [$message, $routingKey]) {
+            foreach ($this->strategy->route($routingKey, $this->partitions) as $partition) {
+                $grouped[$partition][] = $message;
+            }
+        }
+
+        foreach ($grouped as $partition => $partitionMessages) {
+            $this->producerFor($partition)->sendBatchCompressed($partitionMessages, $timeout);
+        }
+    }
     public function waitForConfirms(float $timeout = 5.0): void
     {
         foreach ($this->producers as $producer) {

@@ -91,6 +91,20 @@ publishingId:  uint64 (client-assigned, used for confirmation matching)
 messageBody:   bytes (raw message data)
 ```
 
+A Publish v1 entry can also be a sub-batch entry instead of a simple message:
+```
+publishingId:     uint64 (lead id, confirmed once for the whole sub-batch)
+entryType:        uint8 (bit 7 = 1, bits 6-4 = compression codec, bits 3-0 = 0)
+messageCount:     uint16
+uncompressedSize: uint32
+compressedSize:   uint32
+subBatchBody:     bytes (compressedSize bytes; codec 1 = gzip stream)
+```
+Inside the (inflated) body, every record is a uint32 length prefix followed by
+its AMQP/raw message bytes. `Producer::sendBatchCompressed()` uses codec 1
+(GZIP) and the `PublishedSubBatch` value object serializes this entry. Publish
+v2 has no sub-batch shape; filtering is only sent as simple entries.
+
 **Request Fields:**
 | Field | Type | Description |
 |-------|------|-------------|

@@ -29,6 +29,40 @@ class SaslAuthenticateRequestV1Test extends TestCase
         $this->assertSame($expected, $bytes);
     }
 
+    public function testExternalSerializesEmptyResponse(): void
+    {
+        // GitHub #1153: EXTERNAL derives the user from the client certificate,
+        // so the SASL response bytes are empty even if credentials were given.
+        $request = new SaslAuthenticateRequestV1('EXTERNAL', 'guest', 'guest');
+        $request->withCorrelationId(2);
+
+        $bytes = $request->toStreamBuffer()->getContents();
+
+        $expected = pack('n', 0x0013)
+            . pack('n', 1)
+            . pack('N', 2)
+            . pack('n', 8) . 'EXTERNAL'
+            . pack('N', 0);
+
+        $this->assertSame($expected, $bytes);
+    }
+    public function testAnonymousSerializesEmptyResponse(): void
+    {
+        // GitHub #1163: ANONYMOUS logs in as the broker anonymous user, so the
+        // SASL response bytes are empty even if credentials were given.
+        $request = new SaslAuthenticateRequestV1('ANONYMOUS', 'guest', 'guest');
+        $request->withCorrelationId(2);
+
+        $bytes = $request->toStreamBuffer()->getContents();
+
+        $expected = pack('n', 0x0013)
+            . pack('n', 1)
+            . pack('N', 2)
+            . pack('n', 9) . 'ANONYMOUS'
+            . pack('N', 0);
+
+        $this->assertSame($expected, $bytes);
+    }
     public function testPasswordIsMaskedInToArray(): void
     {
         $request = new SaslAuthenticateRequestV1('PLAIN', 'guest', 'secretpassword123');

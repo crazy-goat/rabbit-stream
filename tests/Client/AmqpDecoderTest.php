@@ -210,6 +210,58 @@ class AmqpDecoderTest extends TestCase
         $this->assertSame(17, $pos);
     }
 
+    public function testDecode64BitTypesAreBigEndian(): void
+    {
+        // GitHub #1207: literal big-endian bytes pin the wire order, so a
+        // PHP/platform change in the byte order of the 64-bit unpack format
+        // fails loudly here instead of corrupting 64-bit values silently.
+        [$value, $pos] = AmqpDecoder::decodeValue("\x80\x7f\xff\xff\xff\xff\xff\xff\xff", 0);
+        $this->assertSame(PHP_INT_MAX, $value);
+        $this->assertSame(9, $pos);
+
+        [$value, $pos] = AmqpDecoder::decodeValue("\x81\xff\xff\xff\xff\xff\xff\xff\xff", 0);
+        $this->assertSame(-1, $value);
+        $this->assertSame(9, $pos);
+
+        [$value, $pos] = AmqpDecoder::decodeValue("\x81\x01\x02\x03\x04\x05\x06\x07\x08", 0);
+        $this->assertSame(0x0102030405060708, $value);
+        $this->assertSame(9, $pos);
+    }
+
+    // ========== Numeric boundary widths (issue #406) ==========
+
+    /**
+     * Every fixed-width numeric format decoded at both ends of its range, so the
+     * offset-form unpack() (and its manual sign correction for the 16/32-bit
+     * types) is pinned down for min/max, not just one representative value.
+     *
+     * @dataProvider numericBoundaryProvider
+     */
+    public function testDecodeChar(): void
+    {
+        // GitHub #1166: 0x73 carries a uint32 Unicode code point.
+        [$value, $pos] = AmqpDecoder::decodeValue("\x73" . pack('N', 0x41), 0);
+        $this->assertSame('A', $value);
+        $this->assertSame(5, $pos);
+
+        [$value, $pos] = AmqpDecoder::decodeValue("\x73" . pack('N', 0x1F600), 0);
+        $this->assertSame(mb_chr(0x1F600, 'UTF-8'), $value);
+        $this->assertSame(5, $pos);
+    }
+
+    public function testDecodeCharRejectsSurrogatesAndTruncation(): void
+    {
+        try {
+            AmqpDecoder::decodeValue("\x73" . pack('N', 0xD800), 0);
+            $this->fail('Expected DeserializationException for a surrogate code point');
+        } catch (DeserializationException $exception) {
+            $this->assertStringContainsString('Invalid AMQP char code point', $exception->getMessage());
+        }
+
+        $this->expectException(DeserializationException::class);
+        AmqpDecoder::decodeValue("\x73\x00\x41", 0);
+    }
+
     // ========== Numeric boundary widths (issue #406) ==========
 
     /**
@@ -438,6 +490,36 @@ class AmqpDecoderTest extends TestCase
     }
 
     // ========== Error cases ==========
+
+    public function testVariableWidthLengthAndContentErrorsNameTheType(): void
+    {
+        // GitHub #1143: all six variable-width readers name their type in
+        // both truncation messages; the shared helpers must keep them.
+        $cases = [
+            ['binary8', "\xa0", "\xa0\x05ab"],
+            ['binary32', "\xb0", "\xb0" . pack('N', 5) . 'ab'],
+            ['string8', "\xa1", "\xa1\x05ab"],
+            ['string32', "\xb1", "\xb1" . pack('N', 5) . 'ab'],
+            ['symbol8', "\xa3", "\xa3\x05ab"],
+            ['symbol32', "\xb3", "\xb3" . pack('N', 5) . 'ab'],
+        ];
+
+        foreach ($cases as [$what, $lengthTruncated, $contentTruncated]) {
+            try {
+                AmqpDecoder::decodeValue($lengthTruncated, 0);
+                $this->fail('Expected length error for ' . $what);
+            } catch (DeserializationException $exception) {
+                $this->assertSame('Unexpected end of data reading ' . $what . ' length', $exception->getMessage());
+            }
+
+            try {
+                AmqpDecoder::decodeValue($contentTruncated, 0);
+                $this->fail('Expected content error for ' . $what);
+            } catch (DeserializationException $exception) {
+                $this->assertSame('Unexpected end of data reading ' . $what . ' content', $exception->getMessage());
+            }
+        }
+    }
 
     public function testDecodeUnsupportedTypeThrowsException(): void
     {
@@ -1233,6 +1315,40 @@ class AmqpDecoderTest extends TestCase
         $this->assertSame(9, $pos);
     }
 
+    public function testDecodeArray8EmptyWithConstructor(): void
+    {
+        // Spec form: count 0 still carries one constructor byte (zero-width 0x40, variable-width 0xa3).
+        foreach (["\xe0\x02\x00\x40", "\xe0\x02\x00\xa3"] as $data) {
+            [$value, $pos] = AmqpDecoder::decodeValue($data, 0);
+            $this->assertSame([], $value);
+            $this->assertSame(4, $pos);
+        }
+    }
+
+    public function testDecodeArray32EmptyWithConstructor(): void
+    {
+        [$value, $pos] = AmqpDecoder::decodeValue("\xf0\x00\x00\x00\x05\x00\x00\x00\x00\xa1", 0);
+        $this->assertSame([], $value);
+        $this->assertSame(10, $pos);
+    }
+
+    public function testDecodeEmptyArrayWithExtraBytesThrowsSizeMismatch(): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Array8 size mismatch');
+        AmqpDecoder::decodeValue("\xe0\x03\x00\x40\x40", 0);
+    }
+
+    public function testDecodeArray8WithDescribedConstructor(): void
+    {
+        // Constructor 0x00 + descriptor (ubyte 0x77) + format smallint (0x54); bodies 0x41, 0x42.
+        [$value, $pos] = AmqpDecoder::decodeValue("\xe0\x07\x02\x00\x53\x77\x54\x41\x42", 0);
+        $this->assertSame([
+            ['descriptor' => 0x77, 'value' => 65],
+            ['descriptor' => 0x77, 'value' => 66],
+        ], $value);
+        $this->assertSame(9, $pos);
+    }
     public function testDecodeArray8OfLists(): void
     {
         // array8 of two list8 values: one constructor list8 (0xc0) for both, then the bodies

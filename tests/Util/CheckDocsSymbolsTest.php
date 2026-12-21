@@ -181,6 +181,61 @@ class CheckDocsSymbolsTest extends TestCase
         $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
     }
 
+    public function testFenceTagDocsLintIgnoreSuppressesPhpFence(): void
+    {
+        // GitHub #1119: the info string is two tokens (php + docs-lint-ignore);
+        // capturing only the first token made the tag form a no-op.
+        $docs = $this->makeDocs([
+            'guide/illustrative.md' => implode("\n", [
+                '```php docs-lint-ignore',
+                'use CrazyGoat\\RabbitStream\\Missing\\Ghost;',
+                'new Ghost(unknown: true);',
+                '```',
+                '',
+            ]),
+        ]);
+
+        [$exit, , $stderr] = $this->runGate($docs);
+
+        $this->assertSame(0, $exit, $stderr);
+    }
+
+    public function testPhpFenceWithoutOptOutStillReportsUnknownClass(): void
+    {
+        $docs = $this->makeDocs([
+            'guide/example.md' => implode("\n", [
+                '```php',
+                'use CrazyGoat\\RabbitStream\\Missing\\Ghost;',
+                '```',
+                '',
+            ]),
+        ]);
+
+        [$exit, , $stderr] = $this->runGate($docs);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('unknown class', $stderr);
+    }
+    public function testNamespaceOfEmptySourceDirectoryIsKnown(): void
+    {
+        // GitHub #1137: a namespace whose src/ directory has no PHP file yet
+        // must still be known, so docs can name a planned namespace.
+        $probeName = 'Probe' . bin2hex(random_bytes(4));
+        $probeDir = dirname(__DIR__, 2) . '/src/' . $probeName;
+        mkdir($probeDir);
+
+        try {
+            $docs = $this->makeDocs([
+                'guide/example.md' => "See `\\CrazyGoat\\RabbitStream\\" . $probeName . "` .\n",
+            ]);
+
+            [$exit, , $stderr] = $this->runGate($docs);
+
+            $this->assertSame(0, $exit, $stderr);
+        } finally {
+            rmdir($probeDir);
+        }
+    }
     public function testUnknownNamespaceInUseIsNotTreatedAsClass(): void
     {
         $docs = $this->makeDocs([

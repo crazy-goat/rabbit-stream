@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use Rector\Config\RectorConfig;
 use Rector\DeadCode\Rector\ClassMethod\RemoveEmptyClassMethodRector;
-use Rector\Set\ValueObject\LevelSetList;
 use Rector\Set\ValueObject\SetList;
 
 return RectorConfig::configure()
@@ -15,8 +14,11 @@ return RectorConfig::configure()
         __DIR__ . '/bin',
     ])
     ->withPhpVersion(\Rector\ValueObject\PhpVersion::PHP_81)
+    // Replaces LevelSetList::UP_TO_PHP_81, deprecated in Rector 2.9.4. php81 caps
+    // the polyfill rules at PHP 8.1 too; rules for later versions stay inactive
+    // because of withPhpVersion() above.
+    ->withPhpSets(php81: true)
     ->withSets([
-        LevelSetList::UP_TO_PHP_81,
         SetList::DEAD_CODE,
         SetList::CODE_QUALITY,
         SetList::TYPE_DECLARATION,

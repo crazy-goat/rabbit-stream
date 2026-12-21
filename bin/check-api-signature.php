@@ -15,12 +15,17 @@
  *   C|Class::CONST          public constant: final, value
  *   E|Class::Case           enum case: backing value
  *
- * Exit codes: 0 no unallowed break, 1 unallowed break, 2 usage, git or tag error.
+ * Types under src/Internal/ are outside the public API freeze (#917) and are
+ * not dumped.
+ *
+ * Exit codes: 0 no unallowed break, 1 unallowed break, 2 usage, git or tag error
+ * (stale local tags included).
  */
 
 declare(strict_types=1);
 
 const API_NAMESPACE_PREFIX = 'CrazyGoat\\RabbitStream\\';
+const API_INTERNAL_DIRECTORY = 'Internal/';
 const API_ALLOW_LIST = 'api-breaks.txt';
 
 exit(runApiSignatureCheck($argv ?? []));
@@ -36,6 +41,27 @@ function runApiSignatureCheck(array $argv): int
     if ($root === false || !is_dir($root . '/src')) {
         fwrite(STDERR, "Usage: php bin/check-api-signature.php [repository-root]\n");
         return 2;
+    }
+
+    if (runningInCi()) {
+        // The checkout has the tags for the exact commit. A release tag pushed
+        // while the job runs would make every lint run exit 2 without a PR fault.
+        fwrite(STDERR, "Note: running in CI, comparing with the local tags as checked out.\n");
+    } else {
+        $missingTags = releaseTagsMissingLocally($root);
+        if ($missingTags !== []) {
+            fwrite(
+                STDERR,
+                sprintf(
+                    "The local tags are stale: origin has %s, which this clone does not.\n"
+                    . "The API would be compared with an older release and report its changes as breaks.\n"
+                    . "Fetch the tags first, for example:\n"
+                    . "  git fetch --tags --force origin\n",
+                    implode(', ', $missingTags)
+                )
+            );
+            return 2;
+        }
     }
 
     $tag = newestReleaseTag($root);
@@ -71,10 +97,17 @@ function runApiSignatureCheck(array $argv): int
         removeDirectory($workDir);
     }
 
+    // Public signatures must not name Internal types: those are excluded from
+    // both dumps, so a public reference to one could vanish unfrozen (#1139).
+    $internalReferences = internalTypeReferences($current);
+    foreach ($internalReferences as $key) {
+        fwrite(STDERR, sprintf("BREAK %s references an Internal type\n", $key));
+    }
+
     $breaks = findBreaks($previous, $current);
     $allowList = readAllowList($root . '/' . API_ALLOW_LIST);
 
-    $failures = 0;
+    $failures = count($internalReferences);
     $allowed = 0;
     foreach ($breaks as $key => $message) {
         if (array_key_exists($key, $allowList)) {
@@ -100,6 +133,74 @@ function runApiSignatureCheck(array $argv): int
     );
 
     return $failures === 0 ? 0 : 1;
+}
+
+/**
+ * Returns origin's vX.Y.Z tags newer than the newest local vX.Y.Z tag (#1093).
+ *
+ * A clone whose tags stop at an old release would otherwise compare src/ with
+ * that release and report every later API change as a break. Only tags missing
+ * locally and newer than the newest local release tag count: a tag the clone
+ * has but HEAD does not reach, or an older tag it lacks, cannot make the
+ * comparison baseline older than the newest release it knows. Without an origin
+ * remote, or when origin cannot be listed (offline), nothing can be told and the
+ * check goes on with the local tags.
+ *
+ * @return list<string>
+ */
+function releaseTagsMissingLocally(string $root): array
+{
+    $git = 'GIT_TERMINAL_PROMPT=0 git -C ' . escapeshellarg($root);
+
+    $output = [];
+    exec($git . ' remote get-url origin 2>/dev/null', $output, $exitCode);
+    if ($exitCode !== 0) {
+        return [];
+    }
+
+    $remote = [];
+    exec($git . ' ls-remote --tags --refs origin 2>/dev/null', $remote, $exitCode);
+    if ($exitCode !== 0) {
+        fwrite(STDERR, "Note: could not list origin's tags; comparing with the local tags as they are.\n");
+        return [];
+    }
+
+    $local = [];
+    exec($git . ' tag --list ' . escapeshellarg('v*'), $local, $exitCode);
+    if ($exitCode !== 0) {
+        return [];
+    }
+
+    $newestLocal = null;
+    foreach ($local as $localTag) {
+        if (preg_match('/^v\d+\.\d+\.\d+$/', $localTag) !== 1) {
+            continue;
+        }
+        if ($newestLocal === null || version_compare(substr($localTag, 1), substr($newestLocal, 1), '>')) {
+            $newestLocal = $localTag;
+        }
+    }
+
+    $missing = [];
+    foreach ($remote as $line) {
+        if (preg_match('#\trefs/tags/(v\d+\.\d+\.\d+)$#', $line, $match) !== 1 || in_array($match[1], $local, true)) {
+            continue;
+        }
+        if ($newestLocal === null || version_compare(substr($match[1], 1), substr($newestLocal, 1), '>')) {
+            $missing[] = $match[1];
+        }
+    }
+    usort($missing, static fn(string $a, string $b): int => version_compare(substr($a, 1), substr($b, 1)));
+
+    return $missing;
+}
+
+/** True when CI is set to a truthy value (GitHub Actions sets CI=true). */
+function runningInCi(): bool
+{
+    $value = getenv('CI');
+
+    return is_string($value) && filter_var($value, FILTER_VALIDATE_BOOLEAN);
 }
 
 /** Returns the newest vX.Y.Z tag that is an ancestor of HEAD, or null. */
@@ -186,6 +287,30 @@ function dumpOf(string $srcDir, string $root): ?array
     return $dump;
 }
 
+/**
+ * Dump keys (M|, P|, T|) whose signature, parent or interfaces name an
+ * Internal type. Constant values (C|) are text, not type references, so a
+ * string mentioning the namespace there is not a hit.
+ *
+ * @param array<string, string> $dump
+ * @return list<string>
+ */
+function internalTypeReferences(array $dump): array
+{
+    $needle = API_NAMESPACE_PREFIX . 'Internal\\';
+    $needleJson = str_replace('\\', '\\\\', $needle); // params are JSON-encoded in the dump
+    $keys = [];
+    foreach ($dump as $key => $value) {
+        if (!str_starts_with($key, 'M|') && !str_starts_with($key, 'P|') && !str_starts_with($key, 'T|')) {
+            continue;
+        }
+        if (str_contains($value, $needle) || str_contains($value, $needleJson)) {
+            $keys[] = $key;
+        }
+    }
+
+    return $keys;
+}
 /**
  * Returns one message for each break, keyed by the dump key.
  *
@@ -380,7 +505,16 @@ function classNamesIn(string $srcDir): array
         if (!$file instanceof SplFileInfo || !$file->isFile() || $file->getExtension() !== 'php') {
             continue;
         }
-        $relative = substr($file->getPathname(), strlen($srcDir) + 1, -strlen('.php'));
+        // Normalise to forward slashes: on Windows getPathname() uses backslashes,
+        // which would defeat the Internal/ prefix check below (#1138).
+        $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr(
+            $file->getPathname(),
+            strlen($srcDir) + 1,
+            -strlen('.php')
+        ));
+        if (str_starts_with($relative, API_INTERNAL_DIRECTORY)) {
+            continue;
+        }
         $names[] = API_NAMESPACE_PREFIX . str_replace('/', '\\', $relative);
     }
     sort($names);
