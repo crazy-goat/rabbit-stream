@@ -60,8 +60,8 @@ Remove that entry.
 Each release starts with an empty allow-list. Remove all entries in the release pull request,
 before the tag is created.
 
-Keep `api-breaks.txt` empty on the `1.x` line. The `1.x` line takes no API breaks. The `main`
-line can use the file for 2.0.0.
+Keep `api-breaks.txt` empty on the `1.x` and `2.0` lines. These lines take no API breaks. The
+`main` line can use the file for the next 2.x release.
 
 ## 3. Prepare the CHANGELOG (pull request)
 
