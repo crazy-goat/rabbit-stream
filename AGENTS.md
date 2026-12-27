@@ -7,7 +7,7 @@ The development process (issue, worktree, review, PR, merge) is in
 
 ## Project Overview
 
-`crazy-goat/rabbit-stream` is a PHP library implementing the RabbitMQ Streams Protocol client (port 5552), using PHP streams for TCP and TLS transport. Its Composer runtime dependencies are `psr/log ^3.0` and the `ext-mbstring` PHP extension; `ext-sockets` is a development dependency used by tests.
+`crazy-goat/rabbit-stream` is a PHP library implementing the RabbitMQ Streams Protocol client (port 5552), using PHP streams for TCP and TLS transport. Its Composer runtime dependencies are `psr/log ^1.0 || ^2.0 || ^3.0` and the `ext-mbstring` PHP extension; `ext-sockets` is a development dependency used by tests.
 
 - Root namespace: `CrazyGoat\RabbitStream`
 - PSR-4 autoloading: `src/` → `CrazyGoat\RabbitStream\`
@@ -320,6 +320,9 @@ The generic flow is in [docs/workflow.md](docs/workflow.md). On top of it:
     with `gh pr create --base 1.x`. `bin/worktree.sh` and tyci start from the default branch only.
   - The ruleset `maintenance-1x` protects `1.x` with the same rules as `main`: a PR, squash
     merge only, and a green `ci-ok` on an up-to-date branch.
+  - `2.0` is the patch branch for 2.0.x releases, created from the tag `v2.0.0`, because `main`
+    already holds breaking changes for the next release. It takes only backports of fixes, with
+    the same process and rules as `1.x`.
 - A PR that implements a protocol command also changes `README.md`: `❌` → `✅` in the
   Protocol Implementation Status table.
 - Run `bin/lint.sh && composer test:unit` before the review. Run `./run-e2e.sh` only for

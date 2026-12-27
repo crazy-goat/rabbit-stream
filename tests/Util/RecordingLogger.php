@@ -16,12 +16,14 @@ class RecordingLogger extends AbstractLogger
     public array $records = [];
 
     /**
+     * $message has no narrower type, because psr/log 1 declares it untyped.
+     *
      * @param mixed[] $context
      */
-    public function log(mixed $level, string|Stringable $message, array $context = []): void
+    public function log(mixed $level, mixed $message, array $context = []): void
     {
         $levelStr = is_string($level) ? $level : '';
-        $messageStr = is_string($message) ? $message : $message->__toString();
+        $messageStr = is_string($message) || $message instanceof Stringable ? (string) $message : '';
         $this->records[] = [
             'level' => $levelStr,
             'message' => $messageStr,
