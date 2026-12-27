@@ -309,8 +309,8 @@ The generic flow is in [docs/workflow.md](docs/workflow.md). On top of it:
 
 - Branches are `<type>/issue-<N>-<slug>`, created by `bin/worktree.sh <N>`.
   Never work directly on `main`; it is protected and needs a green `ci-ok`.
-- Two release lines (maintainer decision, 2026-10-29):
-  - `main` prepares 2.0.0. It takes breaking changes and new features.
+- Release lines (maintainer decisions, 2026-10-29 and 2026-12-27):
+  - `main` prepares the next 2.x release. It takes breaking changes and new features.
   - `1.x` is the maintenance branch for 1.x releases. It takes only changes that do not
     break the public API: bug fixes, security fixes and backports of approved features.
   - The maintainer names the target branch in an issue comment. If the issue names no
@@ -320,6 +320,10 @@ The generic flow is in [docs/workflow.md](docs/workflow.md). On top of it:
     with `gh pr create --base 1.x`. `bin/worktree.sh` and tyci start from the default branch only.
   - The ruleset `maintenance-1x` protects `1.x` with the same rules as `main`: a PR, squash
     merge only, and a green `ci-ok` on an up-to-date branch.
+  - `2.0` is the patch branch for 2.0.x releases, created from the tag `v2.0.0`, because `main`
+    already holds breaking changes for the next release. It takes only backports that do not
+    break the public API, with the same process as `1.x`. The ruleset `maintenance-2.0`
+    protects it with the same rules.
 - A PR that implements a protocol command also changes `README.md`: `❌` → `✅` in the
   Protocol Implementation Status table.
 - Run `bin/lint.sh && composer test:unit` before the review. Run `./run-e2e.sh` only for
