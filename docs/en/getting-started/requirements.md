@@ -31,7 +31,7 @@ The following extension must be enabled in your PHP installation:
 
 ### Required Composer Dependencies
 
-- **`psr/log ^3.0`** is required at runtime and is installed automatically when you install RabbitStream with Composer.
+- **`psr/log ^1.0 || ^2.0 || ^3.0`** is required at runtime and is installed automatically when you install RabbitStream with Composer.
 
 Check the required extension:
 

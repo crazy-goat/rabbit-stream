@@ -59,7 +59,7 @@ jobs:
         run: bin/lint.sh
 
   unit-tests:
-    name: unit-tests (PHP ${{ matrix.php }})
+    name: unit-tests (PHP ${{ matrix.php }}, psr/log ${{ matrix.psr-log }})
     needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -67,6 +67,13 @@ jobs:
       matrix:
         # Keep PHP 8.1 while composer.json supports >=8.1; dropping it is a separate support-policy change.
         php: ["8.1", "8.2", "8.3", "8.4", "8.5"]
+        psr-log: ["^3.0"]
+        # Extra jobs for the older psr/log majors. Keep psr-log in the base matrix: without it,
+        # GitHub merges these rows into the existing PHP jobs instead of adding jobs.
+        include:
+          - { php: "8.1", psr-log: "1.0.0" }
+          - { php: "8.5", psr-log: "^1.0" }
+          - { php: "8.5", psr-log: "^2.0" }
     steps:
       - uses: actions/checkout@v7
 
@@ -78,6 +85,11 @@ jobs:
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
+
+      - name: Select the psr/log version
+        env:
+          PSR_LOG: ${{ matrix.psr-log }}
+        run: composer update psr/log --with "psr/log:$PSR_LOG" --no-interaction --prefer-dist
 
       - name: Run unit tests
         run: ./vendor/bin/phpunit --testsuite unit --testdox

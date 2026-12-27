@@ -7,7 +7,7 @@ The development process (issue, worktree, review, PR, merge) is in
 
 ## Project Overview
 
-`crazy-goat/rabbit-stream` is a PHP library implementing the RabbitMQ Streams Protocol client (port 5552), using PHP streams for TCP and TLS transport. Its Composer runtime dependencies are `psr/log ^3.0` and the `ext-mbstring` PHP extension; `ext-sockets` is a development dependency used by tests.
+`crazy-goat/rabbit-stream` is a PHP library implementing the RabbitMQ Streams Protocol client (port 5552), using PHP streams for TCP and TLS transport. Its Composer runtime dependencies are `psr/log ^1.0 || ^2.0 || ^3.0` and the `ext-mbstring` PHP extension; `ext-sockets` is a development dependency used by tests.
 
 - Root namespace: `CrazyGoat\RabbitStream`
 - PSR-4 autoloading: `src/` → `CrazyGoat\RabbitStream\`

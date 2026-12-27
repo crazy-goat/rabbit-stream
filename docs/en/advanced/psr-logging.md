@@ -245,6 +245,8 @@ passed to the frame logger. No key, correlation ID, or payload bytes are dumped.
 
 ## Custom Logger Implementation
 
+The library supports `psr/log` 1, 2 and 3. The examples below use the `psr/log` 2 and 3 method signature. With `psr/log` 1, remove the `string|\Stringable` type from `$message`: PHP rejects a parameter type that the version 1 interface does not declare.
+
 ### Simple File Logger
 
 ```php

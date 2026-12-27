@@ -158,9 +158,11 @@ class StreamConnectionTest extends TestCase
             /** @var list<string> */
             public array $debugMessages = [];
 
-            public function debug(string|\Stringable $message, array $context = []): void
+            public function debug(mixed $message, array $context = []): void
             {
-                $this->debugMessages[] = is_string($message) ? $message : $message->__toString();
+                $this->debugMessages[] = is_string($message) || $message instanceof \Stringable
+                    ? (string) $message
+                    : '';
             }
         };
         [$serverSocket, $clientSocket] = $this->createSocketPair();

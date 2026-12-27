@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Composer: `psr/log` 1 and 2 are accepted next to 3 (#1086)** — the requirement is now `^1.0 || ^2.0 || ^3.0`, so the library installs in projects that still use an older `psr/log`. The library only calls logger methods that all three versions have, so runtime behaviour is unchanged. CI runs the unit tests against each major version.
+
 ## [2.0.0] - 2026-12-14
 
 ### Added (BREAKING)
