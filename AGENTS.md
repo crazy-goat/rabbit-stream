@@ -320,9 +320,6 @@ The generic flow is in [docs/workflow.md](docs/workflow.md). On top of it:
     with `gh pr create --base 1.x`. `bin/worktree.sh` and tyci start from the default branch only.
   - The ruleset `maintenance-1x` protects `1.x` with the same rules as `main`: a PR, squash
     merge only, and a green `ci-ok` on an up-to-date branch.
-  - `2.0` is the patch branch for 2.0.x releases, created from the tag `v2.0.0`, because `main`
-    already holds breaking changes for the next release. It takes only backports of fixes, with
-    the same process and rules as `1.x`.
 - A PR that implements a protocol command also changes `README.md`: `❌` → `✅` in the
   Protocol Implementation Status table.
 - Run `bin/lint.sh && composer test:unit` before the review. Run `./run-e2e.sh` only for
