@@ -301,6 +301,97 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
         $this->assertSame(1, $consumer->getResubscribeCount());
     }
 
+    public function testConsumerForgetsTheOldPositionAfterRestartingOnARecreatedStream(): void
+    {
+        $connection = $this->connection;
+        $admin = $this->admin;
+        $this->assertInstanceOf(Connection::class, $connection);
+        $this->assertInstanceOf(Connection::class, $admin);
+
+        $stream = 'test-mu-consumer-position-' . uniqid();
+        $this->streamsToDelete[] = $stream;
+        $admin->createStream($stream);
+        $this->publish($admin, $stream, ['old-0', 'old-1', 'old-2', 'old-3']);
+
+        $consumer = $connection->createConsumer($stream, OffsetSpec::first(), name: 'app', autoCommit: 1000);
+        $this->assertInstanceOf(Consumer::class, $consumer);
+        $this->assertSame(['old-0', 'old-1', 'old-2', 'old-3'], $this->readBodies($consumer, 4));
+
+        // The consumer restarts on the new, empty stream and reads nothing from it.
+        $admin->deleteStream($stream);
+        $this->awaitMetadataUpdate($connection, fn(): bool => $consumer->isSubscriptionLost());
+        $admin->createStream($stream);
+        $this->awaitResubscribe($consumer);
+
+        // A second loss. The stream has 8 messages before the client services the
+        // MetadataUpdate, so with the old position the consumer resumed at offset 4.
+        $admin->deleteStream($stream);
+        $admin->createStream($stream);
+        $new = ['new-0', 'new-1', 'new-2', 'new-3', 'new-4', 'new-5', 'new-6', 'new-7'];
+        $this->publish($admin, $stream, $new);
+        $this->awaitMetadataUpdate($connection, fn(): bool => $consumer->isSubscriptionLost());
+        $this->assertTrue($consumer->isSubscriptionLost(), 'MetadataUpdate must mark the subscription lost');
+        $this->assertSame($new, $this->readBodies($consumer, 8));
+        $consumer->close();
+    }
+
+    public function testCloseDoesNotStoreTheOldOffsetOnARecreatedStream(): void
+    {
+        $connection = $this->connection;
+        $admin = $this->admin;
+        $this->assertInstanceOf(Connection::class, $connection);
+        $this->assertInstanceOf(Connection::class, $admin);
+
+        $stream = 'test-mu-consumer-store-' . uniqid();
+        $this->streamsToDelete[] = $stream;
+        $admin->createStream($stream);
+        $this->publish($admin, $stream, ['old-0', 'old-1', 'old-2', 'old-3']);
+
+        $consumer = $connection->createConsumer($stream, OffsetSpec::first(), name: 'app', autoCommit: 1000);
+        $this->assertInstanceOf(Consumer::class, $consumer);
+        $this->assertSame(['old-0', 'old-1', 'old-2', 'old-3'], $this->readBodies($consumer, 4));
+
+        $admin->deleteStream($stream);
+        $this->awaitMetadataUpdate($connection, fn(): bool => $consumer->isSubscriptionLost());
+        $admin->createStream($stream);
+        $this->awaitResubscribe($consumer);
+        $consumer->close();
+
+        // The same connection keeps the order: a store would run before this query.
+        $successor = $connection->createConsumer($stream, OffsetSpec::first(), name: 'app');
+        $this->assertNull($successor->queryOffset());
+        $successor->close();
+    }
+
+    /** @param list<string> $bodies */
+    private function publish(Connection $connection, string $stream, array $bodies): void
+    {
+        $producer = $connection->createProducer($stream);
+        $producer->sendBatch($bodies);
+        $producer->waitForConfirms(timeout: 5.0);
+        $producer->close();
+    }
+
+    /** @return list<mixed> the bodies of $count messages, or fewer after 5 seconds */
+    private function readBodies(Consumer $consumer, int $count): array
+    {
+        $bodies = [];
+        $deadline = microtime(true) + 5.0;
+        while (count($bodies) < $count && microtime(true) < $deadline) {
+            array_push($bodies, ...$this->bodiesOf($consumer->read(timeout: 0.5)));
+        }
+        return $bodies;
+    }
+
+    private function awaitResubscribe(Consumer $consumer): void
+    {
+        $deadline = microtime(true) + 5.0;
+        while (!$consumer->resubscribeIfLost() && microtime(true) < $deadline) {
+            usleep(20_000);
+        }
+        $this->assertFalse($consumer->isSubscriptionLost(), 'The consumer must re-subscribe to the new stream');
+    }
+
     public function testSuperStreamProducerRefreshesPartitionsAfterOneIsDeleted(): void
     {
         $connection = $this->connection;
