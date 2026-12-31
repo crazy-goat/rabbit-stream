@@ -434,10 +434,11 @@ try {
     
     // Step 2: Verify stream exists
     echo "Step 2: Checking stream existence...\n";
-    if ($connection->streamExists($streamName)) {
+    $status = $connection->streamStatus($streamName);
+    if ($status === ResponseCodeEnum::OK) {
         echo "✓ Stream exists: confirmed\n\n";
     } else {
-        throw new \RuntimeException("Stream should exist but doesn't");
+        throw new \RuntimeException("Expected OK after the creation, got {$status->name}");
     }
     
     // Step 3: Inspect metadata
@@ -483,10 +484,11 @@ try {
     
     // Step 6: Verify deletion
     echo "Step 6: Verifying deletion...\n";
-    if ($connection->streamStatus($streamName) === ResponseCodeEnum::STREAM_NOT_EXIST) {
+    $status = $connection->streamStatus($streamName);
+    if ($status === ResponseCodeEnum::STREAM_NOT_EXIST) {
         echo "✓ Stream no longer exists: confirmed\n\n";
     } else {
-        throw new \RuntimeException("Stream should be deleted but still exists");
+        throw new \RuntimeException("Expected STREAM_NOT_EXIST after the deletion, got {$status->name}");
     }
     
     echo "=== Example Complete ===\n";
@@ -652,6 +654,7 @@ try {
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\ProtocolException;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
@@ -663,12 +666,18 @@ class StreamManager
     public function __construct(private Connection $connection) {}
     
     /**
-     * Create a stream if the broker reports that it does not exist.
+     * Ensure a stream exists, creating it if necessary.
+     *
+     * @throws ProtocolException If the broker reports a code other than OK or STREAM_NOT_EXIST.
      */
     public function ensureStream(string $name, array $args = []): bool
     {
-        if ($this->connection->streamStatus($name) !== ResponseCodeEnum::STREAM_NOT_EXIST) {
-            return false; // Not reported as missing, so do not create it
+        $status = $this->connection->streamStatus($name);
+        if ($status === ResponseCodeEnum::OK) {
+            return false; // Already existed
+        }
+        if ($status !== ResponseCodeEnum::STREAM_NOT_EXIST) {
+            throw new ProtocolException("Cannot ensure stream '{$name}': {$status->name}", responseCode: $status);
         }
         
         $this->connection->createStream($name, $args);
@@ -689,11 +698,11 @@ class StreamManager
     }
     
     /**
-     * Get stream info including metadata and stats.
+     * Get stream info including metadata and stats, or null if the stream does not exist.
      */
     public function getStreamInfo(string $name): ?array
     {
-        if (!$this->connection->streamExists($name)) {
+        if ($this->connection->streamStatus($name) === ResponseCodeEnum::STREAM_NOT_EXIST) {
             return null;
         }
         
