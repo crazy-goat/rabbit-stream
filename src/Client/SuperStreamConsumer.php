@@ -25,10 +25,19 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
  *
  * Offset tracking is entirely PER-PARTITION — there is no aggregate,
  * super-stream-wide offset (see {@see SuperStreamConsumerInterface}).
+ *
+ * A rejected credit grant of a partition is thrown by read() and readOne() as a
+ * ProtocolException that names the partition, after the buffered messages of that
+ * partition were returned. The error stays, as on a plain Consumer, and the other
+ * partitions keep delivering between two reports: see read() and readOne().
  */
 class SuperStreamConsumer implements SuperStreamConsumerInterface
 {
     private int $roundRobinIndex = 0;
+    /** The previous read threw a credit error, so this one waits for the other partitions. */
+    private bool $creditErrorThrown = false;
+    /** The previous read() returned messages while a credit error was due. */
+    private bool $creditErrorNext = false;
 
     /**
      * Create a consumer that aggregates reads across all super-stream partitions.
@@ -64,15 +73,62 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
     }
 
     /**
+     * The credit error of a partition that has no buffered message left. Only a plain
+     * Consumer is asked: other implementations raise their errors themselves.
+     */
+    private function dueCreditError(ConsumerInterface $consumer): ?ProtocolException
+    {
+        return $consumer instanceof Consumer && !$consumer->hasUnread() ? $consumer->getCreditError() : null;
+    }
+
+    private function hasDueCreditError(): bool
+    {
+        foreach ($this->consumers as $consumer) {
+            if ($this->dueCreditError($consumer) instanceof ProtocolException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function throwCreditError(string $partition, ProtocolException $error): never
+    {
+        $this->creditErrorThrown = true;
+        $this->creditErrorNext = false;
+
+        throw new ProtocolException(
+            sprintf('Partition "%s": %s', $partition, $error->getMessage()),
+            previous: $error,
+            responseCode: $error->getResponseCode()
+        );
+    }
+
+    private function throwDueCreditError(): void
+    {
+        foreach ($this->consumers as $partition => $consumer) {
+            $error = $this->dueCreditError($consumer);
+            if ($error instanceof ProtocolException) {
+                $this->throwCreditError($partition, $error);
+            }
+        }
+    }
+
+    /**
      * Block until some partition has a buffered message or $timeout elapses.
      * Non-Deliver frames (ConsumerUpdate handovers, heartbeats, confirms) are
      * dispatched but do not end the wait, so an empty read() means "nothing
      * within $timeout" — see Consumer::waitForMessages().
+     *
+     * A due credit error ends the wait, unless the previous call threw one: then
+     * the other partitions get the whole timeout.
      */
     private function waitForMessages(float $timeout): void
     {
         $deadline = microtime(true) + $timeout;
-        while (!$this->anyHasUnread() && $timeout > 0) {
+        while (
+            !$this->anyHasUnread() && $timeout > 0
+            && ($this->creditErrorThrown || !$this->hasDueCreditError())
+        ) {
             // A partition dropped by the broker (MetadataUpdate) re-subscribes
             // here, with back-off while it is being recreated.
             $allSubscribed = true;
@@ -93,12 +149,22 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
     /**
      * Return buffered messages across all partitions, waiting up to the timeout if needed.
      *
+     * Credit errors: buffered messages are returned first, and the next call throws.
+     * The call after a throw returns the messages of the other partitions, waiting for
+     * them up to $timeout, and throws again only when there are none. So messages and
+     * the error alternate while the other partitions are busy.
+     *
      * @param float $timeout Seconds to wait for at least one buffered message.
      * @return Message[] Messages from all partitions, oldest first within each partition.
+     * @throws ProtocolException If the broker rejected a credit grant of a partition.
      */
     public function read(float $timeout = 5.0): array
     {
+        if ($this->creditErrorNext) {
+            $this->throwDueCreditError();
+        }
         $this->waitForMessages($timeout);
+        $this->creditErrorThrown = false;
 
         $messages = [];
         foreach ($this->consumers as $consumer) {
@@ -106,18 +172,31 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
                 $messages[] = $message;
             }
         }
+
+        if ($messages === []) {
+            $this->throwDueCreditError();
+        }
+        $this->creditErrorNext = $this->hasDueCreditError();
+
         return $messages;
     }
 
     /**
      * Return one buffered message, fairly rotating across partitions.
      *
+     * Credit errors: a failing partition returns its buffered messages in its turns,
+     * and after them it throws in its turn. So each other partition with messages
+     * returns one between two throws. The call after a throw waits up to $timeout for
+     * the other partitions when nothing is buffered.
+     *
      * @param float $timeout Seconds to wait for a message before giving up.
      * @return Message|null The next message, or null when none arrives in time.
+     * @throws ProtocolException If the broker rejected a credit grant of a partition.
      */
     public function readOne(float $timeout = 5.0): ?Message
     {
         $this->waitForMessages($timeout);
+        $this->creditErrorThrown = false;
 
         $count = count($this->partitions);
         for ($i = 0; $i < $count; $i++) {
@@ -129,8 +208,16 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
                 // always at partition 0 first.
                 $this->roundRobinIndex = ($index + 1) % $count;
                 // hasUnread() is true, so readOne() pops a buffered message
-                // without performing any connection I/O of its own.
-                return $consumer->readOne($timeout);
+                // without performing any connection I/O of its own. Consumer::readOne()
+                // throws a credit error before the buffered messages, so skip it then.
+                return $consumer instanceof Consumer && $consumer->getCreditError() instanceof ProtocolException
+                    ? $consumer->readBuffered()
+                    : $consumer->readOne($timeout);
+            }
+            $error = $this->dueCreditError($consumer);
+            if ($error instanceof ProtocolException) {
+                $this->roundRobinIndex = ($index + 1) % $count;
+                $this->throwCreditError($partition, $error);
             }
         }
 
