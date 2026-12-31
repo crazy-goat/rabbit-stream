@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.13.3] - 2026-12-31
+
 ### Fixed
 - **Consumer: a leader election no longer restarts the consumer from the beginning (#1104)** — for a short time after an election, a healthy replicated stream reports `committed_offset` -1. The consumer took that as a deleted and recreated stream and delivered everything again from its initial `OffsetSpec`. It now also checks `last_chunk_id`, and retries with the existing back-off until the statistics are settled. `resubscribeIfLost()` returns `false` meanwhile. A recreated stream that is shorter than what was consumed is still detected. In rare cases (a slow quorum after an election, or a new or lagging replica) a healthy stream can still look shorter; the consumer then restarts, because the opposite mistake skips messages. `tests/Client/ConsumerRecreatedStreamTest.php` covers both sides.
 - **Consumer: the position in a deleted stream is no longer used on the recreated one (#1104)** — after a restart on a recreated stream, the consumer kept the last offset of the old stream until it read a message. If the subscription was lost again before that, the consumer could resume past the first messages of the new stream and skip them without an error. With auto-commit, `close()` could also store the old offset on the new stream. The consumer now forgets the old position when it restarts. A `close()` before that restart still stores the old offset, as before. `tests/Client/ConsumerRecreatedStreamTest.php` and `tests/E2E/MetadataUpdateRecoveryE2ETest.php` cover both.
