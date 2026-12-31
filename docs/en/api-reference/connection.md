@@ -1375,7 +1375,7 @@ public function createSuperStreamConsumer(
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
 | `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
-| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). Enables auto-commit on its own: `close()` and a deactivation then also store the final offset. |
 
 #### Return Value
 

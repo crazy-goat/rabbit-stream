@@ -452,6 +452,8 @@ interface ConnectionInterface
      *                                 delivered Message before buffering; returning false drops the
      *                                 message. Null keeps every message (#1155).
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
+     *                                 Enables auto-commit on its own: close() and a deactivation then
+     *                                 also store the final offset.
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -571,6 +573,8 @@ interface ConnectionInterface
      *                                 partition Consumer (#1155).
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
      *                                 through to every partition Consumer (#1158).
+     *                                 Enables auto-commit on its own: close() and a deactivation then
+     *                                 also store the final offset.
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
