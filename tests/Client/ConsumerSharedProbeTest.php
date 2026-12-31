@@ -4,17 +4,23 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
+use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Client\Consumer;
+use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
+use CrazyGoat\RabbitStream\Internal\StreamPushDispatcher;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
+use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 
 /**
  * How many StreamStats requests several consumers on one connection send when
@@ -25,12 +31,14 @@ class ConsumerSharedProbeTest extends TestCase
     private const HEALTHY = ['committed_offset' => 109, 'last_chunk_id' => 100];
     private const EMPTY = ['committed_offset' => -1, 'last_chunk_id' => -1];
 
-    /** @var array<string, list<callable>> MetadataUpdate handlers by stream. */
+    /** @var array<string, array<array-key, callable>> MetadataUpdate handlers by stream and id. */
     private array $handlers = [];
     /** @var list<string> Stream of every StreamStats request, in order. */
     private array $statsRequests = [];
     /** @var list<array<string, int>|ResponseCodeEnum> Replies; the last one repeats. */
     private array $replies = [self::HEALTHY];
+    /** Runs once, while the first StreamStats request waits for its reply. */
+    private ?\Closure $duringProbe = null;
 
     public function testOneMetadataUpdateProbesTheStreamOnceForAllItsConsumers(): void
     {
@@ -108,13 +116,43 @@ class ConsumerSharedProbeTest extends TestCase
         $this->assertCount(7, $this->statsRequests);
     }
 
+    public function testAllHandlersOfOneFrameGetTheSameObject(): void
+    {
+        $updates = [];
+        $handler = static function (MetadataUpdateResponseV1 $update) use (&$updates): void {
+            $updates[] = $update;
+        };
+        $this->handlers['a'] = ['one' => $handler, 'two' => $handler];
+
+        $this->metadataUpdate('a');
+
+        $this->assertCount(2, $updates);
+        $this->assertSame($updates[0], $updates[1]);
+    }
+
+    public function testAMetadataUpdateDuringTheProbeGivesOneMoreProbeForTheOtherConsumers(): void
+    {
+        $this->replies = [self::EMPTY];
+        $consumers = $this->consumers('a', 3);
+        $this->duringProbe = fn() => $this->metadataUpdate('a');
+
+        $this->metadataUpdate('a');
+
+        // The first consumer's probe, then one for the two others in the nested frame.
+        $this->assertSame(['a', 'a'], $this->statsRequests);
+        foreach ($consumers as $consumer) {
+            $this->assertTrue($consumer->resubscribeIfLost());
+            $this->assertTrue($consumer->wasStreamRecreated());
+        }
+    }
+
     /** @return list<Consumer> */
     private function consumers(string $stream, int $count, ?int $lastOffset = 104): array
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->method('registerMetadataUpdateHandler')->willReturnCallback(
             function (string $stream, string $handlerId, callable $handler): void {
-                $this->handlers[$stream][] = $handler;
+                $this->handlers[$stream][$handlerId] = $handler;
             }
         );
         $connection->method('request')->willReturnCallback(function (object $request): object {
@@ -122,6 +160,11 @@ class ConsumerSharedProbeTest extends TestCase
                 return new \stdClass();
             }
             $this->statsRequests[] = $request->toArray()['stream'];
+            if ($this->duringProbe instanceof \Closure) {
+                $duringProbe = $this->duringProbe;
+                $this->duringProbe = null;
+                $duringProbe();
+            }
             $reply = count($this->replies) > 1 ? array_shift($this->replies) : $this->replies[0];
             if ($reply instanceof ResponseCodeEnum) {
                 throw new ProtocolException('not now', responseCode: $reply);
@@ -146,13 +189,22 @@ class ConsumerSharedProbeTest extends TestCase
         return $consumers;
     }
 
-    /** Like StreamConnection: every handler of the stream gets the same frame object. */
+    /** Sends one MetadataUpdate frame through the dispatcher of StreamConnection. */
     private function metadataUpdate(string $stream): void
     {
-        $update = new MetadataUpdateResponseV1(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, $stream);
-        foreach ($this->handlers[$stream] as $handler) {
-            $handler($update);
-        }
+        $frame = (new WriteBuffer())
+            ->addUInt16(KeyEnum::METADATA_UPDATE->value)
+            ->addUInt16(1)
+            ->addUInt16(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value)
+            ->addString($stream);
+        $dispatcher = new StreamPushDispatcher(
+            new NullLogger(),
+            new PhpBinarySerializer(),
+            static function (): void {
+            },
+            static fn(): ?\Throwable => null,
+        );
+        $dispatcher->handleMetadataUpdate(new ReadBuffer($frame->getContents()), $this->handlers, null);
     }
 
     private function retryNow(Consumer $consumer): void

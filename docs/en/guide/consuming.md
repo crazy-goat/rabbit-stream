@@ -730,12 +730,17 @@ recovers on its own:
   of the stream on that connection share the answer, and each applies it to its
   own progress: a consumer that has read nothing is not marked as restarted.
 - A probe without a clear answer (a timeout, `STREAM_NOT_AVAILABLE`, an
-  unexpected reply) is not repeated at once. The re-subscribe is the retry: each
+  unexpected reply) is not repeated. The re-subscribe is the retry: each
   consumer that has processed a message asks for the statistics again on its next
   `read()`/`readOne()`. While the stream is unavailable or its statistics are not
   settled, it tries again with the 50 ms to 1 s back-off. Each attempt is one
-  `StreamStats` request per consumer. A deleted, empty or shorter stream is still
-  detected there.
+  `StreamStats` request per consumer. A timeout or an unexpected reply at this
+  step is not retried with back-off: `read()`/`readOne()` throws it.
+  **Limit:** this retry detects a recreate only if the stream is still missing,
+  empty or shorter than what was consumed at that next read. If a new stream has
+  grown past the consumer's last offset by then, the consumer resumes at
+  `lastOffset + 1` and skips messages. No consumer gets an earlier probe of its
+  own: an inconclusive answer applies to all of them.
 - `committed_offset` -1 alone does not prove a recreate. After a leader election a
   healthy replicated stream reports it for a short time (5-160 ms on RabbitMQ 4),
   while `last_chunk_id` shows that the data is there. The consumer then waits with
@@ -785,7 +790,8 @@ does not store the old offset on the new stream.
 
 `isSubscriptionLost()` reports whether the subscription is currently down, and
 `resubscribeIfLost()` attempts one re-subscribe immediately (returning `false`
-when the stream is still gone). Any broker error other than
+when the stream is still gone, or when its statistics are not settled after a
+leader election). Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
 rather than retried.
 

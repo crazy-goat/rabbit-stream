@@ -420,8 +420,12 @@ final class ConsumerSubscription
      * depends only on the reply, not on the consumer's offset; a consumer that
      * has read nothing is never marked. An inconclusive verdict is shared too:
      * the probe is deliberately not repeated, so no more requests meet a leader
-     * election. resumeOffset() is the retry: every consumer asks again on its
-     * next read, with back-off, and proves every recreate this probe can prove.
+     * election. resumeOffset() is the only retry, and it has limits. It runs at
+     * the consumer's next read, not in the dispatch, so after an inconclusive
+     * probe a stream that is recreated and grows past lastOffset before that
+     * read is missed and messages are skipped; no consumer gets an earlier
+     * probe of its own. It backs off while the stream is unavailable or its
+     * statistics are not settled; a timeout or an unexpected reply is thrown.
      *
      * The answers were verified on RabbitMQ 4.4. A broker that does not report
      * `committed_offset` (before RabbitMQ 4.3) leaves the answer inconclusive.

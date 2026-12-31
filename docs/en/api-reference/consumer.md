@@ -620,7 +620,10 @@ is one synchronous round trip with a 5 s timeout, so the call that services the
 frame can overrun its own timeout by up to that value. One `MetadataUpdate` starts
 one probe for all consumers of the stream on the connection, and each applies the
 answer to its own progress. A probe without a clear answer is not repeated; the
-re-subscribe asks for the statistics again. A recreate that is
+re-subscribe asks for the statistics again at the next `read()`/`readOne()`, so a
+stream that is recreated and grows past the last offset before that is not
+detected. That request backs off only while the stream is unavailable or not
+settled; a timeout or an unexpected reply is thrown. A recreate that is
 already repopulated when the frame is serviced looks like a healthy stream and
 is not detected.
 
