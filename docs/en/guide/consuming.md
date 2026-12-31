@@ -741,7 +741,8 @@ does not store the old offset on the new stream.
 
 `isSubscriptionLost()` reports whether the subscription is currently down, and
 `resubscribeIfLost()` attempts one re-subscribe immediately (returning `false`
-when the stream is still gone). Any broker error other than
+when the stream is still gone, or when its statistics are not settled after a
+leader election). Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
 rather than retried.
 
