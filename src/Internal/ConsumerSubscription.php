@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
@@ -60,6 +61,13 @@ final class ConsumerSubscription
      */
     private bool $streamRecreated = false;
 
+    /**
+     * Public verdict behind Consumer::wasStreamRecreated(). Unlike
+     * $streamRecreated, which only steers the pending resume, it is never
+     * cleared: the application must be able to read it after the resume.
+     */
+    private bool $restartedAfterRecreate = false;
+
     private float $nextResubscribeAt = 0.0;
     private float $resubscribeBackoff = self::RESUBSCRIBE_INITIAL_BACKOFF;
     private int $resubscribeCount = 0;
@@ -69,6 +77,7 @@ final class ConsumerSubscription
 
     /**
      * @param StreamConnection $connection Connection the consumer subscribes on.
+     * @param int $subscriptionId Subscription id of the consumer, for the log record.
      * @param string $stream Stream to consume from.
      * @param OffsetSpec $offset Initial offset of the consumer (inclusive).
      * @param array<int, string> $filterValues Filter values for Subscribe properties.
@@ -80,9 +89,11 @@ final class ConsumerSubscription
      *                                     (buffer, credits, active flag) when a
      *                                     subscription is reset; see
      *                                     resetForLostSubscription().
+     * @param LoggerInterface $logger Receives the warning about a recreated stream.
      */
     public function __construct(
         private readonly StreamConnection $connection,
+        private readonly int $subscriptionId,
         private readonly string $stream,
         private readonly OffsetSpec $offset,
         private readonly array $filterValues,
@@ -91,6 +102,7 @@ final class ConsumerSubscription
         private readonly ?string $name,
         private readonly ?string $superStream,
         callable $resetDeliveryState,
+        private readonly LoggerInterface $logger,
     ) {
         $this->resetDeliveryState = \Closure::fromCallable($resetDeliveryState);
     }
@@ -98,6 +110,15 @@ final class ConsumerSubscription
     public function isLost(): bool
     {
         return $this->subscriptionLost;
+    }
+
+    /**
+     * Whether a re-subscribe of this consumer restarted from the original
+     * OffsetSpec because the stream was deleted and recreated.
+     */
+    public function wasStreamRecreated(): bool
+    {
+        return $this->restartedAfterRecreate;
     }
 
     public function getResubscribeCount(): int
@@ -193,7 +214,8 @@ final class ConsumerSubscription
         }
 
         try {
-            $sendSubscribe($this->resumeOffset($hasProcessedMessage, $lastOffset));
+            $resume = $this->resumeOffset($hasProcessedMessage, $lastOffset);
+            $sendSubscribe($resume);
         } catch (ProtocolException $e) {
             $retryable = in_array(
                 $e->getResponseCode(),
@@ -213,11 +235,29 @@ final class ConsumerSubscription
             return false;
         }
 
+        // With a processed message, resumeOffset() returns the original OffsetSpec
+        // only for a recreated stream (proven, or shorter than what was consumed).
+        $restarted = $this->streamRecreated || ($hasProcessedMessage && $resume === $this->offset);
         $this->subscriptionLost = false;
         // The position now refers to the stream that answered the Subscribe;
         // a later loss is judged on its own evidence.
         $this->streamRecreated = false;
         $this->resubscribeCount++;
+        // Reported only here, after the Subscribe succeeded: retries of one
+        // recreate give one record, and a stream that stays deleted gives none.
+        if ($restarted) {
+            $this->restartedAfterRecreate = true;
+            $this->logger->warning(sprintf(
+                'Consumer %d on stream "%s" restarted from its initial OffsetSpec: '
+                . 'the stream was deleted and recreated',
+                $this->subscriptionId,
+                $this->stream
+            ), [
+                'subscriptionId' => $this->subscriptionId,
+                'stream' => $this->stream,
+                'lastOffset' => $hasProcessedMessage ? $lastOffset : null,
+            ]);
+        }
         return true;
     }
 

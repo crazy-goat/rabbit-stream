@@ -27,6 +27,9 @@ class Consumer
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         ?callable $onClose = null,
         bool $verifyCrc = true,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
+        ?LoggerInterface $logger = null,
     );
     
     // Reading methods
@@ -118,6 +121,11 @@ foreach ($consumer->read() as $message) {
     }
 }
 ```
+
+The `Consumer` constructor also takes an optional PSR-3 `$logger` (default: a
+`NullLogger`). `Connection::createConsumer()` passes the logger of the connection,
+also for the partitions of a super stream. The consumer logs one warning when it
+restarts on a recreated stream, see [`wasStreamRecreated()`](#wasstreamrecreated).
 
 ### OffsetSpec Factory Methods
 
@@ -548,6 +556,29 @@ public function getResubscribeCount(): int
 
 How many times the subscription has been successfully re-established after a
 `MetadataUpdate`.
+
+### wasStreamRecreated()
+
+```php
+public function wasStreamRecreated(): bool
+```
+
+Whether this consumer restarted from its initial `OffsetSpec` because the stream
+was deleted and recreated. Offsets that the application saved for the old stream
+are then no longer valid. This method is on the `Consumer` class only, not on
+`ConsumerInterface`.
+
+- The value becomes `true` when the re-subscribe to the recreated stream succeeds.
+  While the stream is still missing it is `false`.
+- It stays `true` for the lifetime of the consumer, also after a later leader move
+  or reconnect. A second recreate does not change it, but it logs a new warning.
+- A leader move alone never sets it and logs nothing.
+- `false` is not a proof that the stream is the same: see the detection limit under
+  [`resubscribeIfLost()`](#resubscribeiflost).
+
+Each restart logs one warning, also when the re-subscribe needed several attempts.
+The context has `subscriptionId`, `stream` and `lastOffset` (the last processed
+offset in the old stream, or `null` when no message was processed).
 
 ### resubscribeIfLost()
 

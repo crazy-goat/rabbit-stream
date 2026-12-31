@@ -1818,6 +1818,7 @@ class Connection implements ConnectionInterface
             verifyCrc: $verifyCrc,
             postFilter: $postFilter,
             autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
+            logger: $this->logger,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;

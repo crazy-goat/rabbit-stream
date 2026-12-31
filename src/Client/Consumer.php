@@ -24,6 +24,8 @@ use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Util\ReferenceLength;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Throwable;
 
 /**
@@ -226,6 +228,9 @@ class Consumer implements ConsumerInterface
      *                            disable only in throughput-critical deployments
      *                            that accept the risk of silently consuming
      *                            corrupted chunks.
+     * @param LoggerInterface|null $logger PSR-3 logger for warnings (a restart after the
+     *                            stream was recreated, see wasStreamRecreated());
+     *                            defaults to a NullLogger.
      * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit
      *                            is outside 1..MAX_CREDIT, $creditWindowBytes is
      *                            negative, $maxDecodeDepth is below 1,
@@ -260,6 +265,7 @@ class Consumer implements ConsumerInterface
         private readonly bool $verifyCrc = true,
         ?callable $postFilter = null,
         private readonly ?float $autoCommitIntervalSeconds = null,
+        ?LoggerInterface $logger = null,
     ) {
         $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
         $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
@@ -296,6 +302,7 @@ class Consumer implements ConsumerInterface
         $this->active = !$this->singleActiveConsumer;
         $this->subscription = new ConsumerSubscription(
             $this->connection,
+            $this->subscriptionId,
             $this->stream,
             $this->offset,
             $this->filterValues,
@@ -304,6 +311,7 @@ class Consumer implements ConsumerInterface
             $this->name,
             $this->superStream,
             $this->resetDeliveryState(...),
+            $logger ?? new NullLogger(),
         );
         $this->subscribe();
     }
@@ -358,6 +366,28 @@ class Consumer implements ConsumerInterface
     public function getResubscribeCount(): int
     {
         return $this->subscription->getResubscribeCount();
+    }
+
+    /**
+     * Whether this consumer restarted from its initial OffsetSpec because the
+     * stream was deleted and recreated.
+     *
+     * A restart delivers the new stream from the initial OffsetSpec, so offsets
+     * the application saved for the old stream are no longer valid. The value
+     * becomes true when the re-subscribe to the recreated stream succeeds, and
+     * it stays true for the lifetime of this consumer, also after a later leader
+     * move or reconnect. While the stream is still missing it is false. A leader
+     * move alone never sets it. Each restart also logs one warning.
+     *
+     * A recreated stream that already grew past the last processed offset before
+     * the client serviced the MetadataUpdate cannot be detected, so false is not
+     * a proof that the stream is the same.
+     *
+     * @return bool True once this consumer restarted on a recreated stream.
+     */
+    public function wasStreamRecreated(): bool
+    {
+        return $this->subscription->wasStreamRecreated();
     }
 
     private function onStreamUnavailable(): void

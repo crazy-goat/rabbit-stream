@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\SuperStreamProducer;
+use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 /**
@@ -25,13 +26,15 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
 {
     private ?Connection $connection = null;
     private ?Connection $admin = null;
+    private RecordingLogger $logger;
     /** @var list<string> */
     private array $streamsToDelete = [];
     private string $superStreamName = '';
 
     protected function setUp(): void
     {
-        $this->connection = $this->createConnection();
+        $this->logger = new RecordingLogger();
+        $this->connection = $this->createConnection(logger: $this->logger);
         $this->admin = $this->createConnection();
     }
 
@@ -166,6 +169,7 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
         $this->assertSame(['c'], $bodies);
         $this->assertFalse($consumer->isSubscriptionLost());
         $this->assertSame(1, $consumer->getResubscribeCount());
+        $this->assertRecreateReportedOnce($consumer);
     }
 
     public function testConsumerRestartsFromItsInitialOffsetWhenTheRecreatedStreamIsLonger(): void
@@ -232,6 +236,7 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
         );
         $this->assertFalse($consumer->isSubscriptionLost());
         $this->assertSame(1, $consumer->getResubscribeCount());
+        $this->assertRecreateReportedOnce($consumer);
     }
 
     public function testConsumerRestartsFromItsInitialOffsetWhenTheRecreatedStreamIsEmpty(): void
@@ -299,6 +304,7 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
         );
         $this->assertFalse($consumer->isSubscriptionLost());
         $this->assertSame(1, $consumer->getResubscribeCount());
+        $this->assertRecreateReportedOnce($consumer);
     }
 
     public function testSuperStreamProducerRefreshesPartitionsAfterOneIsDeleted(): void
@@ -342,6 +348,15 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
         $this->assertNotContains($partitions[1], $producer->getPartitions());
 
         $producer->close();
+    }
+
+    private function assertRecreateReportedOnce(Consumer $consumer): void
+    {
+        $this->assertTrue($consumer->wasStreamRecreated());
+        $this->assertCount(1, array_filter(
+            $this->logger->warningMessages(),
+            static fn(string $message): bool => str_contains($message, 'the stream was deleted and recreated')
+        ));
     }
 
     /**

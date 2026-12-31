@@ -15,6 +15,7 @@ use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
 use CrazyGoat\RabbitStream\Internal\HandshakeNegotiation;
 use CrazyGoat\RabbitStream\Request\CloseRequestV1;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
@@ -1172,6 +1173,19 @@ class ConnectionTest extends TestCase
         $predicate = $reflection->getValue($consumer);
         $this->assertInstanceOf(\Closure::class, $predicate);
         $this->assertFalse($predicate(new \CrazyGoat\RabbitStream\Client\Message(0, 0)));
+    }
+
+    public function testCreateConsumerPassesTheConnectionLogger(): void
+    {
+        // GitHub #1104: the consumer warns about a recreated stream on this logger.
+        $logger = new RecordingLogger();
+        $connection = $this->createConnectionWithMock($this->mockForConsumers(), logger: $logger);
+
+        $consumer = $connection->createConsumer('stream', OffsetSpec::first());
+
+        $subscription = (new \ReflectionProperty(Consumer::class, 'subscription'))->getValue($consumer);
+        $this->assertInstanceOf(ConsumerSubscription::class, $subscription);
+        $this->assertSame($logger, (new \ReflectionProperty($subscription, 'logger'))->getValue($subscription));
     }
 
     public function testCreateProducerPassesBatchSize(): void
