@@ -342,6 +342,7 @@ $consumer = $connection->createConsumer(
 Always store the offset **after** successful processing:
 
 ```php
+// processMessage() and handleFailure() are placeholders for your application code.
 foreach ($messages as $message) {
     // 1. Process first
     $success = processMessage($message);
@@ -581,6 +582,7 @@ name: 'my-consumer'           // Too generic
 ### 2. Handle Processing Failures
 
 ```php
+// processMessage() and logError() are placeholders for your application code.
 foreach ($messages as $message) {
     try {
         // Process first
@@ -679,6 +681,7 @@ $consumer = $connection->createConsumer(
 ### 1. Storing Offset Before Processing
 
 ```php
+// processMessage() is a placeholder for your application code.
 // Wrong: may lose messages on crash
 foreach ($messages as $message) {
     $consumer->storeOffset($message->getOffset());  // Stored before processing!

@@ -350,6 +350,7 @@ public function registerSubscriber(int $subscriptionId, callable $onDeliver): vo
 
 **Example:**
 ```php
+// processMessage() is a placeholder for your application code.
 $connection->registerSubscriber(
     subscriptionId: 1,
     onDeliver: fn(DeliverResponseV1 $deliver) => processMessage($deliver)
