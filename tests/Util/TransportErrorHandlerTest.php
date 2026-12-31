@@ -34,7 +34,7 @@ class TransportErrorHandlerTest extends TestCase
         $this->assertContains($recorded, $seen);
     }
 
-    public function testSelectLeavesTheWarningToPhpWithoutPreviousHandler(): void
+    public function testSelectSwallowsItsWarningWithoutPreviousHandler(): void
     {
         set_error_handler(null);
         try {
@@ -46,7 +46,7 @@ class TransportErrorHandlerTest extends TestCase
         }
 
         $this->assertNotNull($recorded);
-        $this->assertSame($recorded, $last['message'] ?? null);
+        $this->assertNull($last);
     }
 
     public function testTlsReadCollectsAndForwardsWarnings(): void
@@ -126,6 +126,64 @@ class TransportErrorHandlerTest extends TestCase
         } finally {
             restore_error_handler();
         }
+    }
+
+    public function testTlsReadSkipsAPreviousHandlerThatIsAPrivateMethod(): void
+    {
+        $this->registerPrivateMethodHandler();
+        try {
+            $warnings = [];
+            StreamTransport::readChunk($this->unreadableStream(), 1, $warnings, true);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertNotSame([], $warnings);
+    }
+
+    /**
+     * No call of dial() raises a level that it passes on, so this runs its handler directly.
+     */
+    public function testDialHandlerSkipsAPreviousHandlerThatIsAPrivateMethod(): void
+    {
+        $this->registerPrivateMethodHandler();
+        try {
+            $warnings = [];
+            $install = new \ReflectionMethod(StreamTransport::class, 'installWarningCollector');
+            $install->invokeArgs(null, [&$warnings, E_WARNING | E_NOTICE, false]);
+            try {
+                error_clear_last();
+                @trigger_error('passed on', E_USER_DEPRECATED);
+                $last = error_get_last();
+            } finally {
+                restore_error_handler();
+            }
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame('passed on', $last['message'] ?? null);
+        $this->assertSame([], $warnings);
+    }
+
+    /**
+     * Install an error handler that only the class of the application can call.
+     */
+    private function registerPrivateMethodHandler(): void
+    {
+        new class {
+            public function __construct()
+            {
+                // An array, not a first-class callable: the closure of that form is callable from anywhere.
+                $method = 'handle';
+                set_error_handler([$this, $method]);
+            }
+
+            private function handle(): bool
+            {
+                return true;
+            }
+        };
     }
 
     /**

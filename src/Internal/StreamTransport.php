@@ -153,12 +153,7 @@ final class StreamTransport
         $lastSelectErrorMessage = null;
         $warnings = [];
 
-        self::installWarningCollector(
-            $warnings,
-            E_WARNING,
-            forward: true,
-            skipUncallablePrevious: true
-        );
+        self::installWarningCollector($warnings, E_WARNING, forward: true);
         try {
             return @stream_select($read, $write, $except, $timeoutSec, $timeoutUsec);
         } finally {
@@ -233,7 +228,7 @@ final class StreamTransport
             return @fread($stream, $length);
         }
 
-        self::installWarningCollector($warnings, E_WARNING, forward: true, swallowWithoutPrevious: true);
+        self::installWarningCollector($warnings, E_WARNING, forward: true);
         try {
             return @fread($stream, $length);
         } finally {
@@ -389,22 +384,16 @@ final class StreamTransport
      * $warnings before anything else runs, so the caller has it also when a later
      * step throws. It then goes to the previous handler when $forward is true, and
      * is swallowed when $forward is false. Every other level goes to the previous
-     * handler.
+     * handler. A previous handler that is missing, or that cannot be called from
+     * this class (a private method), is skipped: a collected message is swallowed,
+     * any other message is left to PHP.
      *
-     * @param list<string> $warnings               Filled with the collected messages
-     * @param bool         $swallowWithoutPrevious With no previous handler, true swallows a collected
-     *                                             message; false leaves it to PHP, which fills
-     *                                             error_get_last()
-     * @param bool         $skipUncallablePrevious True leaves the message to PHP when the previous
-     *                                             handler cannot be called from this class (a private
-     *                                             method); false calls it, which throws an Error
+     * @param list<string> $warnings Filled with the collected messages
      */
     private static function installWarningCollector(
         array &$warnings,
         int $levels,
-        bool $forward,
-        bool $swallowWithoutPrevious = false,
-        bool $skipUncallablePrevious = false
+        bool $forward
     ): void {
         $previousHandler = null;
         $previousHandler = set_error_handler(
@@ -417,9 +406,7 @@ final class StreamTransport
                 &$warnings,
                 &$previousHandler,
                 $levels,
-                $forward,
-                $swallowWithoutPrevious,
-                $skipUncallablePrevious
+                $forward
             ): bool {
                 $collected = ($number & $levels) !== 0;
                 if ($collected) {
@@ -428,17 +415,11 @@ final class StreamTransport
                         return true;
                     }
                 }
-                $uncallable = $skipUncallablePrevious && !self::isCallableFromHere($previousHandler);
-                if ($previousHandler === null || $uncallable) {
-                    return $collected && $swallowWithoutPrevious;
+                if (!is_callable($previousHandler)) {
+                    return $collected;
                 }
                 return (bool) $previousHandler($number, $message, $file, $line);
             }
         );
-    }
-
-    private static function isCallableFromHere(mixed $handler): bool
-    {
-        return is_callable($handler);
     }
 }
