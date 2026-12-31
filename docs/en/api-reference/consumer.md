@@ -498,14 +498,17 @@ public function resubscribeIfLost(): bool
 
 Attempts one re-subscribe right now, instead of waiting for the next
 `read()`/`readOne()`. Returns `true` when the subscription is live (or was
-never lost) and `false` when the stream is still missing and the next attempt
-has been scheduled (back-off grows from 50 ms to 1 s). Broker errors other
+never lost) and `false` when the stream is still missing, or its statistics are not
+settled after a leader election, and the next attempt has been scheduled (back-off
+grows from 50 ms to 1 s). Broker errors other
 than `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` are thrown as a
 `ProtocolException`.
 
 The resume position is chosen automatically: right after the last processed
-message, or the consumer's initial `OffsetSpec` when the stream's committed
-offset shows it was recreated from scratch.
+message, or the consumer's initial `OffsetSpec` when the stream's statistics
+show that it was recreated and is shorter than what was consumed. After such a
+restart the consumer forgets its position in the old stream. A recreated stream
+that already grew past that position is not detected.
 
 See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
 

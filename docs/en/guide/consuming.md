@@ -676,9 +676,28 @@ recovers on its own:
   missing — usually because it is being recreated.
 - After a brief unavailability the consumer resumes right after the last
   message it processed. If the stream was deleted and recreated its offsets
-  start over, so resuming at the old offset would silently wait forever; the
-  consumer detects this (the stream's committed offset is below what it already
-  consumed) and falls back to the initial `OffsetSpec` instead.
+  start over, so resuming at the old offset would silently wait; when the new
+  stream is shorter than what was consumed (the stream's committed offset is
+  below it), the consumer falls back to the initial `OffsetSpec` instead. It
+  then forgets its position in the old stream, so a later loss or auto-commit
+  does not use the old offset on the new stream. This happens at the re-subscribe:
+  with auto-commit, a `close()` before it still stores the old offset, also when the
+  stream was recreated.
+  **Limit:** a recreated stream that already grew past the consumer's last
+  offset looks like a healthy stream: the consumer resumes after its last
+  offset and skips the first messages of the new stream. This is also true when an
+  earlier re-subscribe attempt already found the stream missing.
+- `committed_offset` -1 alone does not prove a recreate. After a leader election a
+  healthy replicated stream reports it for a short time (5-160 ms on RabbitMQ 4),
+  while `last_chunk_id` shows that the data is there. The consumer then waits with
+  the same back-off until the statistics are settled, and resumes after the last
+  processed message.
+- In rare cases a healthy stream can still look shorter than what was consumed:
+  while a slow quorum confirms the log again after an election, or when the answer
+  comes from a new or lagging replica. The consumer then restarts and delivers
+  messages again. This is on purpose, because the opposite mistake skips messages.
+- Brokers before RabbitMQ 4.3 do not report `committed_offset`. There a recreate is
+  not detected, and the consumer resumes after the last processed message.
 - The adaptive credit window is granted again after the re-subscribe, so
   throughput returns to where it was.
 
@@ -693,7 +712,8 @@ echo $consumer->getResubscribeCount();       // 1
 
 `isSubscriptionLost()` reports whether the subscription is currently down, and
 `resubscribeIfLost()` attempts one re-subscribe immediately (returning `false`
-when the stream is still gone). Any broker error other than
+when the stream is still gone, or when its statistics are not settled after a
+leader election). Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
 rather than retried.
 
