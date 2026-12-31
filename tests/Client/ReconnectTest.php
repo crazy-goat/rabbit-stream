@@ -252,7 +252,7 @@ final class ReconnectTest extends TestCase
     public function testSlowHandshakeReplyCannotOutlastTheRecoveryBudget(int $slowReply): void
     {
         // The interval of the lost session (60 s) is still set during the redial, and
-        // Tune sets it again. One byte each 0.1 s: the 14-byte reply needs 1.3 s, and
+        // Tune sets it again. One byte each 0.1 s: the 18-byte frame needs 1.8 s, and
         // the budget of 1.0 s ends in its body, after the length prefix was complete.
         $replies = self::handshakeFrames();
         $chunks = [
@@ -418,6 +418,61 @@ final class ReconnectTest extends TestCase
     private static function frame(int $key, string $content): string
     {
         return pack('Nnn', 4 + strlen($content), $key, 1) . $content;
+    }
+
+    public function testRepairCallbacksDoNotInheritTheRecoveryLimits(): void
+    {
+        /** @var \Closure|null $handler */
+        $handler = null;
+        $socketTimeout = 30.0;
+        $readDeadline = null;
+        $deadlinesSet = [];
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('request')->willReturn(new \stdClass());
+        $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
+            ...$this->handshakeResponses(2)
+        );
+        $streamConnection->method('getSocketTimeout')->willReturn(30.0);
+        $streamConnection->method('setSocketTimeout')
+            ->willReturnCallback(function (float $timeout) use (&$socketTimeout): void {
+                $socketTimeout = $timeout;
+            });
+        $streamConnection->method('setReadDeadline')
+            ->willReturnCallback(function (?float $deadline) use (&$readDeadline, &$deadlinesSet): void {
+                $readDeadline = $deadline;
+                $deadlinesSet[] = $deadline;
+            });
+        $streamConnection->method('setReconnectHandler')
+            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+                $handler = $registered;
+            });
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            reconnect: new ReconnectSettings(maxAttempts: 1, maxElapsedSeconds: 1.0),
+        );
+
+        // The loss handler never runs here, so the repair loop reports the pending
+        // publish. The producer catches what the callback throws, so record the
+        // limits in the callback and assert on them afterwards.
+        $observed = [];
+        $producer = $connection->createProducer(
+            'orders',
+            onConfirm: function () use (&$observed, &$socketTimeout, &$readDeadline): void {
+                $observed[] = ['socketTimeout' => $socketTimeout, 'readDeadline' => $readDeadline];
+            },
+        );
+        $producer->send('in-flight');
+
+        self::assertInstanceOf(\Closure::class, $handler);
+        $handler();
+
+        self::assertIsFloat($deadlinesSet[0] ?? null, 'The recovery sets a read deadline');
+        self::assertSame(
+            [['socketTimeout' => 30.0, 'readDeadline' => null]],
+            $observed,
+            'Application code in the repair loop must not run with the recovery limits'
+        );
     }
 
     public function testReconnectMarksProducersStaleAndConsumersLost(): void
