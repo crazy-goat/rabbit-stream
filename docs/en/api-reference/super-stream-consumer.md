@@ -372,9 +372,14 @@ public function close(): void
 
 #### Notes
 
-- Every partition still gets its own `close()` attempt regardless of what happens to the others — see [Known limitation](#known-limitation) below
+- Every partition gets a `close()` attempt, even if another partition throws an exception.
+- The first exception is rethrown after all partition close attempts have completed.
+- Stores final offsets per-partition if auto-commit is enabled (same as a plain `Consumer::close()`).
+- Safe to call multiple times.
 - Stores final offsets per-partition if auto-commit is enabled (same as a plain `Consumer::close()`)
 - Safe to call multiple times
+
+#### Known limitation
 
 #### Known limitation
 
@@ -383,11 +388,7 @@ can occasionally race with the broker pushing a `ConsumerUpdate` activation
 query for another partition while a partition's own `close()` is waiting on
 its `UnsubscribeResponse`. This is a pre-existing limitation of `Consumer`'s
 non-correlated response dispatch (see `Consumer::defaultConsumerUpdateHandler()`'s
-docblock), not something `SuperStreamConsumer` introduces — `close()`
-tolerates it per-partition, continuing to close the rest of the partitions
-rather than aborting the whole call if one partition's unsubscribe races
-like this.
-
+docblock).
 ---
 
 ## Usage Patterns

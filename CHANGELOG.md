@@ -816,3 +816,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 - `composer.json` — added `phpunit/phpunit ^10.5` as dev dependency with `autoload-dev` for `tests/`
 - `README.md` — added full project description, usage example and protocol implementation status table
+- Fixed SuperStreamConsumer::close() to attempt closing
+  every partition even when one partition throws an exception.

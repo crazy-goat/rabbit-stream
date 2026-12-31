@@ -192,4 +192,34 @@ class SuperStreamConsumerTest extends TestCase
         $this->assertSame(['p0', 'p1'], $consumer->getPartitions());
         $this->assertSame(['p0' => $p0, 'p1' => $p1], $consumer->getConsumers());
     }
+
+    public function testCloseContinuesClosingPartitionsAfterException(): void
+    {
+        $firstException = new \RuntimeException('First partition failed');
+
+        $p0 = $this->createMock(ConsumerInterface::class);
+        $p0->expects($this->once())
+            ->method('close')
+            ->willThrowException($firstException);
+
+        $p1 = $this->createMock(ConsumerInterface::class);
+        $p1->expects($this->once())
+            ->method('close');
+
+        $readLoop = (fn(): int => 0);
+
+        $consumer = new SuperStreamConsumer(
+            ['p0', 'p1'],
+            ['p0' => $p0, 'p1' => $p1],
+            \Closure::fromCallable($readLoop)
+        );
+
+        try {
+            $consumer->close();
+            $this->fail('Expected exception was not thrown');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame($firstException, $exception);
+        }
+    }
+
 }
