@@ -602,8 +602,8 @@ or auto-commit does not use the old offset on the new stream.
 public function resubscribeIfLost(): bool
 ```
 
-Attempts one re-subscribe right now, instead of waiting for the next
-`read()`/`readOne()`. Returns `true` when the subscription is live (or was
+Attempts one re-subscribe when it is due, instead of waiting for the next
+`read()`/`readOne()`. During the back-off it returns `false` without a request. Returns `true` when the subscription is live (or was
 never lost) and `false` when the stream is still missing, or its statistics are not
 settled after a leader election, and the next attempt has been scheduled (back-off
 grows from 50 ms to 1 s). Broker errors other
