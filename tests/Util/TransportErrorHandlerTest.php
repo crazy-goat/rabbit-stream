@@ -49,6 +49,61 @@ class TransportErrorHandlerTest extends TestCase
         $this->assertNull($last);
     }
 
+    public function testSelectRecordsItsWarningWhenTheHandlerThrows(): void
+    {
+        $handler = static function (): bool {
+            throw new \LogicException('from the application handler');
+        };
+        set_error_handler($handler);
+        try {
+            $recorded = null;
+            try {
+                $this->selectWithUnselectableStream($recorded);
+                self::fail('The exception of the handler must reach the caller');
+            } catch (\LogicException) {
+                $this->assertStringStartsWith('stream_select():', (string) $recorded);
+                $this->assertSame($handler, $this->currentHandler());
+            }
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * @dataProvider forwardProvider
+     */
+    public function testALevelThatIsNotCollectedReachesThePreviousHandler(bool $forward): void
+    {
+        $seen = [];
+        set_error_handler(static function (int $number, string $message) use (&$seen): bool {
+            $seen[] = $message;
+            return true;
+        });
+        try {
+            $warnings = [];
+            $install = new \ReflectionMethod(StreamTransport::class, 'installWarningCollector');
+            $install->invokeArgs(null, [&$warnings, E_WARNING | E_NOTICE, $forward]);
+            try {
+                @trigger_error('passed on', E_USER_DEPRECATED);
+            } finally {
+                restore_error_handler();
+            }
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame(['passed on'], $seen);
+        $this->assertSame([], $warnings);
+    }
+
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function forwardProvider(): array
+    {
+        return ['collected messages forwarded' => [true], 'collected messages swallowed' => [false]];
+    }
+
     public function testTlsReadCollectsAndForwardsWarnings(): void
     {
         $seen = [];
@@ -189,9 +244,10 @@ class TransportErrorHandlerTest extends TestCase
     /**
      * A memory stream has no descriptor: stream_select() warns and waits for the socket only.
      *
+     * @param ?string $recorded Filled with the recorded warning, also when the select throws
      * @return array{?string, int|false}
      */
-    private function selectWithUnselectableStream(): array
+    private function selectWithUnselectableStream(?string &$recorded = null): array
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         $this->assertIsArray($pair);
@@ -202,7 +258,6 @@ class TransportErrorHandlerTest extends TestCase
         $read = [$pair[0], $memory];
         $write = null;
         $except = null;
-        $recorded = null;
         $ready = StreamTransport::selectStreams($read, $write, $except, 0, 0, $recorded);
 
         return [$recorded, $ready];

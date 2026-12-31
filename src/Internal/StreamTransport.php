@@ -158,11 +158,13 @@ final class StreamTransport
             return @stream_select($read, $write, $except, $timeoutSec, $timeoutUsec);
         } finally {
             restore_error_handler();
+            $found = null;
             foreach ($warnings as $warning) {
                 if (str_starts_with($warning, 'stream_select():')) {
-                    $lastSelectErrorMessage = $warning;
+                    $found = $warning;
                 }
             }
+            $lastSelectErrorMessage = $found;
         }
     }
 
