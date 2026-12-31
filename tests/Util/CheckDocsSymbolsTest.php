@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Util;
 
+use CrazyGoat\RabbitStream\Bin\DocsFenceChecker;
 use FilesystemIterator;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -98,7 +100,7 @@ class CheckDocsSymbolsTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runGate($docs);
 
         $this->assertSame(0, $exit, $stderr);
-        $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
+        $this->assertStringContainsString('All class references, constructor calls and method calls', $stdout);
     }
 
     public function testFailsOnUnimportedBareConstructorClass(): void
@@ -178,7 +180,7 @@ class CheckDocsSymbolsTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runGate($docs);
 
         $this->assertSame(0, $exit, $stderr);
-        $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
+        $this->assertStringContainsString('All class references, constructor calls and method calls', $stdout);
     }
 
     public function testFenceTagDocsLintIgnoreSuppressesPhpFence(): void
@@ -220,22 +222,16 @@ class CheckDocsSymbolsTest extends TestCase
     {
         // GitHub #1137: a namespace whose src/ directory has no PHP file yet
         // must still be known, so docs can name a planned namespace.
-        $probeName = 'Probe' . bin2hex(random_bytes(4));
-        $probeDir = dirname(__DIR__, 2) . '/src/' . $probeName;
-        mkdir($probeDir);
+        $project = $this->makeDocs([
+            'src/Planned/.keep' => '',
+            'docs/example.md' => "See `\\CrazyGoat\\RabbitStream\\Planned` .\n",
+        ]);
 
-        try {
-            $docs = $this->makeDocs([
-                'guide/example.md' => "See `\\CrazyGoat\\RabbitStream\\" . $probeName . "` .\n",
-            ]);
+        [$exit, , $stderr] = $this->runGate($project . '/docs', $this->composerFile(), $project);
 
-            [$exit, , $stderr] = $this->runGate($docs);
-
-            $this->assertSame(0, $exit, $stderr);
-        } finally {
-            rmdir($probeDir);
-        }
+        $this->assertSame(0, $exit, $stderr);
     }
+
     public function testUnknownNamespaceInUseIsNotTreatedAsClass(): void
     {
         $docs = $this->makeDocs([
@@ -274,7 +270,7 @@ class CheckDocsSymbolsTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runGate($docs, $composer);
 
         $this->assertSame(0, $exit, $stderr);
-        $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
+        $this->assertStringContainsString('All class references, constructor calls and method calls', $stdout);
     }
 
     public function testDefaultTestNamespaceIsNotAllowedWhenComposerJsonNamesAnotherPrefix(): void
@@ -531,20 +527,119 @@ class CheckDocsSymbolsTest extends TestCase
 
     public function testFailsWhenSourceFileCannotBeRead(): void
     {
-        $path = dirname(__DIR__, 2) . '/src/Unreadable' . bin2hex(random_bytes(4)) . '.php';
-        file_put_contents($path, "<?php\n");
+        $project = $this->makeDocs(['src/Unreadable.php' => "<?php\n", 'docs/example.md' => "# Example\n"]);
+        $path = $project . '/src/Unreadable.php';
+        $this->makeUnreadable($path);
 
-        try {
-            $this->makeUnreadable($path);
-            $docs = $this->makeDocs(['guide/example.md' => "# Example\n"]);
+        [$exit, , $stderr] = $this->runGate($project . '/docs', $this->composerFile(), $project);
 
-            [$exit, , $stderr] = $this->runGate($docs);
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('Cannot read source file: ' . $path, $stderr);
+    }
 
-            $this->assertSame(2, $exit);
-            $this->assertStringContainsString('Cannot read source file: ' . $path, $stderr);
-        } finally {
-            unlink($path);
-        }
+    /** @return iterable<string, array{list<string>}> */
+    public static function correctFences(): iterable
+    {
+        $connection = 'use CrazyGoat\\RabbitStream\\Client\\Connection;';
+        yield 'declared Message' => [[
+            'class Message { public function __construct(public string $text) {} }',
+            "new Message(text: 'a');",
+        ]];
+        yield 'declared Producer' => [[
+            'class Producer { public function __construct(private int $batch = 1) {} }',
+            'new Producer(batch: 2);',
+        ]];
+        yield 'name bound in another function' => [[
+            $connection,
+            'function a() { $c = Connection::create(); $c->close(); }',
+            'function b($items) { $c->whatever(); }',
+        ]];
+        yield 'name bound outside the function' => [[
+            $connection,
+            '$c = Connection::create();',
+            'function b() { $c->whatever(); }',
+            'class X { public function y(): void { $c->whatever(); } }',
+            '$f = function () { $c->whatever(); };',
+        ]];
+        yield 'name bound in a closure' => [[
+            $connection,
+            '$f = function () { $c = Connection::create(); };',
+            '$g = fn (Connection $d) => $d->close();',
+            '$c->whatever(); $d->whatever();',
+        ]];
+    }
+
+    /**
+     * @param list<string> $code
+     */
+    #[DataProvider('correctFences')]
+    public function testPassesCorrectFence(array $code): void
+    {
+        $this->assertPhpFencePasses($code);
+    }
+
+    public function testSharesVariablesWithClosureUseAndArrowFunction(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\\RabbitStream\\Client\\Connection;',
+                '$c = Connection::create();',
+                '$f = function () use ($c) { $c->first(); };',
+                '$g = fn () => $c->second();',
+            ],
+            'Connection::first()',
+            'Connection::second()'
+        );
+    }
+
+    public function testIndexBeforeAssignmentIsNotDestructuring(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\\RabbitStream\\Client\\Connection;',
+                '$c = Connection::create();',
+                '$map[$c->close()] = 1;',
+                '$c->nope();',
+            ],
+            'guide/example.md:5: unknown method'
+        );
+    }
+
+    public function testClassWithMagicCallAcceptsEveryMethod(): void
+    {
+        require_once dirname(__DIR__, 2) . '/bin/lib/DocsFenceChecker.php';
+        $magic = new class {
+            /** @param array<mixed> $arguments */
+            public function __call(string $name, array $arguments): mixed
+            {
+                return $this->hidden();
+            }
+
+            private function hidden(): null
+            {
+                return null;
+            }
+        };
+
+        $checker = new DocsFenceChecker(
+            '$m = new Magic(); $m->anything(); $m->hidden(); Magic::nope();',
+            1,
+            'page.md',
+            ['magic' => $magic::class],
+            [],
+            [$magic::class],
+            'CrazyGoat\\RabbitStream'
+        );
+
+        $errors = $checker->check();
+
+        $this->assertCount(1, $errors, implode("\n", $errors));
+        $this->assertStringContainsString('::nope()', $errors[0]);
+    }
+
+    private function composerFile(): string
+    {
+        return dirname(__DIR__, 2) . '/composer.json';
     }
 
     /** @param list<string> $code */
@@ -581,12 +676,15 @@ class CheckDocsSymbolsTest extends TestCase
     }
 
     /** @return array{int, string, string} */
-    private function runGate(string $docs, ?string $composer = null): array
+    private function runGate(string $docs, ?string $composer = null, ?string $project = null): array
     {
         $script = dirname(__DIR__, 2) . '/bin/check-docs-symbols.php';
         $command = [PHP_BINARY, $script, $docs];
         if ($composer !== null) {
             $command[] = $composer;
+        }
+        if ($project !== null) {
+            $command[] = $project;
         }
         $process = proc_open(
             $command,

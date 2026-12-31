@@ -90,6 +90,25 @@ class CheckApiReferenceTest extends TestCase
         $this->assertStringNotContainsString('Warning', $stderr);
     }
 
+    public function testFailsWhenSubdirectoryCannotBeRead(): void
+    {
+        $path = $this->docs . '/sub';
+        mkdir($path, 0);
+
+        try {
+            if (is_readable($path)) {
+                $this->markTestSkipped('File permissions are not enforced (running as root?)');
+            }
+
+            [$exit, , $stderr] = $this->runGate();
+
+            $this->assertSame(2, $exit, $stderr);
+            $this->assertStringContainsString('Cannot read API reference directory', $stderr);
+        } finally {
+            rmdir($path);
+        }
+    }
+
     private function append(string $page, string $text): void
     {
         file_put_contents($this->docs . '/' . $page, $text, FILE_APPEND);

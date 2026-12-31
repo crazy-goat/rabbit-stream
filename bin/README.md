@@ -143,6 +143,7 @@ only fence contents can be ignored.
 php bin/check-docs-symbols.php                  # docs/en and the repository composer.json
 php bin/check-docs-symbols.php path/to/docs     # another docs root
 php bin/check-docs-symbols.php docs custom.json # another composer file
+php bin/check-docs-symbols.php docs custom.json path/to/root # any root with src/
 ```
 
 Exit codes: `0` no error found, `1` a documentation error, `2` usage, composer-config or

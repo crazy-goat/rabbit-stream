@@ -54,19 +54,24 @@ if (!is_dir($docsRoot)) {
 }
 
 $errors = [];
-$pages = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($docsRoot, FilesystemIterator::SKIP_DOTS));
-foreach ($pages as $file) {
-    if (!$file instanceof SplFileInfo || $file->getExtension() !== 'md') {
-        continue;
+try {
+    $pages = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($docsRoot, FilesystemIterator::SKIP_DOTS));
+    foreach ($pages as $file) {
+        if (!$file instanceof SplFileInfo || $file->getExtension() !== 'md') {
+            continue;
+        }
+        $page = ltrim(substr($file->getPathname(), strlen($docsRoot)), DIRECTORY_SEPARATOR);
+        if (!isset($classes[$page]) && !in_array($page, $nonClassPages, true)) {
+            $errors[] = sprintf(
+                '%s: page is not mapped to a class; add it to $classes or $nonClassPages in '
+                . 'bin/check-api-reference.php',
+                $page
+            );
+        }
     }
-    $page = ltrim(substr($file->getPathname(), strlen($docsRoot)), DIRECTORY_SEPARATOR);
-    if (!isset($classes[$page]) && !in_array($page, $nonClassPages, true)) {
-        $errors[] = sprintf(
-            '%s: page is not mapped to a class; add it to $classes or $nonClassPages in '
-            . 'bin/check-api-reference.php',
-            $page
-        );
-    }
+} catch (UnexpectedValueException $exception) {
+    fwrite(STDERR, "Cannot read API reference directory: {$exception->getMessage()}\n");
+    exit(2);
 }
 
 foreach ($classes as $page => $className) {
@@ -166,5 +171,5 @@ if ($errors !== []) {
     exit(1);
 }
 
-echo "All public methods on mapped classes are documented in their API reference pages.\n";
+echo "The API reference pages and the public methods of their classes agree.\n";
 exit(0);
