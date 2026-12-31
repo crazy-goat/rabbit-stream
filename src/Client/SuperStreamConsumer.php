@@ -286,10 +286,26 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      * @throws InvalidArgumentException If an Unsubscribe or auto-commit StoreOffset frame
      *                                  exceeds the negotiated outgoing frame size.
      */
+    // public function close(): void
+    // {
+    //     foreach ($this->consumers as $consumer) {
+    //         $consumer->close();
+    //     }
+    // }
     public function close(): void
     {
+        $firstException = null;
+
         foreach ($this->consumers as $consumer) {
-            $consumer->close();
+            try {
+                $consumer->close();
+            } catch (\Throwable $exception) {
+                $firstException ??= $exception;
+            }
+        }
+
+        if ($firstException !== null) {
+            throw $firstException;
         }
     }
 }
