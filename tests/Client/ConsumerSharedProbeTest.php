@@ -37,6 +37,7 @@ class ConsumerSharedProbeTest extends TestCase
     private array $statsRequests = [];
     /** @var list<array<string, int>|ResponseCodeEnum> Replies; the last one repeats. */
     private array $replies = [self::HEALTHY];
+    private int $lastSubscriptionId = 0;
     /** Runs once, while the first StreamStats request waits for its reply. */
     private ?\Closure $duringProbe = null;
 
@@ -76,6 +77,7 @@ class ConsumerSharedProbeTest extends TestCase
         $consumers = $this->consumers('a', 3);
 
         $this->metadataUpdate('a');
+        $this->assertTrue($withoutProgress->isSubscriptionLost());
         // The stream grew past every offset before the consumers re-subscribe.
         foreach ([$withoutProgress, ...$consumers] as $consumer) {
             $this->assertTrue($consumer->resubscribeIfLost());
@@ -178,7 +180,7 @@ class ConsumerSharedProbeTest extends TestCase
 
         $consumers = [];
         for ($i = 0; $i < $count; $i++) {
-            $consumer = new Consumer($connection, $stream, $i + 1, OffsetSpec::first());
+            $consumer = new Consumer($connection, $stream, ++$this->lastSubscriptionId, OffsetSpec::first());
             if ($lastOffset !== null) {
                 (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
                 (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);

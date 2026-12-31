@@ -789,7 +789,7 @@ before the first read starts from the initial `OffsetSpec` again, and auto-commi
 does not store the old offset on the new stream.
 
 `isSubscriptionLost()` reports whether the subscription is currently down, and
-`resubscribeIfLost()` attempts one re-subscribe immediately (returning `false`
+`resubscribeIfLost()` attempts one re-subscribe when it is due (returning `false` without a request during the back-off,
 when the stream is still gone, or when its statistics are not settled after a
 leader election). Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
