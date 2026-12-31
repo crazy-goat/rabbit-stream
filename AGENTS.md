@@ -31,6 +31,9 @@ composer test
 # OR
 composer test:unit
 
+# `composer test` and `composer test:unit` turn Xdebug off, because Xdebug 3.5.0 can crash
+# in this suite. To debug a test, run ./vendor/bin/phpunit directly.
+
 # Run E2E tests (requires RabbitMQ — use the script below)
 ./run-e2e.sh
 

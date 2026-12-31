@@ -97,8 +97,9 @@ The result is a plain string, like the result for a `char`, a `symbol` or a
 message contract which fields are decimals. A decimal is not accepted as the
 value of a Data section.
 
-`(float) $value` gives an approximate number for a finite value. It does **not**
-work for the special values: `(float) "Infinity"` and `(float) "NaN"` are `0.0`.
+`(float) $value` gives an approximate number. A finite value outside the range of a
+PHP float (possible with `decimal64` and `decimal128`) becomes `INF` or `0.0`. The cast
+does **not** work for the special values: `(float) "Infinity"` and `(float) "NaN"` are `0.0`.
 For exact arithmetic, pass the string to a decimal library such as `ext-bcmath`
 (which does not accept the `E` notation) or `brick/math`.
 

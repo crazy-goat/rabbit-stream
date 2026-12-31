@@ -49,8 +49,14 @@
             "php-cs-fixer fix",
             "phpcbf --standard=phpcs.xml.dist || true"
         ],
-        "test": "phpunit",
-        "test:unit": "phpunit --testsuite unit",
+        "test": [
+            "@putenv XDEBUG_MODE=off",
+            "phpunit"
+        ],
+        "test:unit": [
+            "@putenv XDEBUG_MODE=off",
+            "phpunit --testsuite unit"
+        ],
         "test:e2e": "phpunit --testsuite e2e",
         "test:suite-coverage": "php bin/check-test-suites.php",
         "rector": "rector process --dry-run",
