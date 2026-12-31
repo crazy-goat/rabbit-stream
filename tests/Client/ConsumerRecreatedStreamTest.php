@@ -405,7 +405,9 @@ class ConsumerRecreatedStreamTest extends TestCase
 
     public function testADemotionDuringTheRestartDoesNotStoreTheOldOffset(): void
     {
-        // The broker may push ConsumerUpdate before the SubscribeResponse.
+        // The broker sends the ConsumerUpdate of the new subscription after the
+        // SubscribeResponse (handle_subscription/5). The test dispatches it inside the
+        // request, the earliest possible point: the old position is already forgotten there.
         [$consumer, $metadataHandler] = $this->consumerWithReplies(
             new RecordingLogger(),
             [-1],

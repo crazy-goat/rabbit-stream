@@ -490,8 +490,8 @@ class Consumer implements ConsumerInterface
             function (OffsetSpec $offset, bool $streamRecreated): void {
                 if ($streamRecreated) {
                     // The position belongs to the old stream. Forget it before the
-                    // Subscribe: a ConsumerUpdate that arrives while waiting for the
-                    // reply, a later resume and close() must not use it.
+                    // Subscribe: the ConsumerUpdate of the new subscription, a later
+                    // resume and close() must not use it, also when the Subscribe fails.
                     $this->hasProcessedMessage = false;
                     $this->lastOffset = 0;
                     $this->messagesProcessed = 0;
@@ -605,8 +605,10 @@ class Consumer implements ConsumerInterface
     private function subscribe(): void
     {
         if ($this->singleActiveConsumer) {
-            // Registered before the subscribe request is sent: the broker may push
-            // ConsumerUpdate before or immediately after the SubscribeResponse.
+            // Registered before the subscribe request is sent: simple, and the handler is
+            // there whenever the ConsumerUpdate is read. The broker sends the
+            // SubscribeResponse before any Deliver or ConsumerUpdate of the new
+            // subscription (rabbit_stream_reader.erl, handle_subscription/5).
             $this->connection->registerConsumerUpdateHandler(
                 $this->subscriptionId,
                 fn(ConsumerUpdateResponseV1 $query): ?OffsetSpec => $this->defaultConsumerUpdateHandler($query)
@@ -668,6 +670,15 @@ class Consumer implements ConsumerInterface
                 // sends again, so the chunk is dropped unparsed: it adds no message to the
                 // buffer, does not change the resume-offset filter, and a corrupt stale
                 // chunk does not throw (#993).
+                //
+                // This depends on the broker's order: it sends the SubscribeResponse before
+                // any Deliver or ConsumerUpdate of the new subscription
+                // (rabbit_stream_reader.erl, handle_subscription/5). The lost flag is cleared
+                // only after the re-subscribe request() returns.
+                //
+                // Known exception (#1270): when a ConsumerUpdate handler of another subscription
+                // makes a nested request() during the re-subscribe, that request can read the
+                // SubscribeResponse and then the first live chunk. The chunk is dropped here.
                 if ($this->subscription->isLost()) {
                     return;
                 }
@@ -779,14 +790,21 @@ class Consumer implements ConsumerInterface
     {
         $this->setDeliveryOffsetFilter($offset);
 
-        // Set before sending the subscribe request: a Deliver frame (and thus the
-        // deliver callback, which decrements creditsInFlight) can arrive while we
-        // are still waiting for the SubscribeResponse below.
+        // The broker sends the SubscribeResponse before any Deliver or ConsumerUpdate of
+        // the new subscription (rabbit_stream_reader.erl, handle_subscription/5). So a
+        // Deliver that the request() below reads belongs to an earlier subscription, and
+        // during a re-subscribe the deliver callback drops it (#993). The exception is a
+        // nested request(), see the deliver callback (#1270). Apart from that case, nothing
+        // needs this value before the reply. If the request fails without a broker answer,
+        // the value is not used: a lost subscription sends no Credit, and the next attempt
+        // sets it again.
         $this->creditsInFlight = $this->initialCredit;
 
-        // request() correlates the reply: with single-active-consumer the broker
-        // may push ConsumerUpdate before the SubscribeResponse, and the handler's
-        // nested queryOffset() must not swallow our response.
+        // request() correlates the reply. The ConsumerUpdate of this subscription comes
+        // after the SubscribeResponse (handle_subscription/5), but other server-push
+        // frames can come inside this read, for example a ConsumerUpdate for another
+        // subscription on the same connection, whose handler calls the nested
+        // queryOffset(). Both round trips must get their own reply.
         $this->awaitingSubscribeResponse = true;
         try {
             $this->connection->request(
