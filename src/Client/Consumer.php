@@ -355,8 +355,9 @@ class Consumer implements ConsumerInterface
      * still missing/unavailable and the next attempt is scheduled (back-off).
      *
      * @return bool True when the subscription is live again (or was never lost),
-     *                            false when the stream is still unavailable and a
-     *                            retry has been scheduled.
+     *                            false when the stream is still unavailable, or its
+     *                            statistics are not settled after a leader election,
+     *                            and a retry has been scheduled.
      * @throws ProtocolException If the broker rejects the re-subscribe with any
      *                            error other than STREAM_NOT_EXIST / STREAM_NOT_AVAILABLE.
      * @throws UnexpectedResponseException If the StreamStats reply used to pick the
@@ -379,7 +380,12 @@ class Consumer implements ConsumerInterface
         }
 
         try {
-            $this->sendSubscribe($this->resumeOffset());
+            $resume = $this->resumeOffset();
+            if (!$resume instanceof OffsetSpec) {
+                $this->scheduleResubscribeRetry();
+                return false;
+            }
+            $this->sendSubscribe($resume);
         } catch (ProtocolException $e) {
             $retryable = in_array(
                 $e->getResponseCode(),
@@ -389,8 +395,7 @@ class Consumer implements ConsumerInterface
             if (!$retryable) {
                 throw $e;
             }
-            $this->nextResubscribeAt = microtime(true) + $this->resubscribeBackoff;
-            $this->resubscribeBackoff = min($this->resubscribeBackoff * 2, self::RESUBSCRIBE_MAX_BACKOFF);
+            $this->scheduleResubscribeRetry();
             return false;
         }
 
@@ -404,20 +409,47 @@ class Consumer implements ConsumerInterface
         return true;
     }
 
+    private function scheduleResubscribeRetry(): void
+    {
+        $this->nextResubscribeAt = microtime(true) + $this->resubscribeBackoff;
+        $this->resubscribeBackoff = min($this->resubscribeBackoff * 2, self::RESUBSCRIBE_MAX_BACKOFF);
+    }
+
     /**
-     * Where to resume after the broker dropped the subscription.
+     * Where to resume after the broker dropped the subscription, or null when
+     * the stream statistics do not tell yet and the caller must retry.
      *
-     * If the stream was merely unavailable for a moment (leader move) we
-     * continue right after the last message we processed. If it was deleted
-     * and recreated its offsets start over: continuing at our old offset would
-     * silently wait until the new stream grows past it, so we fall back to the
-     * initial OffsetSpec. StreamStats' `committed_offset` is the last committed
-     * message offset and distinguishes a recreated stream from a leader move.
-     * `committed_chunk_id` is only the first message offset in the last committed
-     * chunk, so it can be lower than lastOffset during normal consumption and
-     * must not be used for this comparison.
+     * A leader move keeps the stream's data, so continuing right after the last
+     * processed message is correct. A deleted and recreated stream starts its
+     * offsets over, so the consumer falls back to its initial OffsetSpec and
+     * forgets its position in the old stream.
+     *
+     * StreamStats has no field that identifies a stream across a recreate, so
+     * the evidence is the stream's content:
+     *
+     * - `committed_offset` >= lastOffset: the data is there, resume after it.
+     * - The commit position is not settled: retry. It is not stored on disk, so
+     *   after a leader election a replicated stream reports `committed_offset`
+     *   and `committed_chunk_id` -1 until a quorum has confirmed the log again
+     *   (5-160 ms on RabbitMQ 4), and it can then rise in steps. The log itself
+     *   is known at once: `last_chunk_id` is >= 0, or >= lastOffset.
+     * - Otherwise the stream is shorter than what was consumed: recreated.
+     *
+     * The last rule can be wrong on a healthy stream when `committed_offset` is
+     * >= 0 but still rising and lastOffset is inside the last chunk, or when the
+     * answering node is a new or lagging replica. A restart is the smaller harm
+     * there: it delivers messages again, while a missed recreate skips messages.
+     *
+     * A recreated stream that already grew past lastOffset looks like a healthy
+     * stream. It resumes at lastOffset + 1 and can skip messages.
+     *
+     * Brokers before RabbitMQ 4.3 do not report `committed_offset`, and a replica
+     * that follows an older leader during a rolling upgrade reports it as -1 next
+     * to a valid `committed_chunk_id`. Both resume after lastOffset.
+     * `committed_chunk_id` is only the first offset of the last committed chunk,
+     * so it can be lower than lastOffset and cannot replace the comparison.
      */
-    private function resumeOffset(): OffsetSpec
+    private function resumeOffset(): ?OffsetSpec
     {
         if (!$this->hasProcessedMessage) {
             return $this->offset;
@@ -426,14 +458,28 @@ class Consumer implements ConsumerInterface
         if (!$response instanceof StreamStatsResponseV1) {
             throw UnexpectedResponseException::create(StreamStatsResponseV1::class, $response);
         }
+        $stats = [];
         foreach ($response->getStats() as $stat) {
-            if ($stat->getKey() === 'committed_offset') {
-                return $stat->getValue() < $this->lastOffset
-                    ? $this->offset
-                    : OffsetSpec::offset($this->lastOffset + 1);
-            }
+            $stats[$stat->getKey()] = $stat->getValue();
         }
-        return OffsetSpec::offset($this->lastOffset + 1);
+        $committedOffset = $stats['committed_offset'] ?? null;
+        if ($committedOffset === -1 && ($stats['committed_chunk_id'] ?? -1) >= 0) {
+            $committedOffset = null;
+        }
+        if ($committedOffset === null || $committedOffset >= $this->lastOffset) {
+            return OffsetSpec::offset($this->lastOffset + 1);
+        }
+        // Without last_chunk_id (no known broker) the log counts as committed.
+        $lastChunkId = $stats['last_chunk_id'] ?? $committedOffset;
+        if ($lastChunkId >= $this->lastOffset || ($committedOffset < 0 && $lastChunkId >= 0)) {
+            return null;
+        }
+        // The position belongs to the old stream. Forget it before the Subscribe:
+        // a retried resume, a later loss, auto-commit and close() must not use it.
+        $this->hasProcessedMessage = false;
+        $this->lastOffset = 0;
+        $this->messagesProcessed = 0;
+        return $this->offset;
     }
 
     /** @return array<string, string> */
