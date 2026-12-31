@@ -49,8 +49,8 @@ class MessageContentTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 5;
-        while ($received === [] && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while ($received === [] && microtime(true) < $deadline) {
             $received = $consumer->read(timeout: 0.5);
         }
 
@@ -123,8 +123,8 @@ class MessageContentTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 4 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 4 && microtime(true) < $deadline) {
             $msgs = $consumer->read(timeout: 0.5);
             foreach ($msgs as $msg) {
                 $received[] = $msg;

@@ -35,8 +35,8 @@ class ConnectionNameE2ETest extends E2ETestCase
     private function managementApiSeesConnectionName(string $name): bool
     {
         $url = sprintf('http://%s:%d/api/connections', self::$host, self::$managementPort);
-        $deadline = time() + 10;
-        while (time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while (microtime(true) < $deadline) {
             $data = $this->curlGet($url);
             if ($data !== null) {
                 $connections = json_decode($data, true);

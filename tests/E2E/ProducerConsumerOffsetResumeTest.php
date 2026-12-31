@@ -53,8 +53,8 @@ class ProducerConsumerOffsetResumeTest extends E2ETestCase
         );
 
         $received1 = [];
-        $deadline = time() + 10;
-        while (count($received1) < 5 && time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while (count($received1) < 5 && microtime(true) < $deadline) {
             $message = $consumer1->readOne(timeout: 0.5);
             if ($message instanceof Message) {
                 $received1[] = $message;
@@ -81,9 +81,9 @@ class ProducerConsumerOffsetResumeTest extends E2ETestCase
         );
 
         $received2 = [];
-        $deadline = time() + 10;
+        $deadline = microtime(true) + 10;
 
-        while (count($received2) < 5 && time() < $deadline) {
+        while (count($received2) < 5 && microtime(true) < $deadline) {
             $message = $consumer2->readOne(timeout: 0.5);
             if ($message instanceof Message) {
                 $received2[] = $message;
