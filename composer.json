@@ -25,7 +25,10 @@
         "psr/log": "^1.0 || ^2.0 || ^3.0"
     },
     "suggest": {
-        "ext-zlib": "Needed to read and publish gzip-compressed sub-batches (codec 1)"
+        "ext-zlib": "Needed to read and publish gzip-compressed sub-batches (codec 1)",
+        "ext-lz4": "Needed to read LZ4-compressed sub-batches (codec 3)",
+        "ext-snappy": "Needed to read snappy-compressed sub-batches (codec 2)",
+        "ext-zstd": "0.15.0 or later, needed to read zstd-compressed sub-batches (codec 4)"
     },
     "require-dev": {
         "ext-sockets": "*",

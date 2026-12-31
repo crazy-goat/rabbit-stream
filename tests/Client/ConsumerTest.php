@@ -1335,7 +1335,7 @@ class ConsumerTest extends TestCase
         $chunk = $this->buildOneEntryChunk('first');
         $data = substr($chunk, 48);
         $inner = pack('N', 4) . 'test';
-        $data .= pack('C', 0x80 | (2 << 4)); // snappy-compressed sub-batch (not decoded)
+        $data .= pack('C', 0x80 | (5 << 4)); // sub-batch with an undefined codec
         $data .= pack('n', 1);
         $data .= pack('N', strlen($inner));
         $data .= pack('N', strlen($inner));
@@ -1358,7 +1358,7 @@ class ConsumerTest extends TestCase
             $deliver($this->deliverOf($chunk));
             self::fail('Expected a compressed sub-batch to be rejected');
         } catch (DeserializationException $exception) {
-            $this->assertStringContainsString('Unsupported sub-batch codec 2 (SNAPPY)', $exception->getMessage());
+            $this->assertStringContainsString('Unsupported sub-batch codec 5 (UNKNOWN)', $exception->getMessage());
         }
 
         $this->assertFalse($consumer->hasUnread(), 'A failed chunk must not expose its successfully parsed prefix');

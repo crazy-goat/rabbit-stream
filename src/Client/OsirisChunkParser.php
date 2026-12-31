@@ -7,6 +7,9 @@ namespace CrazyGoat\RabbitStream\Client;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
+use CrazyGoat\RabbitStream\Internal\Compression\Lz4FrameDecoder;
+use CrazyGoat\RabbitStream\Internal\Compression\SnappyFramedDecoder;
+use CrazyGoat\RabbitStream\Internal\Compression\ZstdFrameDecoder;
 use CrazyGoat\RabbitStream\Internal\OsirisChunkBounds;
 
 /**
@@ -46,13 +49,14 @@ use CrazyGoat\RabbitStream\Internal\OsirisChunkBounds;
  *   Sub-batch entry: 1-byte header (bit 7 = 1, codec in bits 6-4) + numRecords (uint16)
  *                    + uncompressedSize (uint32) + compressedSize (uint32) + sub-batch data
  *
- * Sub-batch codecs: 0 (NONE) and 1 (GZIP, RFC 1952 gzip stream) are decoded. Codecs 2 to 7
- * (SNAPPY, LZ4, ZSTD, and reserved values) throw DeserializationException. A gzip sub-batch
- * must inflate to exactly its declared uncompressedSize, and the inflate stops at that size
- * (issue #399). The declared uncompressedSize values of all gzip sub-batches in one chunk
- * total at most $maxUncompressedChunkSize bytes (default 32 MiB, 33 554 432). The parser
- * checks this total before it inflates a sub-batch, so one chunk cannot make it inflate
- * more than that budget. Decoding gzip needs the ext-zlib extension.
+ * Sub-batch codecs: 0 (NONE), 1 (GZIP, RFC 1952 gzip stream), 2 (SNAPPY framing format),
+ * 3 (LZ4 frame) and 4 (ZSTD frame) are decoded; codecs 5 to 7 are not defined and throw
+ * DeserializationException. A compressed sub-batch must hold exactly its declared
+ * uncompressedSize, and decoding stops at about that size (issue #399). The declared
+ * uncompressedSize values of all compressed sub-batches in one chunk total at most
+ * $maxUncompressedChunkSize bytes (default 32 MiB, 33 554 432). The parser checks this total
+ * before it decompresses a sub-batch. Each codec needs its PHP extension: zlib, snappy,
+ * lz4, or zstd (0.15.0 or later).
  *
  * @see https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_stream/docs/PROTOCOL.adoc
  * @see https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/osiris/src/osiris_log.erl
@@ -67,6 +71,9 @@ class OsirisChunkParser
      */
     private const CODEC_NONE = 0;
     private const CODEC_GZIP = 1;
+    private const CODEC_SNAPPY = 2;
+    private const CODEC_LZ4 = 3;
+    private const CODEC_ZSTD = 4;
     private const CODEC_NAMES = ['NONE', 'GZIP', 'SNAPPY', 'LZ4', 'ZSTD'];
 
     /**
@@ -194,8 +201,8 @@ class OsirisChunkParser
      * every entry it saves one ChunkEntry object, one payload copy, plus the extra
      * indirection of AmqpMessageDecoder::decode() per message.
      *
-     * The views share $chunkBytes, except for the records of a gzip sub-batch. Those
-     * records are views into the inflated buffer that the sub-batch owns, so their
+     * The views share $chunkBytes, except for the records of a compressed sub-batch. Those
+     * records are views into the decompressed buffer that the sub-batch owns, so their
      * Messages share that buffer instead of $chunkBytes.
      *
      * @param int $maxEntriesPerChunk See parse().
@@ -309,13 +316,14 @@ class OsirisChunkParser
                 // substr() removed above, it is proportional to real message bytes.
                 $subBatchData = OsirisChunkBounds::readBytesAt($chunkBytes, $dataEnd, $pos, $compressedSize);
 
-                if ($codec === self::CODEC_GZIP) {
+                if ($codec !== self::CODEC_NONE) {
                     $declaredUncompressedTotal = self::reserveUncompressedBudget(
+                        $codec,
                         $declaredUncompressedTotal,
                         $uncompressedSize,
                         $maxUncompressedChunkSize
                     );
-                    $subBatchData = self::decompressGzip($subBatchData, $uncompressedSize);
+                    $subBatchData = self::decompress($codec, $subBatchData, $uncompressedSize);
                 }
 
                 $subLen = strlen($subBatchData);
@@ -474,8 +482,8 @@ class OsirisChunkParser
      * entry's bytes are ever substr()-copied out of its buffer here, plain entries and
      * sub-batch inner entries alike (unlike parseRaw(), which still substr()s the
      * sub-batch payload since ChunkEntry needs real strings). The buffer is $chunkBytes,
-     * except for a gzip sub-batch: its inflated records are yielded as views into the
-     * inflated buffer. This is what lets parseMessages() build one Message per entry
+     * except for a compressed sub-batch: its records are yielded as views into the
+     * decompressed buffer. This is what lets parseMessages() build one Message per entry
      * that shares a buffer instead of copying its own payload out of it.
      *
      * @param int $maxEntriesPerChunk See parse().
@@ -537,15 +545,17 @@ class OsirisChunkParser
                 // loop uses its own cursor, $subPos, over $subBuffer up to $subEnd.
                 $subBatchStart = OsirisChunkBounds::checkBytesAt($dataEnd, $pos, $compressedSize);
 
-                if ($codec === self::CODEC_GZIP) {
-                    // The inflated records are not in $chunkBytes, so they form their own
+                if ($codec !== self::CODEC_NONE) {
+                    // The decompressed records are not in $chunkBytes, so they form their own
                     // buffer. The inner entries are views into that buffer.
                     $declaredUncompressedTotal = self::reserveUncompressedBudget(
+                        $codec,
                         $declaredUncompressedTotal,
                         $uncompressedSize,
                         $maxUncompressedChunkSize
                     );
-                    $subBuffer = self::decompressGzip(
+                    $subBuffer = self::decompress(
+                        $codec,
                         substr($chunkBytes, $subBatchStart, $compressedSize),
                         $uncompressedSize
                     );
@@ -580,8 +590,8 @@ class OsirisChunkParser
 
     /**
      * Adds the declared uncompressedSize of one compressed sub-batch to the total of its
-     * chunk and returns the new total. Call it before the inflate, so a sub-batch that
-     * goes over the budget is rejected without inflating it.
+     * chunk and returns the new total. Call it before the decompression, so a sub-batch that
+     * goes over the budget is rejected without decompressing it.
      *
      * @param int $declaredTotal Sum of the uncompressedSize values of the earlier compressed
      *                           sub-batches of the same chunk.
@@ -589,6 +599,7 @@ class OsirisChunkParser
      * @throws DeserializationException If the new total is above $maxUncompressedChunkSize.
      */
     private static function reserveUncompressedBudget(
+        int $codec,
         int $declaredTotal,
         int $uncompressedSize,
         int $maxUncompressedChunkSize
@@ -596,9 +607,10 @@ class OsirisChunkParser
         $newTotal = $declaredTotal + $uncompressedSize;
         if ($newTotal > $maxUncompressedChunkSize) {
             throw new DeserializationException(sprintf(
-                'GZIP sub-batch declares uncompressedSize %d; the chunk total of declared GZIP sizes ' .
+                '%s sub-batch declares uncompressedSize %d; the chunk total of declared compressed sizes ' .
                 'would be %d, above the per-chunk budget of %d bytes (raise maxUncompressedChunkSize ' .
                 'to accept this chunk)',
+                self::CODEC_NAMES[$codec],
                 $uncompressedSize,
                 $newTotal,
                 $maxUncompressedChunkSize
@@ -616,21 +628,39 @@ class OsirisChunkParser
     }
 
     /**
-     * Accepts only the codecs this parser decodes: NONE and GZIP.
+     * Accepts only the codecs this parser decodes: 0 (NONE) to 4 (ZSTD).
      *
-     * @throws DeserializationException For every other codec value (2 to 7).
+     * @throws DeserializationException For every other codec value (5 to 7).
      */
     private static function assertSupportedCodec(int $codec): void
     {
-        if ($codec === self::CODEC_NONE || $codec === self::CODEC_GZIP) {
+        if ($codec <= self::CODEC_ZSTD) {
             return;
         }
 
         throw new DeserializationException(sprintf(
-            'Unsupported sub-batch codec %d (%s): only NONE (0) and GZIP (1) are supported',
-            $codec,
-            self::CODEC_NAMES[$codec] ?? 'UNKNOWN'
+            'Unsupported sub-batch codec %d (UNKNOWN): only NONE (0), GZIP (1), SNAPPY (2), LZ4 (3) ' .
+            'and ZSTD (4) are supported',
+            $codec
         ));
+    }
+
+    /**
+     * Decompresses the body of a compressed sub-batch to exactly $uncompressedSize bytes.
+     * The caller has checked $uncompressedSize against the chunk budget.
+     *
+     * @throws DeserializationException If the extension is missing, the body is corrupt,
+     *                                  or it does not hold $uncompressedSize bytes.
+     */
+    private static function decompress(int $codec, string $compressed, int $uncompressedSize): string
+    {
+        return match ($codec) {
+            self::CODEC_GZIP => self::decompressGzip($compressed, $uncompressedSize),
+            self::CODEC_SNAPPY => SnappyFramedDecoder::create()->decode($compressed, $uncompressedSize),
+            self::CODEC_LZ4 => Lz4FrameDecoder::create()->decode($compressed, $uncompressedSize),
+            self::CODEC_ZSTD => ZstdFrameDecoder::create()->decode($compressed, $uncompressedSize),
+            default => throw new DeserializationException(sprintf('Unsupported sub-batch codec %d', $codec)),
+        };
     }
 
     /**
