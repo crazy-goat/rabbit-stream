@@ -675,10 +675,10 @@ class Consumer implements ConsumerInterface
                 // any Deliver or ConsumerUpdate of the new subscription
                 // (rabbit_stream_reader.erl, handle_subscription/5). The lost flag is cleared
                 // only after the re-subscribe request() returns.
-//
-// Known exception (#1270): when a ConsumerUpdate handler of another subscription
-// makes a nested request() during the re-subscribe, that request can read the
-// SubscribeResponse and then the first live chunk. The chunk is dropped here.
+                //
+                // Known exception (#1270): when a ConsumerUpdate handler of another subscription
+                // makes a nested request() during the re-subscribe, that request can read the
+                // SubscribeResponse and then the first live chunk. The chunk is dropped here.
                 if ($this->subscription->isLost()) {
                     return;
                 }
