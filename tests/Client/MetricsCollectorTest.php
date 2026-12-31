@@ -675,9 +675,9 @@ final class MetricsCollectorTest extends TestCase
             public array $records = [];
 
             /** @param mixed[] $context */
-            public function log($level, string|\Stringable $message, array $context = []): void
+            public function log(mixed $level, mixed $message, array $context = []): void
             {
-                if ($level === 'error') {
+                if ($level === 'error' && is_string($message)) {
                     $this->records[] = "error {$message}";
                 }
             }
