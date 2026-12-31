@@ -174,15 +174,6 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
         }
     }
 
-    /**
-     * Block until some partition has a buffered message or $timeout elapses.
-     * Non-Deliver frames (ConsumerUpdate handovers, heartbeats, confirms) are
-     * dispatched but do not end the wait, so an empty read() means "nothing
-     * within $timeout" — see Consumer::waitForMessages().
-     *
-     * A due credit error ends the wait, unless the previous call threw one: then
-     * the other partitions get the whole timeout.
-     */
     private function anyIsResubscribing(): bool
     {
         foreach ($this->consumers as $consumer) {
@@ -193,6 +184,15 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
         return false;
     }
 
+    /**
+     * Block until some partition has a buffered message or $timeout elapses.
+     * Non-Deliver frames (ConsumerUpdate handovers, heartbeats, confirms) are
+     * dispatched but do not end the wait, so an empty read() means "nothing
+     * within $timeout" — see Consumer::waitForMessages().
+     *
+     * A due credit error ends the wait, unless the previous call threw one: then
+     * the other partitions get the whole timeout.
+     */
     private function waitForMessages(float $timeout): void
     {
         $deadline = microtime(true) + $timeout;
