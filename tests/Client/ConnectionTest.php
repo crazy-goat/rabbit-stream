@@ -1678,6 +1678,7 @@ class ConnectionTest extends TestCase
 
         $this->assertSame([], $this->consumersOf($connection));
     }
+
     public function testFactoriesPassTheUncompressedSizeLimitsOn(): void
     {
         $consumer = $this->createConnectionWithMock($this->mockForConsumers())
