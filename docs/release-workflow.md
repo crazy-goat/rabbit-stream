@@ -57,8 +57,9 @@ To accept an intended break:
 The check prints `WARNING stale allow-list entry` when an entry no longer matches a break.
 Remove that entry.
 
-Each release starts with an empty allow-list. Remove all entries in the release pull request,
-before the tag is created.
+Each release cycle starts with an empty allow-list. Keep the entries in the release pull
+request: until the new tag exists, the check compares with the previous release and fails
+without them. Remove all entries in a pull request right after the tag is pushed.
 
 Keep `api-breaks.txt` empty on the `1.x` and `2.0` lines. These lines take no API breaks. The
 `main` line can use the file for the next 2.x release.
@@ -78,7 +79,7 @@ In `CHANGELOG.md`:
 - Compare the sections of older releases with their tags. An entry that the tag does not have
   belongs to this release (`git show vA.B.C:CHANGELOG.md`).
 - Add a row to `docs/en/guide/upgrade-notes.md` for each entry of `api-breaks.txt` and for each
-  change of behaviour that can break an application. Do this before you empty `api-breaks.txt`.
+  change of behaviour that can break an application.
 - Bump the version in files that carry it (`composer.json` does not need it, but
   `package.json`, `version.go`, extension headers do). See `AGENTS.md`.
 
@@ -122,6 +123,7 @@ Make sure the next milestone `vX.Y.(Z+1)` (or the next minor) exists.
 
 ## 7. After the release
 
+- Empty `api-breaks.txt` in a pull request (see "Intended API breaks").
 - Check that install instructions work with the new version (Packagist, Go proxy, ...).
 - If something is wrong, do not move the tag. Fix forward with a patch release.
 
@@ -129,8 +131,9 @@ Make sure the next milestone `vX.Y.(Z+1)` (or the next minor) exists.
 
 - [ ] Milestone has no open issues, CI is green
 - [ ] CHANGELOG section `[X.Y.Z] - date` written, `[Unreleased]` is empty
-- [ ] Upgrade notes have a row for each incompatible change, then `api-breaks.txt` is empty
+- [ ] Upgrade notes have a row for each incompatible change
 - [ ] Release PR merged
 - [ ] Annotated tag `vX.Y.Z` pushed
 - [ ] GitHub Release exists with the CHANGELOG notes
+- [ ] `api-breaks.txt` emptied in a pull request after the tag
 - [ ] Milestone closed, next milestone exists

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-31
+
 ### Added (BREAKING)
 - **Connection: renew the credentials of an open connection (#1157)** — `Connection::renewCredentials(string $password, float $timeout = 10.0)` sends a new `SaslAuthenticate` (PLAIN, the original username), so an OAuth 2 token can be replaced before it expires (RabbitMQ 3.13.0 or later). A rejected password closes the socket and throws `AuthenticationException`. `Connection::create()` gains an appended optional `$credentialsProvider`, asked on every connect and reconnect. The new method is also on `ConnectionInterface` (both recorded in `api-breaks.txt`). The automatic reconnect no longer keeps the password where `var_dump()` of the connection shows it.
 - **Configurable limits for the uncompressed size of compressed data (#1069)** — the fixed 32 MiB limits are now options with the same default. `Consumer`, `createConsumer()` and `createSuperStreamConsumer()` gain an appended optional `$maxUncompressedChunkSize` (per chunk, also the last argument of `OsirisChunkParser::parse*()`); `Producer`, `createProducer()` and `createSuperStreamProducer()` gain `$maxUncompressedBatchSize` (per batch). A value below 1 throws `InvalidArgumentException`. A higher limit means more memory per chunk. Implementers of `ConnectionInterface` must add the parameters (recorded in `api-breaks.txt`). The error messages of both limits now name the option.
