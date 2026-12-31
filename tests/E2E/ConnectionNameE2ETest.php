@@ -26,7 +26,10 @@ class ConnectionNameE2ETest extends E2ETestCase
         );
 
         try {
-            $this->assertNotNull($this->findClientProperties($name));
+            $this->assertNotNull(
+                $this->findClientProperties($name),
+                'Could not find the connection in the management API'
+            );
         } finally {
             $connection->close();
         }
@@ -45,11 +48,11 @@ class ConnectionNameE2ETest extends E2ETestCase
         try {
             $properties = $this->findClientProperties($name);
             $this->assertNotNull($properties, 'Could not find the connection in the management API');
-            $this->assertSame('rabbit-stream', $properties['product'] ?? null);
+            $this->assertSame('rabbit-stream', $properties['product'] ?? null, 'client property "product"');
             $version = $properties['version'] ?? null;
-            $this->assertIsString($version);
-            $this->assertNotSame('', $version);
-            $this->assertSame('PHP ' . PHP_VERSION, $properties['platform'] ?? null);
+            $this->assertIsString($version, 'client property "version"');
+            $this->assertNotSame('', $version, 'client property "version" must not be empty');
+            $this->assertSame('PHP ' . PHP_VERSION, $properties['platform'] ?? null, 'client property "platform"');
         } finally {
             $connection->close();
         }
