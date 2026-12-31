@@ -33,9 +33,9 @@ for ($i = 0; $i < 1100; $i++) {
 $logger = new class extends AbstractLogger {
     public bool $polled = false;
 
-    public function log($level, \Stringable|string $message, array $context = []): void
+    public function log(mixed $level, mixed $message, array $context = []): void
     {
-        $this->polled = $this->polled || str_contains((string) $message, 'FD_SETSIZE');
+        $this->polled = $this->polled || (is_string($message) && str_contains($message, 'FD_SETSIZE'));
     }
 };
 

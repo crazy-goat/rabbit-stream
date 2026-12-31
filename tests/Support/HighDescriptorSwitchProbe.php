@@ -27,9 +27,9 @@ $logger = new class extends AbstractLogger {
     /** @var list<mixed> */
     public array $levels = [];
 
-    public function log($level, \Stringable|string $message, array $context = []): void
+    public function log(mixed $level, mixed $message, array $context = []): void
     {
-        if (str_contains((string) $message, 'FD_SETSIZE')) {
+        if (is_string($message) && str_contains($message, 'FD_SETSIZE')) {
             $this->levels[] = $level;
         }
     }
