@@ -565,6 +565,29 @@ does not treat it as recreated and keeps its resume position.
 
 Not part of the public API; do not call it from application code.
 
+### readBuffered()
+
+```php
+public function readBuffered(): ?Message
+```
+
+Returns the oldest buffered message without waiting, also when the broker
+rejected a credit grant. `SuperStreamConsumer` uses it to return the buffered
+messages of a partition before it throws the credit error.
+
+Not part of the public API; do not call it from application code.
+
+### getCreditError()
+
+```php
+public function getCreditError(): ?ProtocolException
+```
+
+The stored rejection of a credit grant, or `null`. `SuperStreamConsumer` uses it
+to report the error of a partition.
+
+Not part of the public API; do not call it from application code.
+
 ---
 
 ### getResubscribeCount()
