@@ -27,6 +27,8 @@ use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\Response\CreditResponseV1;
 use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
+use CrazyGoat\RabbitStream\Serializer\BinarySerializerInterface;
+use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
@@ -1108,6 +1110,72 @@ class StreamConnectionTest extends TestCase
 
         fclose($serverSocket);
         fclose($clientSocket);
+    }
+
+    public function testRequestSkipsResponseWithUnreadableCorrelationId(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        // PhpBinarySerializer rejects a payload under 8 bytes, so only a custom
+        // serializer that returns an object for it reaches the branch (#1029).
+        $shortResponse = new class {
+        };
+        $serializer = new class ($shortResponse) implements BinarySerializerInterface {
+            private readonly PhpBinarySerializer $inner;
+
+            public function __construct(private readonly object $shortResponse)
+            {
+                $this->inner = new PhpBinarySerializer();
+            }
+
+            public function serialize(object $request): string
+            {
+                return $this->inner->serialize($request);
+            }
+
+            public function deserialize(string $frame): object
+            {
+                return strlen($frame) < 8 ? $this->shortResponse : $this->inner->deserialize($frame);
+            }
+        };
+
+        $logger = new RecordingLogger();
+        $connection = new StreamConnection('127.0.0.1', 5552, $logger, $serializer);
+        $this->injectSocket($connection, $clientSocket);
+
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1));
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1) . pack('n', 1)));
+
+        $response = $connection->request(new CreateRequestV1('a'), 1.0);
+
+        $this->assertInstanceOf(CreateResponseV1::class, $response);
+        $this->assertSame(1, $response->getCorrelationId());
+        $this->assertSame(
+            ['Unsolicited response received while awaiting correlated reply'],
+            $logger->warningMessages()
+        );
+        $this->assertSame([['response' => $shortResponse::class]], $logger->warningContexts());
+
+        fclose($serverSocket);
+        fclose($clientSocket);
+    }
+
+    public function testRequestThrowsOnShortResponseWithDefaultSerializer(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1));
+
+        try {
+            $this->expectException(DeserializationException::class);
+            $connection->request(new CreateRequestV1('a'), 1.0);
+        } finally {
+            fclose($serverSocket);
+            fclose($clientSocket);
+        }
     }
 
     public function testReadMessageDispatchesCreditErrorBeforeReturningCorrelatedReply(): void
@@ -2635,6 +2703,98 @@ class StreamConnectionTest extends TestCase
         self::assertTrue($connection->isConnected());
 
         fclose($serverSocket);
+    }
+
+    public function testSlowFrameLongerThanSocketTimeoutIsReadWithHeartbeatsOn(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+        $connection->setHeartbeatInterval(5);
+        $connection->setSocketTimeout(1.0);
+        $now = microtime(true);
+        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+
+        // 14 chunks, 0.2 s apart: 2.6 s in total, but each gap is far below the
+        // socket timeout. The first gap splits the 4-byte length prefix.
+        $frame = $this->buildFrame(0x0003, 1, str_repeat('a', 32));
+        $pid = $this->forkSlowWriter($serverSocket, str_split($frame, 3), 0.2);
+
+        $start = microtime(true);
+        try {
+            $read = $connection->readFrame(6.0);
+        } finally {
+            pcntl_waitpid($pid, $status);
+        }
+
+        self::assertInstanceOf(ReadBuffer::class, $read);
+        self::assertSame(substr($frame, 4), $read->getRemainingBytes());
+        self::assertGreaterThan(2.0, microtime(true) - $start);
+        self::assertTrue($connection->isConnected());
+
+        fclose($serverSocket);
+    }
+
+    public function testSocketTimeoutBoundsSilenceMidFrameWithHeartbeatsOn(): void
+    {
+        // The last byte arrives at 0.8 s, so 1.0 s of silence ends at 1.8 s, long
+        // before two heartbeat intervals (10 s).
+        [$elapsed, $message] = $this->readFrameThatStopsAfterThreeChunks(heartbeatInterval: 5);
+
+        self::assertStringContainsString('1.0s without inbound data', $message);
+        self::assertGreaterThanOrEqual(1.7, $elapsed);
+        self::assertLessThan(4.0, $elapsed);
+    }
+
+    public function testSocketTimeoutBoundsTheWholeReadWithHeartbeatsOff(): void
+    {
+        // The chunks at 0.4 s and 0.8 s do not extend the 1.0 s budget.
+        [$elapsed, $message] = $this->readFrameThatStopsAfterThreeChunks(heartbeatInterval: 0);
+
+        self::assertStringContainsString('Read timed out after 1.0s with an incomplete frame', $message);
+        self::assertGreaterThanOrEqual(0.9, $elapsed);
+        self::assertLessThan(1.6, $elapsed);
+    }
+
+    /**
+     * Read a 64-byte frame with a socket timeout of 1.0 s from a peer that sends
+     * chunks at 0 s, 0.4 s and 0.8 s and then stops. The read must close the connection.
+     *
+     * @return array{float, string} Elapsed seconds and the exception message
+     */
+    private function readFrameThatStopsAfterThreeChunks(int $heartbeatInterval): array
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+        $connection->setHeartbeatInterval($heartbeatInterval);
+        $connection->setSocketTimeout(1.0);
+        $now = microtime(true);
+        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+
+        $chunks = [pack('N', 64) . pack('n', 0x0003), 'aaaa', 'aaaa'];
+        $pid = $this->forkSlowWriter($serverSocket, $chunks, 0.4);
+
+        $start = microtime(true);
+        try {
+            $connection->readFrame(8.0);
+            self::fail('A peer that stops mid-frame must close the connection');
+        } catch (ConnectionException $exception) {
+            $elapsed = microtime(true) - $start;
+        } finally {
+            pcntl_waitpid($pid, $status);
+        }
+
+        self::assertStringContainsString('incomplete frame (10 of 64 bytes)', $exception->getMessage());
+        self::assertFalse($connection->isConnected());
+
+        fclose($serverSocket);
+
+        return [$elapsed, $exception->getMessage()];
     }
 
     public function testOutboundHeartbeatIsSentDuringSlowMidFrameRead(): void

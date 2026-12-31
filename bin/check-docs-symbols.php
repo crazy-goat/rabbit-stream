@@ -341,6 +341,7 @@ $allowedUnqualifiedClasses = array_fill_keys([
     'JsonSerializer',
     'KeyValue',
     'Logger',
+    'LogicException',
     'LowLevelConnectionExample',
     'Message',
     'MetadataRequestV1',

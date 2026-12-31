@@ -289,7 +289,7 @@ Exception: Stream 'my-stream' does not exist
 
 **Solution:**
 - Create the stream first: `$connection->createStream('my-stream')`
-- Or check if it exists: `$connection->streamExists('my-stream')`
+- Or check the code that the broker reports: `$connection->streamStatus('my-stream')` returns `ResponseCodeEnum::STREAM_NOT_EXIST` for a missing stream
 
 ## Next Steps
 

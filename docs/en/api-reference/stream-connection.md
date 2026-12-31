@@ -32,7 +32,7 @@ public function __construct(
 | `$port` | `int` | `5552` | RabbitMQ Stream protocol port |
 | `$logger` | `LoggerInterface` | `NullLogger` | PSR-3 logger for debug output |
 | `$serializer` | `BinarySerializerInterface` | `PhpBinarySerializer` | Binary serializer for frame encoding |
-| `$socketTimeout` | `float` | `30.0` | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline. Must be > 0 |
+| `$socketTimeout` | `float` | `30.0` | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline. With heartbeats on, each received byte restarts the read deadline, so it limits the silence in the middle of a frame. With heartbeats off, it is the total budget for the read. See [setSocketTimeout()](#setsockettimeout). Must be > 0 |
 
 **Throws:**
 - `InvalidArgumentException` - If `$socketTimeout` is not positive
@@ -111,9 +111,17 @@ the negotiated heartbeat is retained: active library I/O sends an idle heartbeat
 once per interval and closes the connection after two intervals without inbound
 data. Inbound data is any byte received, so a slow frame that keeps arriving is
 not a silent peer. A read that waits in the middle of a frame also applies this
-rule, and it sends an idle heartbeat while it waits. The read still ends at
-`socketTimeout`. Heartbeats are not maintained while application code runs outside
-a library call. A negotiated interval of zero disables heartbeat handling.
+rule, and it sends an idle heartbeat while it waits. Each received byte also
+restarts the `socketTimeout` read deadline, so a stalled frame closes the
+connection after `socketTimeout` or two heartbeat intervals without a byte,
+whichever is shorter. Heartbeats are not maintained while application code runs outside
+a library call. A negotiated interval of zero disables heartbeat handling, and
+`socketTimeout` is then the total budget for the read (#1000).
+
+On a TLS connection only decrypted bytes count as received. PHP does not report
+the bytes of an incomplete TLS record (up to 16 KiB). A link that needs longer
+than `socketTimeout` or two heartbeat intervals for one record is therefore
+closed as silent, although raw bytes arrive.
 
 ### setReconnectHandler()
 
@@ -175,6 +183,19 @@ calls this method, so the #941 rule ("a server-initiated Close is final") no
 longer blocks later redials and the next failure is not reported as a
 deliberate server close. The method is internal to the automatic reconnect and
 is not meant for application code.
+
+### setReadDeadline()
+
+Sets an absolute time limit for all reads; `null` removes it.
+
+```php
+public function setReadDeadline(?float $deadline): void
+```
+
+This method is `@internal`: `Connection` calls it during an automatic reconnect, so
+a peer that sends a handshake reply slowly cannot hold the recovery past
+`maxElapsedSeconds`. While it is set, received bytes do not restart the
+`socketTimeout` read deadline (#1000).
 
 ## Frame I/O Methods
 
@@ -272,7 +293,7 @@ public function readFrame(float $timeout = 30.0): ?ReadBuffer
 **Throws:**
 - `ConnectionException` - If socket error occurs
 - `ConnectionException` - If frame size exceeds `maxFrameSize`
-- `ConnectionException` - If the peer stopped mid-frame (the `$socketTimeout` read deadline expired with part of a frame consumed). The connection is closed: the consumed bytes cannot be pushed back, so a retry would read payload as framing
+- `ConnectionException` - If the peer stopped mid-frame (the `$socketTimeout` read deadline expired with part of a frame consumed; see [setSocketTimeout()](#setsockettimeout)). The connection is closed: the consumed bytes cannot be pushed back, so a retry would read payload as framing
 
 ## Server-Push Registration Methods
 
@@ -562,10 +583,28 @@ public function setSocketTimeout(float $socketTimeout): void
 **Throws:**
 - `InvalidArgumentException` - If the value is not positive
 
-**Note:** This is not an operation timeout. It bounds how long a single read or
-write may wait with no progress (the `stream_select()` deadline in
-`readBytes()`/`writeAll()`); per-call timeouts stay the ones the caller passes
-to `readFrame()`, `readLoop()` and friends.
+**Note:** This is not an operation timeout. It limits a single low-level read or
+write (the `stream_select()` deadline in `readBytes()`/`writeAll()`); per-call
+timeouts stay the ones the caller passes to `readFrame()`, `readLoop()` and friends.
+
+The rule for a read depends on the heartbeat:
+
+- Heartbeats on (interval > 0): each received byte restarts the deadline.
+  `$socketTimeout` limits the silence in the middle of a frame, not the time for
+  the whole frame.
+- Heartbeats off (interval 0): received bytes do not restart the deadline.
+  `$socketTimeout` is the total budget for the read, so it must be longer than the
+  time to receive the largest frame.
+
+A per-call timeout is not checked in the middle of a frame. A call that started to
+read a slow frame can therefore return after its own timeout. With heartbeats on,
+a peer that keeps sending slowly has no total time limit: it can hold the call until
+the frame is complete, up to the frame cap (`maxFrameSize`, or `maxDeliverFrameSize`
+for Deliver frames). Only silence ends the read. The handshake of an automatic
+reconnect is the exception: `maxElapsedSeconds` limits its reads in total.
+
+On a TLS connection only decrypted bytes restart the deadline. The bytes of an
+incomplete TLS record (up to 16 KiB) do not.
 
 ### getSocketTimeout()
 
@@ -629,17 +668,46 @@ Thrown when frame parsing fails.
 
 ### Basic Connection
 
+`connect()` opens only the TCP (or TLS) connection. The broker accepts `OpenRequestV1` after the full handshake. `Connection::create()` does these steps for you.
+
 ```php
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Request\OpenRequestV1;
+use CrazyGoat\RabbitStream\Request\PeerPropertiesRequestV1;
+use CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1;
+use CrazyGoat\RabbitStream\Request\SaslHandshakeRequestV1;
+use CrazyGoat\RabbitStream\Request\TuneRequestV1;
+use CrazyGoat\RabbitStream\Response\TuneResponseV1;
 
 $connection = new StreamConnection('localhost', 5552);
 $connection->connect();
 
-// Open the connection
-$connection->sendMessage(new OpenRequestV1('my-app'));
-$response = $connection->readMessage(5.0);
+// 1. Peer properties
+$connection->sendMessage(new PeerPropertiesRequestV1());
+$connection->readMessage(5.0);
+
+// 2. SASL handshake: the broker lists its mechanisms
+$connection->sendMessage(new SaslHandshakeRequestV1());
+$connection->readMessage(5.0);
+
+// 3. SASL authenticate
+$connection->sendMessage(new SaslAuthenticateRequestV1('PLAIN', 'guest', 'guest'));
+$connection->readMessage(5.0);
+
+// 4. Tune: the broker sends its limits, and the client answers
+$tune = $connection->readMessage(5.0);
+if (!$tune instanceof TuneRequestV1) {
+    throw new \RuntimeException('Expected a Tune frame, got ' . $tune::class);
+}
+$connection->setHeartbeatInterval($tune->getHeartbeat());
+$connection->sendMessage(new TuneResponseV1($tune->getFrameMax(), $tune->getHeartbeat()));
+
+// 5. Open the virtual host
+$connection->sendMessage(new OpenRequestV1('/'));
+$connection->readMessage(5.0);
 ```
+
+See [Connection Lifecycle](../guide/connection-lifecycle.md#connection-handshake-sequence) for each step.
 
 ### Publishing with Confirmations
 
@@ -648,7 +716,7 @@ use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;
 use CrazyGoat\RabbitStream\Request\PublishRequestV1;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
 
-// $connection is the StreamConnection from the previous example.
+// $connection is the StreamConnection from the previous example, after the handshake.
 // The stream 'my-stream' must exist before DeclarePublisher (see createStream()).
 // Register publisher with callbacks
 $connection->registerPublisher(
@@ -722,15 +790,18 @@ $connection->readLoop();
 ### Connection with Custom Logger
 
 ```php
-use Psr\Log\LoggerInterface;
+use CrazyGoat\RabbitStream\StreamConnection;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LogLevel;
 
-class DebugLogger implements LoggerInterface
+class DebugLogger extends AbstractLogger
 {
-    public function debug(string $message, array $context = []): void
+    public function log($level, string|\Stringable $message, array $context = []): void
     {
-        echo "[DEBUG] $message\n";
+        if ($level === LogLevel::DEBUG) {
+            echo "[DEBUG] $message\n";
+        }
     }
-    // ... implement other LoggerInterface methods
 }
 
 $connection = new StreamConnection(

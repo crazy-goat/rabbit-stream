@@ -21,6 +21,7 @@ if [ "$FIX" = 1 ]; then
     vendor/bin/php-cs-fixer fix || true
     vendor/bin/phpcbf --standard=phpcs.xml.dist || true
     php bin/kb-lint.php --fix || true
+    php bin/check-docs-examples.php --fix || true
 fi
 
 step "php-cs-fixer" vendor/bin/php-cs-fixer fix --dry-run --diff
@@ -29,6 +30,7 @@ step "rector" vendor/bin/rector process --dry-run
 step "phpstan" vendor/bin/phpstan analyse --memory-limit=1G
 step "kb-lint" php bin/kb-lint.php
 step "docs-links" php bin/check-docs-links.php
+step "docs-examples" php bin/check-docs-examples.php
 step "docs-symbols" php bin/check-docs-symbols.php
 step "api-reference" php bin/check-api-reference.php
 step "api-signature" php bin/check-api-signature.php

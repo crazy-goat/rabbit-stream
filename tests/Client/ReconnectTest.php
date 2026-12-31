@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
@@ -29,6 +30,7 @@ use CrazyGoat\RabbitStream\Tests\Support\CapturedClosures;
 use CrazyGoat\RabbitStream\Tests\Support\CapturedObjects;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -237,6 +239,240 @@ final class ReconnectTest extends TestCase
         }
         self::assertNotEmpty($socketTimeouts);
         self::assertSame(30.0, end($socketTimeouts), 'The socket timeout is restored');
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function slowHandshakeReplies(): iterable
+    {
+        yield 'PeerProperties reply, before Tune' => [0];
+        yield 'Open reply, after Tune' => [4];
+    }
+
+    #[DataProvider('slowHandshakeReplies')]
+    public function testSlowHandshakeReplyCannotOutlastTheRecoveryBudget(int $slowReply): void
+    {
+        // The interval of the lost session (60 s) is still set during the redial, and
+        // Tune sets it again. One byte each 0.1 s: the 18-byte frame needs 1.8 s, and
+        // the budget of 1.0 s ends in its body, after the length prefix was complete.
+        $replies = self::handshakeFrames();
+        $chunks = [
+            ...array_slice($replies, 0, $slowReply),
+            ...str_split($replies[$slowReply]),
+        ];
+        $gaps = [...array_fill(0, $slowReply, 0.0), ...array_fill(0, strlen($replies[$slowReply]), 0.1)];
+
+        $this->withReconnectingPeer(
+            [[$chunks, $gaps]],
+            new ReconnectSettings(maxAttempts: 1, maxElapsedSeconds: 1.0),
+            function (StreamConnection $streamConnection, \Closure $handler): void {
+                $startedAt = microtime(true);
+                try {
+                    $handler();
+                    self::fail('The reply takes longer than the recovery budget');
+                } catch (ConnectionException $exception) {
+                    self::assertStringContainsString('Could not reconnect', $exception->getMessage());
+                    self::assertStringContainsString(
+                        'incomplete frame',
+                        $exception->getPrevious()?->getMessage() ?? ''
+                    );
+                }
+                $elapsed = microtime(true) - $startedAt;
+
+                self::assertGreaterThan(0.9, $elapsed);
+                self::assertLessThan(1.25, $elapsed, 'Received bytes must not extend the recovery budget');
+                self::assertNull(
+                    (new \ReflectionProperty($streamConnection, 'readDeadline'))->getValue($streamConnection),
+                    'A failed handshake must clear the recovery deadline'
+                );
+            }
+        );
+    }
+
+    public function testSlowFrameAfterAReconnectIsNotBoundByTheRecoveryBudget(): void
+    {
+        // The first redial is rejected mid-handshake, the second one succeeds. Then a
+        // frame arrives in 10 chunks, 0.2 s apart: 1.8 s in total, longer than the
+        // recovery budget (1.5 s) and the socket timeout (1.0 s).
+        $slowFrame = self::frame(0x0003, str_repeat('a', 32));
+        $slowChunks = str_split($slowFrame, 4);
+        $replies = self::handshakeFrames();
+
+        $this->withReconnectingPeer(
+            [
+                [[$replies[0]], [0.0], true],
+                [[...$replies, ...$slowChunks], [...array_fill(0, 5, 0.0), ...array_fill(0, count($slowChunks), 0.2)]],
+            ],
+            new ReconnectSettings(maxAttempts: 2, maxElapsedSeconds: 1.5, initialBackoffSeconds: 0.01),
+            function (StreamConnection $streamConnection, \Closure $handler) use ($slowFrame): void {
+                $handler();
+
+                $frame = $streamConnection->readFrame(5.0);
+                self::assertInstanceOf(ReadBuffer::class, $frame);
+                self::assertSame(substr($slowFrame, 4), $frame->getRemainingBytes());
+                self::assertTrue($streamConnection->isConnected());
+            },
+            socketTimeout: 1.0
+        );
+    }
+
+    /**
+     * Run $test against a real TCP peer. The peer completes the first handshake at
+     * once, then serves one entry of $redials to each redial.
+     *
+     * @param list<array{0: list<string>, 1: list<float>, 2?: bool}> $redials Chunks, the wait
+     *        before each chunk, and whether the peer closes the socket afterwards
+     * @param \Closure(StreamConnection, \Closure): void $test Gets the reconnect handler
+     */
+    private function withReconnectingPeer(
+        array $redials,
+        ReconnectSettings $settings,
+        \Closure $test,
+        float $socketTimeout = 30.0
+    ): void {
+        if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            self::markTestSkipped('pcntl and posix extensions required');
+        }
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
+        self::assertIsResource($server, (string) $errorMessage);
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            self::fail('pcntl_fork() failed');
+        }
+        if ($pid === 0) {
+            $this->serveHandshakes($server, [[self::handshakeFrames(), array_fill(0, 5, 0.0)], ...$redials]);
+        }
+
+        try {
+            fclose($server);
+            $streamConnection = new StreamConnection('127.0.0.1', $port, socketTimeout: $socketTimeout);
+            $streamConnection->connect();
+            $connection = Connection::create(streamConnection: $streamConnection, reconnect: $settings);
+            self::assertSame(60, $streamConnection->getHeartbeatInterval());
+
+            $handler = (new \ReflectionProperty($streamConnection, 'reconnectHandler'))->getValue($streamConnection);
+            self::assertInstanceOf(\Closure::class, $handler);
+            $test($streamConnection, $handler);
+        } finally {
+            posix_kill($pid, SIGKILL);
+            pcntl_waitpid($pid, $status);
+            if (isset($streamConnection)) {
+                $streamConnection->close();
+            }
+            unset($connection);
+        }
+    }
+
+    /**
+     * The peer side of {@see withReconnectingPeer()}. Runs in the forked child, which
+     * the parent kills, so it never returns to PHPUnit.
+     *
+     * @param resource $server
+     * @param list<array{0: list<string>, 1: list<float>, 2?: bool}> $sessions
+     */
+    private function serveHandshakes($server, array $sessions): never
+    {
+        $open = [];
+        foreach ($sessions as $session) {
+            $client = @stream_socket_accept($server, 10.0);
+            if ($client === false) {
+                break;
+            }
+            foreach ($session[0] as $index => $chunk) {
+                usleep((int) ($session[1][$index] * 1_000_000));
+                if (@fwrite($client, $chunk) === false) {
+                    break;
+                }
+            }
+            if ($session[2] ?? false) {
+                fclose($client);
+                continue;
+            }
+            $open[] = $client;
+        }
+        sleep(30);
+        // Skip PHP shutdown: with xdebug loaded, a forked child can hang in exit().
+        posix_kill(posix_getpid(), SIGKILL);
+        exit(1);
+    }
+
+    /**
+     * The five handshake replies as wire frames: PeerProperties (no broker version, so no
+     * version exchange), SaslHandshake, SaslAuthenticate, Tune (heartbeat 60 s) and Open.
+     *
+     * @return list<string>
+     */
+    private static function handshakeFrames(): array
+    {
+        return [
+            self::frame(0x8011, pack('NnN', 1, 1, 0)),
+            self::frame(0x8012, pack('NnNn', 2, 1, 1, 5) . 'PLAIN'),
+            self::frame(0x8013, pack('Nn', 3, 1)),
+            self::frame(0x0014, pack('NN', 1_048_576, 60)),
+            self::frame(0x8015, pack('NnN', 4, 1, 0)),
+        ];
+    }
+
+    private static function frame(int $key, string $content): string
+    {
+        return pack('Nnn', 4 + strlen($content), $key, 1) . $content;
+    }
+
+    public function testRepairCallbacksDoNotInheritTheRecoveryLimits(): void
+    {
+        /** @var \Closure|null $handler */
+        $handler = null;
+        $socketTimeout = 30.0;
+        $readDeadline = null;
+        $deadlinesSet = [];
+        $streamConnection = $this->createMock(StreamConnection::class);
+        $streamConnection->method('request')->willReturn(new \stdClass());
+        $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
+            ...$this->handshakeResponses(2)
+        );
+        $streamConnection->method('getSocketTimeout')->willReturn(30.0);
+        $streamConnection->method('setSocketTimeout')
+            ->willReturnCallback(function (float $timeout) use (&$socketTimeout): void {
+                $socketTimeout = $timeout;
+            });
+        $streamConnection->method('setReadDeadline')
+            ->willReturnCallback(function (?float $deadline) use (&$readDeadline, &$deadlinesSet): void {
+                $readDeadline = $deadline;
+                $deadlinesSet[] = $deadline;
+            });
+        $streamConnection->method('setReconnectHandler')
+            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+                $handler = $registered;
+            });
+
+        $connection = Connection::create(
+            streamConnection: $streamConnection,
+            reconnect: new ReconnectSettings(maxAttempts: 1, maxElapsedSeconds: 1.0),
+        );
+
+        // The loss handler never runs here, so the repair loop reports the pending
+        // publish. The producer catches what the callback throws, so record the
+        // limits in the callback and assert on them afterwards.
+        $observed = [];
+        $producer = $connection->createProducer(
+            'orders',
+            onConfirm: function () use (&$observed, &$socketTimeout, &$readDeadline): void {
+                $observed[] = ['socketTimeout' => $socketTimeout, 'readDeadline' => $readDeadline];
+            },
+        );
+        $producer->send('in-flight');
+
+        self::assertInstanceOf(\Closure::class, $handler);
+        $handler();
+
+        self::assertIsFloat($deadlinesSet[0] ?? null, 'The recovery sets a read deadline');
+        self::assertSame(
+            [['socketTimeout' => 30.0, 'readDeadline' => null]],
+            $observed,
+            'Application code in the repair loop must not run with the recovery limits'
+        );
     }
 
     public function testReconnectMarksProducersStaleAndConsumersLost(): void

@@ -1,10 +1,12 @@
 # Custom Serializer
 
-> Implementing custom serialization for testing, debugging, and alternative wire formats
+> Implementing custom serialization for testing and debugging
 
 ## Overview
 
-The RabbitStream library uses a pluggable serializer architecture. By default, it uses `PhpBinarySerializer` which implements the `BinarySerializerInterface`. You can create custom serializers for testing, debugging, or alternative wire formats.
+The RabbitStream library uses a pluggable serializer architecture. By default, it uses `PhpBinarySerializer` which implements the `BinarySerializerInterface`. You can create custom serializers for testing and debugging.
+
+The broker accepts only the binary protocol. On a broker connection, a custom serializer must produce the same bytes as `PhpBinarySerializer`.
 
 ## BinarySerializerInterface
 
@@ -83,11 +85,13 @@ $connection = new StreamConnection(
 );
 ```
 
-## Array-Based Serialization Interfaces
+## Array Conversion Interfaces
+
+The request, response and value objects can convert to and from PHP arrays. Use these interfaces for logs, tests and debugging. They are not a wire format: `StreamConnection` never sends an array, and the broker does not accept one.
 
 ### ToArrayInterface
 
-For array-based serialization, implement `ToArrayInterface`:
+Converts an object to an array:
 
 ```php
 namespace CrazyGoat\RabbitStream\Buffer;
@@ -101,7 +105,7 @@ interface ToArrayInterface
 
 ### FromArrayInterface
 
-For deserialization from arrays:
+Creates an object from an array:
 
 ```php
 namespace CrazyGoat\RabbitStream\Buffer;
@@ -190,9 +194,9 @@ $connection = Connection::create(
 namespace MyApp\Serializer;
 
 use CrazyGoat\RabbitStream\Serializer\BinarySerializerInterface;
-use CrazyGoat\RabbitStream\Buffer\ToStreamBufferInterface;
-use CrazyGoat\RabbitStream\ResponseBuilder;
-use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
+use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 class DebugSerializer implements BinarySerializerInterface
 {
@@ -382,32 +386,38 @@ public function deserialize(string $frame): object
 }
 ```
 
-### 3. Document Format Changes
+### 3. Test Against the Default Serializer
 
-When creating custom formats, document the wire format:
-
-```php
-/**
- * Custom JSON Wire Format:
- * {
- *   "__class": "Fully\Qualified\ClassName",
- *   "field1": "value1",
- *   "field2": 123
- * }
- */
-```
-
-### 4. Test Round-Trip Serialization
+Do not deserialize a request that you serialized: `deserialize()` reads broker responses, so it does not return the request. Compare the serialized bytes with `PhpBinarySerializer`, and deserialize a response frame:
 
 ```php
-public function testRoundTrip(): void
+use CrazyGoat\RabbitStream\Request\OpenRequestV1;
+use CrazyGoat\RabbitStream\Response\OpenResponseV1;
+use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
+
+public function testSerializesLikeTheDefault(): void
 {
-    $original = new MyRequest(field: 'value');
-    
-    $serialized = $this->serializer->serialize($original);
-    $deserialized = $this->serializer->deserialize($serialized);
-    
-    assert($original->equals($deserialized));
+    $request = new OpenRequestV1('/');
+    $request->withCorrelationId(1);
+
+    $this->assertSame(
+        (new PhpBinarySerializer())->serialize($request),
+        $this->serializer->serialize($request)
+    );
+}
+
+public function testDeserializesResponseFrame(): void
+{
+    $frame = "\x80\x15"         // key: OpenResponse
+        . "\x00\x01"            // version: 1
+        . "\x00\x00\x00\x01"    // correlation ID: 1
+        . "\x00\x01"            // response code: OK
+        . "\x00\x00\x00\x00";   // no connection properties
+
+    $response = $this->serializer->deserialize($frame);
+
+    $this->assertInstanceOf(OpenResponseV1::class, $response);
+    $this->assertSame(1, $response->getCorrelationId());
 }
 ```
 

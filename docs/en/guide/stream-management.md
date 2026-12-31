@@ -107,11 +107,25 @@ The high-level API provides a simple boolean check:
 
 ```php
 if ($connection->streamExists('my-stream')) {
-    echo "Stream exists\n";
-} else {
-    echo "Stream does not exist\n";
+    echo "The stream exists\n";
 }
 ```
+
+`true` means that the broker reports the stream with the `OK` code. `false` does not prove that the stream is missing. It covers every other code, for example `ACCESS_REFUSED` when the user has no permission, or `STREAM_NOT_AVAILABLE` for a stream that exists but has no leader.
+
+### Using streamStatus()
+
+`streamStatus()` returns the code itself. Use it to create a missing stream, and create the stream only on `STREAM_NOT_EXIST`:
+
+```php
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+
+if ($connection->streamStatus('my-stream') === ResponseCodeEnum::STREAM_NOT_EXIST) {
+    $connection->createStream('my-stream');
+}
+```
+
+The method throws `ProtocolException` when the reply has no entry for the stream, or when the client does not know the code. See [streamStatus()](../api-reference/connection.md#streamstatus).
 
 ### How It Works Internally
 

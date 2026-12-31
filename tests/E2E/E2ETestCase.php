@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Request\TuneRequestV1;
 use CrazyGoat\RabbitStream\Response\TuneResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 
 abstract class E2ETestCase extends TestCase
 {
@@ -28,7 +29,8 @@ abstract class E2ETestCase extends TestCase
     protected function createConnection(
         string $user = 'guest',
         string $password = 'guest',
-        string $vhost = '/'
+        string $vhost = '/',
+        ?LoggerInterface $logger = null
     ): Connection {
         return Connection::create(
             host: self::$host,
@@ -36,6 +38,7 @@ abstract class E2ETestCase extends TestCase
             user: $user,
             password: $password,
             vhost: $vhost,
+            logger: $logger,
         );
     }
 

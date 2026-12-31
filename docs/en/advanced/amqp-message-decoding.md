@@ -144,7 +144,7 @@ AMQP uses described types for message sections:
 
 Descriptor can be:
 - Small ulong (0x53): `0x53 0x70` = descriptor 0x70 (Header)
-- Symbol: `0xa3 0x08 "amqp:header"`
+- Symbol: `0xa3 0x10 "amqp:header:list"`, where `0x10` is the length of the name (16 bytes)
 
 ## AMQP 1.0 Message Sections
 
@@ -152,17 +152,20 @@ Descriptor can be:
 
 An AMQP message consists of multiple sections, each with a descriptor:
 
-| Descriptor | Section | Description |
-|------------|---------|-------------|
-| 0x70 | Header | Message header (durable, priority, ttl) |
-| 0x71 | DeliveryAnnotations | Delivery-specific annotations |
-| 0x72 | MessageAnnotations | Message metadata annotations |
-| 0x73 | Properties | Message properties (13 fields) |
-| 0x74 | ApplicationProperties | Application-defined properties |
-| 0x75 | Data | Binary body content |
-| 0x76 | AmqpSequence | Body as AMQP sequence |
-| 0x77 | AmqpValue | AMQP-typed body value |
-| 0x78 | Footer | Message footer (annotations) |
+| Descriptor | Symbolic descriptor | Section | Description |
+|------------|---------------------|---------|-------------|
+| 0x70 | `amqp:header:list` | Header | Message header (durable, priority, ttl) |
+| 0x71 | `amqp:delivery-annotations:map` | DeliveryAnnotations | Delivery-specific annotations |
+| 0x72 | `amqp:message-annotations:map` | MessageAnnotations | Message metadata annotations |
+| 0x73 | `amqp:properties:list` | Properties | Message properties (13 fields) |
+| 0x74 | `amqp:application-properties:map` | ApplicationProperties | Application-defined properties |
+| 0x75 | `amqp:data:binary` | Data | Binary body content |
+| 0x76 | `amqp:amqp-sequence:list` | AmqpSequence | Body as AMQP sequence |
+| 0x77 | `amqp:amqp-value:*` | AmqpValue | AMQP-typed body value |
+| 0x78 | `amqp:footer:map` | Footer | Message footer (annotations) |
+
+A symbolic descriptor decodes the same as its numeric code. A section with an
+unknown descriptor is skipped.
 
 ### Section Binary Format
 
@@ -504,9 +507,9 @@ if (isset($sections['applicationProperties']['priority'])) {
 ### Body Handling
 
 The body can be:
-- **Data (0x75):** Binary string — most common
-- **AmqpSequence (0x76):** Array of AMQP values
-- **AmqpValue (0x77):** Any AMQP type
+- **Data (0x75, `amqp:data:binary`):** Binary string — most common
+- **AmqpSequence (0x76, `amqp:amqp-sequence:list`):** Array of AMQP values
+- **AmqpValue (0x77, `amqp:amqp-value:*`):** Any AMQP type
 
 ```php
 $body = $sections['body'];

@@ -568,6 +568,17 @@ class AmqpDecoderMessageTest extends TestCase
         $this->assertSame([], $sections['header']);
     }
 
+    public function testSymbolicPropertiesDescriptorSetsMessageId(): void
+    {
+        // A list8 with one field, so a skipped section can't pass as an empty one (#1013).
+        $message = "\x00\xa3\x14amqp:properties:list\xc0\x04\x01\xa1\x01x";
+
+        $sections = AmqpDecoder::decodeMessage($message);
+
+        $this->assertIsArray($sections['properties']);
+        $this->assertSame('x', $sections['properties']['message-id'] ?? null);
+    }
+
     public function testUnknownSymbolicDescriptorIsSkipped(): void
     {
         $message = $this->buildSymbolicSection('amqp:unknown:list', "\x52\x01")

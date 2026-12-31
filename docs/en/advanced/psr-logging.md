@@ -47,6 +47,7 @@ $connection = new StreamConnection(
 | DEBUG | Frame sent/received | `Socket -> PUBLISH v1, 4194330 bytes` |
 | DEBUG | Server-initiated close | `Server-initiated close: code=1, reason=...` |
 | WARNING | Unexpected frames in readLoop | `readLoop() received unexpected non-server-push frame` |
+| WARNING | A `Consumer` restarted on a recreated stream | `Consumer 1 on stream "orders" restarted from its initial OffsetSpec: the stream was deleted and recreated` |
 
 ### Debug Frame Logging
 
@@ -252,10 +253,10 @@ The library supports `psr/log` 1, 2 and 3. The examples below use the `psr/log` 
 ```php
 <?php
 
-use Psr\Log\LoggerInterface;
-use Psr\Log\LogLevel;
+use CrazyGoat\RabbitStream\StreamConnection;
+use Psr\Log\AbstractLogger;
 
-class SimpleFileLogger implements LoggerInterface
+class SimpleFileLogger extends AbstractLogger
 {
     private $handle;
     

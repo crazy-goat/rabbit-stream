@@ -6,35 +6,39 @@ This document provides complete, working examples for managing RabbitMQ Streams.
 
 ### Creating and Deleting a Stream
 
+<!-- docs-lint: example examples/stream_management_basic_operations.php -->
 ```php
 <?php
+
+declare(strict_types=1);
 
 use CrazyGoat\RabbitStream\Client\Connection;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
 // Create connection
+$host = getenv('RABBITMQ_HOST') ?: '127.0.0.1';
+$port = (int)(getenv('RABBITMQ_PORT') ?: 5552);
 $connection = Connection::create(
-    host: '127.0.0.1',
-    port: 5552,
+    host: $host,
+    port: $port,
     user: 'guest',
     password: 'guest',
     vhost: '/'
 );
 
 try {
-    $streamName = 'example-stream';
-    
+    $streamName = 'example-management-' . bin2hex(random_bytes(4));
+
     // Create a simple stream
     echo "Creating stream '$streamName'...\n";
     $connection->createStream($streamName);
     echo "Stream created successfully\n";
-    
+
     // Clean up
     echo "Deleting stream...\n";
     $connection->deleteStream($streamName);
     echo "Stream deleted successfully\n";
-    
 } finally {
     $connection->close();
 }
@@ -430,10 +434,11 @@ try {
     
     // Step 2: Verify stream exists
     echo "Step 2: Checking stream existence...\n";
-    if ($connection->streamExists($streamName)) {
+    $status = $connection->streamStatus($streamName);
+    if ($status === ResponseCodeEnum::OK) {
         echo "✓ Stream exists: confirmed\n\n";
     } else {
-        throw new \RuntimeException("Stream should exist but doesn't");
+        throw new \RuntimeException("Expected OK after the creation, got {$status->name}");
     }
     
     // Step 3: Inspect metadata
@@ -479,10 +484,11 @@ try {
     
     // Step 6: Verify deletion
     echo "Step 6: Verifying deletion...\n";
-    if (!$connection->streamExists($streamName)) {
+    $status = $connection->streamStatus($streamName);
+    if ($status === ResponseCodeEnum::STREAM_NOT_EXIST) {
         echo "✓ Stream no longer exists: confirmed\n\n";
     } else {
-        throw new \RuntimeException("Stream should be deleted but still exists");
+        throw new \RuntimeException("Expected STREAM_NOT_EXIST after the deletion, got {$status->name}");
     }
     
     echo "=== Example Complete ===\n";
@@ -648,6 +654,7 @@ try {
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\ProtocolException;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
@@ -660,11 +667,17 @@ class StreamManager
     
     /**
      * Ensure a stream exists, creating it if necessary.
+     *
+     * @throws ProtocolException If the broker reports a code other than OK or STREAM_NOT_EXIST.
      */
     public function ensureStream(string $name, array $args = []): bool
     {
-        if ($this->connection->streamExists($name)) {
+        $status = $this->connection->streamStatus($name);
+        if ($status === ResponseCodeEnum::OK) {
             return false; // Already existed
+        }
+        if ($status !== ResponseCodeEnum::STREAM_NOT_EXIST) {
+            throw new ProtocolException("Cannot ensure stream '{$name}': {$status->name}", responseCode: $status);
         }
         
         $this->connection->createStream($name, $args);
@@ -676,7 +689,7 @@ class StreamManager
      */
     public function deleteIfExists(string $name): bool
     {
-        if (!$this->connection->streamExists($name)) {
+        if ($this->connection->streamStatus($name) === ResponseCodeEnum::STREAM_NOT_EXIST) {
             return false; // Didn't exist
         }
         
@@ -685,11 +698,11 @@ class StreamManager
     }
     
     /**
-     * Get stream info including metadata and stats.
+     * Get stream info including metadata and stats, or null if the stream does not exist.
      */
     public function getStreamInfo(string $name): ?array
     {
-        if (!$this->connection->streamExists($name)) {
+        if ($this->connection->streamStatus($name) === ResponseCodeEnum::STREAM_NOT_EXIST) {
             return null;
         }
         

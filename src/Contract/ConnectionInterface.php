@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -171,12 +172,13 @@ interface ConnectionInterface
     /**
      * Check whether a stream exists on the broker.
      *
-     * Absence is a normal result (`false`), not an exception: the Metadata
-     * response carries a per-stream response code rather than a single top-level
-     * one, so a missing stream is not asserted.
+     * `false` means "not reported as OK", not "does not exist". It covers every other
+     * per-stream code (for example ACCESS_REFUSED or STREAM_NOT_AVAILABLE), an unknown code
+     * and a reply without an entry for the stream. Do not create a stream because this
+     * method returned `false`; use {@see self::streamStatus()} for that.
      *
      * @param string $name Stream name.
-     * @return bool True if the broker reports the stream with an OK response code.
+     * @return bool True only if the broker reports the stream with an OK response code.
      * @throws ProtocolException If the response has an unexpected command or version.
      * @throws UnexpectedResponseException If the server replies with something other than a
      *                                 Metadata response.
@@ -187,6 +189,28 @@ interface ConnectionInterface
      * @throws TimeoutException If the response does not arrive in time.
      */
     public function streamExists(string $name): bool;
+
+    /**
+     * Return the response code that the broker reports for a stream.
+     *
+     * A non-OK code is a normal result, not an exception. Create a missing stream only
+     * when the result is STREAM_NOT_EXIST. OK means that the stream exists, not that its
+     * leader is available.
+     *
+     * @param string $stream Stream name.
+     * @return ResponseCodeEnum The per-stream code from the Metadata response.
+     * @throws ProtocolException If the response has no entry for the stream, carries a code
+     *                                 that ResponseCodeEnum does not know, or has an
+     *                                 unexpected command or version.
+     * @throws UnexpectedResponseException If the server replies with something other than a
+     *                                 Metadata response.
+     * @throws InvalidArgumentException If the serialized request exceeds the negotiated
+     *                                 outgoing frame size.
+     * @throws ConnectionException If the socket is not connected or a write or read fails.
+     * @throws DeserializationException If the response frame cannot be deserialized.
+     * @throws TimeoutException If the response does not arrive in time.
+     */
+    public function streamStatus(string $stream): ResponseCodeEnum;
 
     /**
      * Fetch the broker's statistics for a stream.
@@ -404,7 +428,7 @@ interface ConnectionInterface
      *                                 (storeOffset()/queryOffset()) and for
      *                                 $singleActiveConsumer.
      * @param int $autoCommit Number of messages between automatic offset commits;
-     *                                 `0` disables auto-commit.
+     *                                 `0` disables the count trigger.
      * @param int $initialCredit Initial (and minimum) number of chunks in flight,
      *                                 1..Consumer::MAX_CREDIT.
      * @param array<int, string> $filterValues Stream filtering values, sent as
@@ -428,6 +452,8 @@ interface ConnectionInterface
      *                                 delivered Message before buffering; returning false drops the
      *                                 message. Null keeps every message (#1155).
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
+     *                                 Enables auto-commit on its own: close() and a deactivation then
+     *                                 also store the final offset.
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -438,7 +464,7 @@ interface ConnectionInterface
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
-     *                                 or $autoCommit is above 0, or the serialized request
+     *                                 or auto-commit is enabled, or the serialized request
      *                                 exceeds the negotiated outgoing frame size.
      * @throws ProtocolException If the broker rejects the Subscribe with a non-OK response
      *                                 code, or the response has an unexpected command or version.
@@ -547,6 +573,8 @@ interface ConnectionInterface
      *                                 partition Consumer (#1155).
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
      *                                 through to every partition Consumer (#1158).
+     *                                 Enables auto-commit on its own: close() and a deactivation then
+     *                                 also store the final offset.
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -560,7 +588,7 @@ interface ConnectionInterface
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
-     *                                 or $autoCommit is above 0, or a partitions() request
+     *                                 or auto-commit is enabled, or a partitions() request
      *                                 or a per-partition Subscribe request exceeds the
      *                                 negotiated outgoing frame size.
      * @throws DeserializationException If a response frame cannot be deserialized.

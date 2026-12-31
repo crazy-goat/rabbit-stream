@@ -82,6 +82,34 @@ php bin/check-docs-links.php path/to/docs     # another docs root
 Exit codes: `0` all relative links resolve, `1` a missing file or anchor, `2` usage error.
 The check runs inside `bin/lint.sh` as the `docs-links` step.
 
+## check-docs-examples.php
+
+Checks that a PHP fence copied from `examples/` still matches its file. The default scope is
+`docs/en`; pass another docs root to change it.
+
+A page marks such a fence with a comment on the line before it:
+
+````markdown
+<!-- docs-lint: example examples/basic_consumer.php -->
+```php
+````
+
+The path resolves from the current working directory, which is the repository root when
+`bin/lint.sh` runs the script. The whole file must match the fence; only line endings and
+trailing blank lines are ignored. A marker with no such file, or with no `php` fence on the next
+line, also fails. A fence without a marker is not checked, so add the marker to a new page that
+copies an example.
+
+```bash
+php bin/check-docs-examples.php               # docs/en
+php bin/check-docs-examples.php --fix         # copy the files into the pages
+php bin/check-docs-examples.php path/to/docs  # another docs root
+```
+
+Exit codes: `0` every marked fence matches, `1` a difference or a broken marker, `2` usage error.
+The check runs inside `bin/lint.sh` as the `docs-examples` step; `bin/lint.sh --fix` updates the
+fences after the code formatters.
+
 ## check-docs-symbols.php
 
 Checks that the class names and named constructor arguments in the documentation still exist.

@@ -11,3 +11,4 @@ M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createConsumer  #1155 app
 M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::createSuperStreamConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate)
 M|CrazyGoat\RabbitStream\Client\Connection::createConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate); time-based auto-commit interval (#1158)
 M|CrazyGoat\RabbitStream\Client\Connection::createSuperStreamConsumer  #1155 appended optional $postFilter parameter (client-side post-filter predicate)
+M|CrazyGoat\RabbitStream\Contract\ConnectionInterface::streamStatus  #1103 new method that returns the per-stream metadata code

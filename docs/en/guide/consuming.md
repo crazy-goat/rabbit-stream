@@ -448,8 +448,9 @@ $consumer = $connection->createConsumer(
 ### How It Works
 
 1. **Counter-based**: The consumer counts messages and stores the offset every N messages
-2. **Final commit on close**: When `close()` is called, the final offset is stored
-3. **Requires named consumer**: Auto-commit only works with named consumers
+2. **Time-based**: With `autoCommitIntervalSeconds`, it also stores when the interval has elapsed, checked as messages are processed
+3. **Final commit on close**: When `close()` is called, the final offset is stored, with either trigger set
+4. **Requires named consumer**: Auto-commit only works with named consumers
 
 ### What Gets Stored
 
@@ -672,7 +673,8 @@ if ($consumer->isActive()) {
 
 By default, when this consumer is activated it resumes right after its
 stored offset (or its initial `OffsetSpec` if nothing was stored yet). When
-it is deactivated, it drops its unread messages. With `autoCommit` enabled and a
+it is deactivated, it drops its unread messages. With auto-commit enabled
+(`autoCommit` or `autoCommitIntervalSeconds`) and a
 `name` set, it also stores its position (the offset of the last message it
 processed), but only when that position is ahead of the stored offset. The next
 active consumer resumes one past the stored offset, so at or after that message.
@@ -709,10 +711,11 @@ recovers on its own:
 - If the stream was deleted and recreated its offsets start over. When the
   client services the `MetadataUpdate` (on the next `read()`/`readOne()`), the
   consumer asks the broker for the stream's statistics: `STREAM_NOT_EXIST`, or
-  a still empty stream (`committed_offset` -1), means the stream it read from is
-  gone, so it restarts from the initial `OffsetSpec` instead of skipping the
-  first messages of the new stream. A recreated stream that is shorter than what
-  was consumed is still caught by the committed-offset check.
+  a still empty stream (`committed_offset` and `last_chunk_id` both -1), means the
+  stream it read from is gone, so it restarts from the initial `OffsetSpec`
+  instead of skipping the first messages of the new stream. A recreated stream
+  that is shorter than what was consumed is still caught by the committed-offset
+  check.
   **Limit:** a recreate that is complete *and already repopulated* past the
   consumer's last offset before the client services the `MetadataUpdate` (the
   application simply does not read for a while) is invisible to this check: the
@@ -725,10 +728,34 @@ recovers on its own:
   runs while the `MetadataUpdate` is dispatched by a library call, so a
   `read()`/`readOne($timeout)` that services the frame can run past its own
   timeout by up to that probe.
-- The `committed_offset` -1 answer for an empty stream was verified on RabbitMQ
-  4.4. On a broker that reports the key differently (the library supports
-  RabbitMQ 3.9 or higher) the answer is inconclusive and the previous
-  committed-offset check applies, exactly as before this probe existed.
+- One `MetadataUpdate` starts one probe per stream and connection. All consumers
+  of the stream on that connection share the answer, and each applies it to its
+  own progress: a consumer that has read nothing is not marked as restarted.
+- A probe without a clear answer (a timeout, `STREAM_NOT_AVAILABLE`, an
+  unexpected reply) is not repeated. The re-subscribe is the retry: each
+  consumer that has processed a message asks for the statistics again on its next
+  `read()`/`readOne()`. While the stream is unavailable or its statistics are not
+  settled, it tries again with the 50 ms to 1 s back-off. Each attempt is one
+  `StreamStats` request per consumer. A timeout or an unexpected reply at this
+  step is not retried with back-off: `read()`/`readOne()` throws it.
+  **Limit:** this retry detects a recreate only if the stream is still missing,
+  empty or shorter than what was consumed at that next read. If a new stream has
+  grown past the consumer's last offset by then, the consumer resumes at
+  `lastOffset + 1` and skips messages. No consumer gets an earlier probe of its
+  own: an inconclusive answer applies to all of them.
+- `committed_offset` -1 alone does not prove a recreate. After a leader election a
+  healthy replicated stream reports it for a short time (5-160 ms on RabbitMQ 4),
+  while `last_chunk_id` shows that the data is there. The consumer then waits with
+  the same back-off until the statistics are settled, and resumes after the last
+  processed message.
+- In rare cases a healthy stream can still look shorter than what was consumed:
+  while a slow quorum confirms the log again after an election, or when the answer
+  comes from a new or lagging replica. The consumer then restarts and delivers
+  messages again. This is on purpose, because the opposite mistake skips messages.
+  This restart also sets `wasStreamRecreated()` and logs the warning.
+- Brokers before RabbitMQ 4.3 do not report `committed_offset`. There only
+  `STREAM_NOT_EXIST` proves a recreate, and otherwise the consumer resumes after
+  the last processed message.
 - The adaptive credit window is granted again after the re-subscribe, so
   throughput returns to where it was.
 
@@ -739,16 +766,57 @@ $consumer = $connection->createConsumer('my-stream', OffsetSpec::first());
 
 $messages = $consumer->read(timeout: 5.0);   // re-subscribes, then reads
 echo $consumer->getResubscribeCount();       // 1
+if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
+    // The stream is a new one: drop offsets and state saved for the old stream.
+}
 ```
 
+`wasStreamRecreated()` is on the `CrazyGoat\RabbitStream\Client\Consumer` class only.
+`createConsumer()` returns `ConsumerInterface`, so check the class first.
+
+`wasStreamRecreated()` tells a restart on a recreated stream from a leader move.
+It becomes `true` when the consumer has re-subscribed from its initial
+`OffsetSpec`, and it stays `true` for the lifetime of the consumer. Use it to drop
+offsets or deduplication state that you saved for the old stream. The consumer also
+logs one warning per restart to the logger of the connection. A leader move
+normally gives neither signal; the exception is the rare case above, where a healthy
+stream looks shorter than what was consumed. Before you delete saved state that you
+cannot rebuild, check that the stream really is a new one. Two recreates also give neither signal: one that hits the limit
+above, and one that completes before the re-subscribe while the consumer has
+processed no message (since its creation or its last restart). In the second case
+the consumer starts from its initial `OffsetSpec`, as it would on the old stream.
+
+After a restart the consumer forgets its position in the old stream. Another loss
+before the first read starts from the initial `OffsetSpec` again, and auto-commit
+does not store the old offset on the new stream.
+
 `isSubscriptionLost()` reports whether the subscription is currently down, and
-`resubscribeIfLost()` attempts one re-subscribe immediately (returning `false`
-when the stream is still gone). Any broker error other than
+`resubscribeIfLost()` attempts one re-subscribe when it is due (returning `false`
+without a request during the back-off, when the stream is still gone, or when its
+statistics are not settled after a leader election). Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
 rather than retried.
 
 For a `SuperStreamConsumer` this happens per partition: one deleted partition
-does not stop the others.
+does not stop the others. The warning names the partition stream. To read the
+signal, check the partition consumers:
+
+```php
+foreach ($superStreamConsumer->getConsumers() as $partition => $consumer) {
+    if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
+        echo "Partition {$partition} was recreated\n";
+    }
+}
+```
+
+> **Replicated streams**: create the connection with
+> [`ReconnectSettings`](reconnect.md#automatic-reconnect-opt-in). A leader
+> election sends a `MetadataUpdate`, and the consumer then asks for statistics
+> and re-subscribes while the election can still run. RabbitMQ 4.4.2 closes the
+> client connection when such a request meets a stopping stream member. With
+> `ReconnectSettings` the next `read()` reconnects and resumes. Without it,
+> `read()` throws `ConnectionException`, and you must create the connection and
+> the consumers again.
 
 > **Cluster note**: a leader move to a different node cannot be followed on the
 > same connection. Consuming can be served by any replica, so this affects

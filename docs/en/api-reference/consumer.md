@@ -27,6 +27,9 @@ class Consumer
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         ?callable $onClose = null,
         bool $verifyCrc = true,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
+        ?LoggerInterface $logger = null,
     );
     
     // Reading methods
@@ -84,8 +87,8 @@ $consumer = $connection->createConsumer(
 |-----------|------|----------|-------------|
 | `$stream` | `string` | Yes | Name of the stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification. Use `OffsetSpec::first()`, `OffsetSpec::last()`, `OffsetSpec::offset()`, etc. |
-| `$name` | `?string` | No | Unique consumer name for offset tracking. Required for `storeOffset()` and `queryOffset()`, and for `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or `$autoCommit` is above 0, and at `storeOffset()`/`queryOffset()` otherwise. |
-| `$autoCommit` | `int` | No | Number of messages between automatic stores of the last processed offset. `0` disables auto-commit. |
+| `$name` | `?string` | No | Unique consumer name for offset tracking. Required for `storeOffset()` and `queryOffset()`, and for `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set), and at `storeOffset()`/`queryOffset()` otherwise. |
+| `$autoCommit` | `int` | No | Number of messages between automatic stores of the last processed offset. `0` disables the count trigger. |
 | `$initialCredit` | `int` | No | Initial number of flow control credits. **Chunk-granular**: 1 credit = 1 future chunk delivery, and this is the starting and **minimum** in-flight chunk target; `$creditWindowBytes` may raise it when chunks turn out to be small. Must be 1–32767. |
 | `$filterValues` | `array<int, string>` | No | Broker-side stream filtering values (sent as `filter.0`, `filter.1`, ... properties). Filtering is **chunk-granular** (bloom filter per chunk) — see [Stream Filtering](../guide/consuming.md#7-stream-filtering). |
 | `$matchUnfiltered` | `bool` | No | When `$filterValues` is non-empty, also deliver chunks containing messages published with no filter value. |
@@ -95,7 +98,7 @@ $consumer = $connection->createConsumer(
 | `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when a delivered message is decoded (default `32`). Must be at least 1. A deeper frame is rejected with `DeserializationException` — the guard that stops a small malicious frame from exhausting the PHP stack. |
 | `$verifyCrc` | `bool` | No | Verify the CRC-32 in each delivered chunk header (default `true`). A mismatch is rejected with `DeserializationException`; disable only when the cost matters or corruption is handled upstream. |
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. Dropped messages do not count as processed. |
-| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158); evaluated when messages are processed, must be greater than 0 when set. |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158); evaluated when messages are processed, must be greater than 0 when set. Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
 | `$maxBufferSize` | `int` | No | Target ceiling, in **messages** (not chunks), on unread messages held in the client-side buffer. See [Flow Control](#flow-control) for the exact chunk-vs-message contract — once the buffer is full no new credit is granted, but every chunk already granted (in flight) is still accepted in full (messages are never dropped), so the buffer can exceed this by the chunks in flight (each granted within the target in force then, ≤ `MAX_CREDIT`; a later shrink of `creditTarget` does not revoke them), not by a single chunk's worth. |
 
 ### Where the Decode Limit Applies
@@ -118,6 +121,11 @@ foreach ($consumer->read() as $message) {
     }
 }
 ```
+
+The `Consumer` constructor also takes an optional PSR-3 `$logger` (default: a
+`NullLogger`). `Connection::createConsumer()` passes the logger of the connection,
+also for the partitions of a super stream. The consumer logs one warning when it
+restarts on a recreated stream, see [`wasStreamRecreated()`](#wasstreamrecreated).
 
 ### OffsetSpec Factory Methods
 
@@ -485,7 +493,8 @@ Default behavior (used when no callback is registered):
   is returned (nothing stored yet, `NO_OFFSET`), replies with the consumer's
   initial `OffsetSpec`.
 - **Deactivation** (`$active === false`): stores the offset of the last
-  processed message only when `autoCommit` is enabled, a `name` is
+  processed message only when auto-commit is enabled (`autoCommit` or
+  `autoCommitIntervalSeconds`), a `name` is
   set, a message was processed since the last auto-commit, and the position is
   ahead of the stored offset
   (a missing stored offset counts as behind). The store is sent before the
@@ -549,16 +558,56 @@ public function getResubscribeCount(): int
 How many times the subscription has been successfully re-established after a
 `MetadataUpdate`.
 
+### wasStreamRecreated()
+
+```php
+public function wasStreamRecreated(): bool
+```
+
+Whether this consumer restarted from its initial `OffsetSpec` because the stream
+was deleted and recreated. Offsets that the application saved for the old stream
+are then no longer valid. This method is on the `Consumer` class only, not on
+`ConsumerInterface`, which `createConsumer()` and `getConsumers()` return. Check the
+class first:
+
+```php
+if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
+    // Drop offsets and state saved for the old stream.
+}
+```
+
+- The value becomes `true` when the re-subscribe to the recreated stream succeeds.
+  While the stream is still missing it is `false`.
+- It stays `true` for the lifetime of the consumer, also after a later leader move
+  or reconnect. A second recreate does not change it, but it logs a new warning.
+- A leader move normally does not set it and logs nothing. In rare cases a healthy
+  stream looks shorter than what was consumed, see
+  [`resubscribeIfLost()`](#resubscribeiflost). The consumer then restarts, and this
+  restart also sets the value and logs the warning. Before you delete saved state that
+  you cannot rebuild, check that the stream really is a new one.
+- `false` is not a proof that the stream is the same. See the detection limit under
+  [`resubscribeIfLost()`](#resubscribeiflost). Also, a consumer that has processed no
+  message (since its creation or its last restart) does not probe the stream: it sees
+  a recreate only when a re-subscribe meets the missing stream.
+
+Each restart logs one warning, also when the re-subscribe needed several attempts.
+The context has `subscriptionId`, `stream` and `lastOffset` (the last processed
+offset in the old stream, or `null` when no message was processed).
+
+After a restart the consumer forgets its position in the old stream, so a later loss
+or auto-commit does not use the old offset on the new stream.
+
 ### resubscribeIfLost()
 
 ```php
 public function resubscribeIfLost(): bool
 ```
 
-Attempts one re-subscribe right now, instead of waiting for the next
-`read()`/`readOne()`. Returns `true` when the subscription is live (or was
-never lost) and `false` when the stream is still missing and the next attempt
-has been scheduled (back-off grows from 50 ms to 1 s). Broker errors other
+Attempts one re-subscribe when it is due, instead of waiting for the next
+`read()`/`readOne()`. During the back-off it returns `false` without a request. Returns `true` when the subscription is live (or was
+never lost) and `false` when the stream is still missing, or its statistics are not
+settled after a leader election, and the next attempt has been scheduled (back-off
+grows from 50 ms to 1 s). Broker errors other
 than `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` are thrown as a
 `ProtocolException`.
 
@@ -566,14 +615,27 @@ The resume position is chosen automatically: right after the last processed
 message after a leader move, or the consumer's initial `OffsetSpec` when the
 stream was deleted and created again. When the client services the
 `MetadataUpdate`, a `StreamStats` probe runs: `STREAM_NOT_EXIST` or an empty
-stream (`committed_offset` -1) proves the recreate, and a recreated stream that
+stream (`committed_offset` and `last_chunk_id` both -1) proves the recreate, and a recreated stream that
 is shorter than what was consumed is caught by its committed offset. The probe
 is one synchronous round trip with a 5 s timeout, so the call that services the
-frame can overrun its own timeout by up to that value. A recreate that is
+frame can overrun its own timeout by up to that value. One `MetadataUpdate` starts
+one probe for all consumers of the stream on the connection, and each applies the
+answer to its own progress. A probe without a clear answer is not repeated; the
+re-subscribe asks for the statistics again at the next `read()`/`readOne()`, so a
+stream that is recreated and grows past the last offset before that is not
+detected. That request backs off only while the stream is unavailable or not
+settled; a timeout or an unexpected reply is thrown. A recreate that is
 already repopulated when the frame is serviced looks like a healthy stream and
-is not detected. The `-1` answer was verified on RabbitMQ 4.4; on a broker that
-reports it differently (RabbitMQ 3.9 or higher is supported) the previous
-committed-offset check applies.
+is not detected.
+
+`committed_offset` -1 with a `last_chunk_id` of 0 or more is not a recreate: a healthy
+replicated stream reports it for a short time after a leader election. The consumer
+then retries until the statistics are settled. A stream that is still confirming its
+log, or a new or lagging replica, can in rare cases look shorter than what was
+consumed. The consumer then restarts and delivers messages again, because the opposite
+mistake skips messages. This restart also sets `wasStreamRecreated()` and logs the
+warning. Brokers before RabbitMQ 4.3 do not report `committed_offset`:
+only `STREAM_NOT_EXIST` proves a recreate there.
 
 See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
 

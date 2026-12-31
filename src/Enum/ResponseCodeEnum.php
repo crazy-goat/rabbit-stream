@@ -15,6 +15,9 @@ namespace CrazyGoat\RabbitStream\Enum;
  *   and surfaces as a {@see \CrazyGoat\RabbitStream\Exception\ProtocolException}
  *   with `getResponseCode()` set to the case — it is never returned as a value
  *   (#424). Catch that exception to branch on the exact code.
+ * - A `Metadata` response has one code per stream and no top-level code. These
+ *   codes are not asserted: {@see \CrazyGoat\RabbitStream\Client\Connection::streamStatus()}
+ *   returns the code of one stream.
  * - `PublishError` is a server-push frame: its code arrives through the
  *   producer's error callback, not as an exception.
  * - `NO_OFFSET` is the one non-`OK` code that is a **normal** reply

@@ -22,6 +22,14 @@ use ReflectionParameter;
 class InterfaceImplementationTest extends TestCase
 {
     /**
+     * Public methods that a maintainer decision keeps off the interface, so that
+     * other implementations of the interface do not break. Name the issue.
+     */
+    private const CLASS_ONLY_METHODS = [
+        Consumer::class => ['wasStreamRecreated'], // #1104
+    ];
+
+    /**
      * @return array<class-string<object>, class-string<object>>
      */
     private function clientContracts(): array
@@ -77,6 +85,13 @@ class InterfaceImplementationTest extends TestCase
         $clientMethods = (new ReflectionClass($clientClass))->getMethods(ReflectionMethod::IS_PUBLIC);
         foreach ($clientMethods as $method) {
             if ($method->isStatic() || $method->isConstructor() || $method->isDestructor()) {
+                continue;
+            }
+            if (in_array($method->getName(), self::CLASS_ONLY_METHODS[$clientClass] ?? [], true)) {
+                self::assertFalse(
+                    (new ReflectionClass($contractClass))->hasMethod($method->getName()),
+                    sprintf('%s() is on %s: remove its exception', $method->getName(), $contractClass),
+                );
                 continue;
             }
 

@@ -636,6 +636,10 @@ class Connection implements ConnectionInterface
         $attempt = 0;
         $lastFailure = null;
 
+        // An absolute limit for the handshake reads: with heartbeats on, a peer
+        // that sends slowly would otherwise restart the read timeout (#1000).
+        $this->streamConnection->setReadDeadline($deadline);
+
         try {
             while ($attempt < $settings->maxAttempts) {
                 $remaining = $deadline - microtime(true);
@@ -712,6 +716,7 @@ class Connection implements ConnectionInterface
                 // the library (for example with a publish) and must not inherit
                 // the recovery budget as their socket timeout.
                 $this->streamConnection->setSocketTimeout($observedSocketTimeout);
+                $this->streamConnection->setReadDeadline(null);
 
                 // The new socket knows neither the publishers nor the
                 // subscriptions of the old one. Marking them stale/lost routes
@@ -768,6 +773,7 @@ class Connection implements ConnectionInterface
             );
         } finally {
             $this->streamConnection->setSocketTimeout($observedSocketTimeout);
+            $this->streamConnection->setReadDeadline(null);
         }
     }
 
@@ -1078,12 +1084,13 @@ class Connection implements ConnectionInterface
     /**
      * Check whether a stream exists on the broker.
      *
-     * Absence is a normal result (`false`), not an exception: the Metadata
-     * response carries a per-stream response code rather than a single top-level
-     * one, so a missing stream is not asserted.
+     * `false` means "not reported as OK", not "does not exist". It covers every other
+     * per-stream code (for example ACCESS_REFUSED or STREAM_NOT_AVAILABLE), an unknown code
+     * and a reply without an entry for the stream. Do not create a stream because this
+     * method returned `false`; use {@see self::streamStatus()} for that.
      *
      * @param string $name Stream name.
-     * @return bool True if the broker reports the stream with an OK response code.
+     * @return bool True only if the broker reports the stream with an OK response code.
      * @throws ProtocolException If the response has an unexpected command or version.
      * @throws UnexpectedResponseException If the server replies with something other than a
      *                                 Metadata response.
@@ -1095,16 +1102,53 @@ class Connection implements ConnectionInterface
      */
     public function streamExists(string $name): bool
     {
-        $response = $this->streamConnection->request(new MetadataRequestV1([$name]));
-        if (!$response instanceof MetadataResponseV1) {
-            throw UnexpectedResponseException::create(MetadataResponseV1::class, $response);
+        return $this->queryStreamCode($name) === ResponseCodeEnum::OK->value;
+    }
+
+    /**
+     * Return the response code that the broker reports for a stream.
+     *
+     * A non-OK code is a normal result, not an exception. Create a missing stream only
+     * when the result is STREAM_NOT_EXIST. OK means that the stream exists, not that its
+     * leader is available.
+     *
+     * @param string $stream Stream name.
+     * @return ResponseCodeEnum The per-stream code from the Metadata response.
+     * @throws ProtocolException If the response has no entry for the stream, carries a code
+     *                                 that ResponseCodeEnum does not know, or has an
+     *                                 unexpected command or version.
+     * @throws UnexpectedResponseException If the server replies with something other than a
+     *                                 Metadata response.
+     * @throws InvalidArgumentException If the serialized request exceeds the negotiated
+     *                                 outgoing frame size.
+     * @throws ConnectionException If the socket is not connected or a write or read fails.
+     * @throws DeserializationException If the response frame cannot be deserialized.
+     * @throws TimeoutException If the response does not arrive in time.
+     */
+    public function streamStatus(string $stream): ResponseCodeEnum
+    {
+        $code = $this->queryStreamCode($stream);
+        if ($code === null) {
+            throw new ProtocolException("Metadata response has no entry for stream \"{$stream}\"");
         }
-        foreach ($response->getStreamMetadata() as $meta) {
-            if ($meta->getStreamName() === $name) {
-                return $meta->getResponseCode() === ResponseCodeEnum::OK->value;
+
+        return ResponseCodeEnum::tryFrom($code) ?? throw new ProtocolException(
+            sprintf('Unexpected response code for stream "%s": 0x%04x (unknown)', $stream, $code)
+        );
+    }
+
+    /**
+     * The raw per-stream Metadata code, or null when the reply has no entry for the stream.
+     */
+    private function queryStreamCode(string $stream): ?int
+    {
+        foreach ($this->getMetadata([$stream])->getStreamMetadata() as $meta) {
+            if ($meta->getStreamName() === $stream) {
+                return $meta->getResponseCode();
             }
         }
-        return false;
+
+        return null;
     }
 
     /**
@@ -1667,7 +1711,7 @@ class Connection implements ConnectionInterface
      *                                 (storeOffset()/queryOffset()) and for
      *                                 $singleActiveConsumer.
      * @param int $autoCommit Number of messages between automatic offset commits;
-     *                                 `0` disables auto-commit.
+     *                                 `0` disables the count trigger.
      * @param int $initialCredit Initial (and minimum) number of chunks in flight,
      *                                 1..Consumer::MAX_CREDIT.
      * @param array<int, string> $filterValues Stream filtering values, sent as `filter.0`,
@@ -1700,6 +1744,8 @@ class Connection implements ConnectionInterface
      *                                 message. Null keeps every message (#1155).
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds,
      *                                 passed through from createConsumer() (#1158).
+     *                                 Enables auto-commit on its own: close() and a deactivation then
+     *                                 also store the final offset.
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -1711,7 +1757,7 @@ class Connection implements ConnectionInterface
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
-     *                                 or $autoCommit is above 0, or the serialized request
+     *                                 or auto-commit is enabled, or the serialized request
      *                                 exceeds the negotiated outgoing frame size.
      * @throws ProtocolException If the broker rejects the Subscribe with a non-OK response
      *                                 code, or the response has an unexpected command or version.
@@ -1774,6 +1820,7 @@ class Connection implements ConnectionInterface
             verifyCrc: $verifyCrc,
             postFilter: $postFilter,
             autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
+            logger: $this->logger,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
@@ -1925,6 +1972,8 @@ class Connection implements ConnectionInterface
      *                                 partition Consumer (#1155).
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit interval in seconds, passed
      *                                 through to every partition Consumer (#1158).
+     *                                 Enables auto-commit on its own: close() and a deactivation then
+     *                                 also store the final offset.
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -1939,7 +1988,7 @@ class Connection implements ConnectionInterface
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
-     *                                 or $autoCommit is above 0, or a partitions() request
+     *                                 or auto-commit is enabled, or a partitions() request
      *                                 or a per-partition Subscribe request exceeds the
      *                                 negotiated outgoing frame size.
      * @throws DeserializationException If a response frame cannot be deserialized.

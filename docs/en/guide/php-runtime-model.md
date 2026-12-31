@@ -22,10 +22,11 @@ The library does not reuse a socket across requests. In a worker-mode runtime (R
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 
 $connection = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
 try {
-    if (!$connection->streamExists('orders')) {
+    if ($connection->streamStatus('orders') === ResponseCodeEnum::STREAM_NOT_EXIST) {
         $connection->createStream('orders');
     }
     $producer = $connection->createProducer('orders');
@@ -37,7 +38,7 @@ try {
 }
 ```
 
-The snippet creates the `orders` stream when it does not exist. See [Stream Management](stream-management.md) for stream options.
+The snippet creates the `orders` stream only when the broker reports `STREAM_NOT_EXIST`. Do not use a `false` result of `streamExists()` for this: other codes, such as `ACCESS_REFUSED` and `STREAM_NOT_AVAILABLE`, give `false` too. See [Stream Management](stream-management.md) for stream options.
 
 ## CLI Worker
 
@@ -49,10 +50,11 @@ A stop signal with the default PHP handler ends the process at once. Then neithe
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 $connection = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
-if (!$connection->streamExists('orders')) {
+if ($connection->streamStatus('orders') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection->createStream('orders');
 }
 $consumer = $connection->createConsumer('orders', OffsetSpec::first(), name: 'order-worker');

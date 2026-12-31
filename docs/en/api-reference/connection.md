@@ -37,6 +37,7 @@ class Connection
     public function createStream(string $name, array $arguments = []): void;
     public function deleteStream(string $name): void;
     public function streamExists(string $name): bool;
+    public function streamStatus(string $stream): ResponseCodeEnum;
     public function getStreamStats(string $name): array;
     public function getMetadata(array $streams): MetadataResponseV1;
     
@@ -161,7 +162,7 @@ public static function create(
 | `$requestedHeartbeat` | `?int` | No | Requested heartbeat interval in seconds. `null` (default) accepts the server value; `0` expresses no client preference, so the server value is used as well |
 | `$maxDeliverFrameSize` | `?int` | No | Max size in bytes for incoming **Deliver** frames (key `0x0008`), which the broker does not bound by the negotiated `frame_max` — see [Deliver frames need their own cap](#deliver-frames-need-their-own-cap) below. Default: `null` (`StreamConnection::DEFAULT_MAX_DELIVER_FRAME_SIZE`, 64MB) |
 | `$streamConnection` | `?StreamConnection` | No | Pre-connected stream connection to reuse (advanced use, principally a test injection seam). Default: `null`. When supplied it is not connected here, but the returned `Connection` still closes it in `close()`. |
-| `$socketTimeout` | `?float` | No | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline — bounds a single read or write so a stalled peer cannot hang the client. Must be > 0. Not used to build a connection when `$streamConnection` is supplied (configure the injected connection instead), but still validated. Default: `null` (`StreamConnection::DEFAULT_SOCKET_TIMEOUT`, 30 s) |
+| `$socketTimeout` | `?float` | No | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline — bounds a single read or write so a stalled peer cannot hang the client. With heartbeats on, each received byte restarts the read deadline, so a peer that keeps sending slowly has no total time limit up to the frame cap; see [setSocketTimeout()](stream-connection.md#setsockettimeout). Must be > 0. Not used to build a connection when `$streamConnection` is supplied (configure the injected connection instead), but still validated. Default: `null` (`StreamConnection::DEFAULT_SOCKET_TIMEOUT`, 30 s) |
 | `$tls` | `?TlsConfig` | No | TLS transport options (`CrazyGoat\RabbitStream\VO\TlsConfig`); passing one selects the encrypted `ssl://` transport (RabbitMQ stream TLS listener) instead of plaintext `tcp://`, with peer and hostname verification on by default. Ignored when `$streamConnection` is supplied (configure it there). The passphrase is private: read it with `TlsConfig::getPassphrase()`, not `$tls->passphrase` (changed in #948). Default: `null`. Inside the config, `peerName` is the SNI option: one field sets both the TLS SNI host name and the certificate-check name (#936); there is no separate SNI setting. An IP-literal peer name is verified against but never sent as SNI, while a host name sent as `peerName` is sent as SNI even when the connection dials an IP (#1127). |
 | `$initialFrameMax` | `?int` | No | Maximum frame size in bytes the client allows on frames it sends **before `Open` completes**. Mirrors the broker's `stream.initial_frame_max` (RabbitMQ 4.3 caps incoming frames at 8192 bytes until Open, regardless of the value later negotiated at Tune). Default: `null`, which applies `StreamConnection::DEFAULT_INITIAL_FRAME_SIZE` (8192). The value is applied to the connection — including a supplied `$streamConnection` — and overrides any pre-Open cap already set on it. Pass `initialFrameMax` to choose a different value, or `0` to disable the client-side pre-Open check. |
 | `$addressResolver` | `?AddressResolverInterface` | No | Maps the address the caller names to the address this connection dials — see [Address resolver](#address-resolver). Called once, before the socket opens; `null` (default) dials `$host:$port` unchanged. Ignored when `$streamConnection` is supplied (that connection owns its address). The resolver runs with `$host` and `$port` and returns `[$dialHost, $dialPort]`. |
@@ -530,7 +531,7 @@ $connection->deleteStream('my-stream');
 
 ### streamExists()
 
-Check if a stream exists.
+Check if the broker reports a stream with the `OK` code.
 
 ```php
 public function streamExists(string $name): bool
@@ -544,7 +545,7 @@ public function streamExists(string $name): bool
 
 #### Return Value
 
-`bool` - `true` if the stream exists, `false` otherwise
+`bool` - `true` only if the broker reports the stream with the `OK` code. `false` does not prove that the stream is missing: it covers every other code, for example `ACCESS_REFUSED` or `STREAM_NOT_AVAILABLE`. It also covers a reply without an entry for the stream. To create a missing stream, use [streamStatus()](#streamstatus).
 
 #### Exceptions
 
@@ -558,7 +559,52 @@ public function streamExists(string $name): bool
 #### Example
 
 ```php
-if (!$connection->streamExists('my-stream')) {
+if ($connection->streamExists('my-stream')) {
+    echo "The stream exists\n";
+}
+```
+
+---
+
+### streamStatus()
+
+Return the response code that the broker reports for a stream.
+
+```php
+public function streamStatus(string $stream): ResponseCodeEnum
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$stream` | `string` | Yes | Name of the stream to check |
+
+#### Return Value
+
+`ResponseCodeEnum` - the per-stream code from the Metadata response. A non-OK code is a normal result, not an exception:
+
+- `OK` - The stream exists. This does not prove that the leader is available: RabbitMQ 4.4.2 also sends `OK` when the node of the leader is down, with the leader reference 65535 in the metadata.
+- `STREAM_NOT_EXIST` - The stream does not exist
+- `STREAM_NOT_AVAILABLE` - The stream exists but has no leader at the moment. Wait and try again.
+- `ACCESS_REFUSED` - The user has no permission for this stream name. The broker sends this code for a missing stream too.
+- Any other code - The broker did not say whether the stream exists. Do not create the stream.
+
+#### Exceptions
+
+- `ProtocolException` - If the response has no entry for the stream, carries a code that `ResponseCodeEnum` does not know, or has an unexpected command or version
+- `UnexpectedResponseException` - If the server returns an unexpected response
+- `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
+- `ConnectionException` - If the socket is not connected, or a write or read fails
+- `DeserializationException` - If the response frame cannot be deserialized
+- `TimeoutException` - If the response does not arrive in time
+
+#### Example
+
+```php
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+
+if ($connection->streamStatus('my-stream') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection->createStream('my-stream');
 }
 ```
@@ -1152,8 +1198,8 @@ public function createConsumer(
 |-----------|------|----------|-------------|
 | `$stream` | `string` | Yes | Name of the stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification (see `OffsetSpec` factory methods) |
-| `$name` | `?string` | No | Consumer name for offset tracking. Required for `storeOffset()`, `queryOffset()`, and `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or `$autoCommit` is above 0, and at `storeOffset()`/`queryOffset()` otherwise. |
-| `$autoCommit` | `int` | No | Auto-commit interval (number of messages); each store writes the last processed offset. `0` disables auto-commit. |
+| `$name` | `?string` | No | Consumer name for offset tracking. Required for `storeOffset()`, `queryOffset()`, and `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set), and at `storeOffset()`/`queryOffset()` otherwise. |
+| `$autoCommit` | `int` | No | Auto-commit interval (number of messages); each store writes the last processed offset. `0` disables the count trigger. |
 | `$initialCredit` | `int` | No | Initial (and minimum) number of chunks in flight, 1–32767. Default: `10` |
 | `$filterValues` | `array<int, string>` | No | Broker-side stream filtering values (`filter.0`, `filter.1`, ... properties). Chunk-granular — see the [Consumer API reference](consumer.md). |
 | `$matchUnfiltered` | `bool` | No | When `$filterValues` is non-empty, also deliver messages published with no filter value. |
@@ -1164,7 +1210,7 @@ public function createConsumer(
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
-| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
 
 #### OffsetSpec Factory Methods
 
@@ -1185,7 +1231,7 @@ public function createConsumer(
   - `$maxBufferSize` is not positive, or `$initialCredit` is outside 1 to 32767
   - `$creditWindowBytes` is negative, or `$maxDecodeDepth` is below 1
   - `$singleActiveConsumer` is set without `$name`
-  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or `$autoCommit` is above 0
+  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set)
   - the serialized request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If the broker rejects the Subscribe with a non-OK response code, or the response has an unexpected command or version
 - `DeserializationException` - If a response frame cannot be deserialized
@@ -1320,7 +1366,7 @@ public function createSuperStreamConsumer(
 |-----------|------|----------|-------------|
 | `$superStream` | `string` | Yes | Name of the super stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification, applied to every partition |
-| `$name` | `?string` | No | Consumer name, shared by every partition's subscription. Required for `singleActiveConsumer` — the broker groups the per-partition subscriptions into one single-active-consumer group *per partition* using this shared name. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or `$autoCommit` is above 0, and at `storeOffset()`/`queryOffset()` otherwise. |
+| `$name` | `?string` | No | Consumer name, shared by every partition's subscription. Required for `singleActiveConsumer` — the broker groups the per-partition subscriptions into one single-active-consumer group *per partition* using this shared name. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set), and at `storeOffset()`/`queryOffset()` otherwise. |
 | `$autoCommit` | `int` | No | Auto-commit interval (messages), passed through to every partition's `Consumer` |
 | `$initialCredit` | `int` | No | Initial flow control credits, passed through to every partition's `Consumer` |
 | `$singleActiveConsumer` | `bool` | No | Enables single active consumer per partition. Requires `$name`. |
@@ -1329,7 +1375,7 @@ public function createSuperStreamConsumer(
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
 | `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
-| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). Enables auto-commit on its own: `close()` and a deactivation then also store the final offset. |
 
 #### Return Value
 
@@ -1343,7 +1389,7 @@ public function createSuperStreamConsumer(
 - `InvalidArgumentException` - If one of these cases occurs:
   - a Consumer argument is out of range, including a non-positive `$maxBufferSize`
   - `$singleActiveConsumer` is set without `$name`
-  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or `$autoCommit` is above 0
+  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set)
   - a `partitions()` request or a per-partition `Subscribe` request exceeds the negotiated outgoing frame size
 - `DeserializationException` - If a response frame cannot be deserialized
 - `TimeoutException` - If a response does not arrive in time
@@ -1735,12 +1781,13 @@ Creating and managing streams programmatically:
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 
 $connection = Connection::create('localhost');
 
 // Ensure stream exists with proper configuration
 $streamName = 'events';
-if (!$connection->streamExists($streamName)) {
+if ($connection->streamStatus($streamName) === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection->createStream($streamName, [
         'max-length-bytes' => '1073741824',  // 1GB
         'max-age' => '7D',                   // 7 days

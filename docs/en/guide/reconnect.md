@@ -76,6 +76,21 @@ same paths that already handle a `MetadataUpdate`:
   dropping vanished ones, because a change made during the outage never
   arrives as a `MetadataUpdate` on the new socket (#1131).
 
+### Replicated streams
+
+Use `ReconnectSettings` for consumers of replicated streams. A leader election
+drops their subscriptions, and the recovery sends `StreamStats` and `Subscribe`
+requests while the election can still run. RabbitMQ 4.4.2 closes the client
+connection when such a request meets a stopping stream member. The probe that
+runs after the `MetadataUpdate` does not report that error; the next operation
+finds the closed socket. With `ReconnectSettings` that operation reconnects and
+the consumer resumes. Without it, the operation throws `ConnectionException`.
+
+The library sends one probe per stream for each `MetadataUpdate`, not one per
+consumer, which lowers the number of requests during an election. It does not
+remove the risk. See
+[Consuming → Stream Deleted or Leader Moved](consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
+
 ### Lazy, not transparent
 
 Recovery happens on the next operation, not in the middle of the call that
@@ -203,7 +218,7 @@ After a broker restart, a call can fail with `ProtocolException` and the respons
 2. Call `Connection::create()` to open a new connection.
 3. Create each producer and consumer again on the new connection.
 4. Use the same `name` for a producer or a consumer, so that the broker keeps its state.
-5. Create the stream once, outside the retry loop.
+5. Create the stream once, outside the retry loop. Create it only when `streamStatus()` returns `STREAM_NOT_EXIST`. `streamExists()` also returns `false` for other codes, such as `STREAM_NOT_AVAILABLE` for a stream that exists.
 
 ## Reconnect a Producer
 
@@ -220,7 +235,7 @@ use CrazyGoat\RabbitStream\Exception\ProtocolException;
 
 // Create the stream once, outside the retry loop.
 $setup = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
-if (!$setup->streamExists('orders')) {
+if ($setup->streamStatus('orders') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $setup->createStream('orders');
 }
 $setup->close();
@@ -281,7 +296,7 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 // Create the stream once, outside the retry loop.
 $setup = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
-if (!$setup->streamExists('orders')) {
+if ($setup->streamStatus('orders') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $setup->createStream('orders');
 }
 $setup->close();
