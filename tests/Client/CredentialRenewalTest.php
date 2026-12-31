@@ -556,7 +556,9 @@ final class CredentialRenewalTest extends TestCase
         $stream->method('ensureConnected')->willReturnCallback(function (): void {
             $this->reconnect();
             $this->connected = true;
-            ($this->afterReconnect ?? static fn (): null => null)();
+            if ($this->afterReconnect instanceof \Closure) {
+                ($this->afterReconnect)();
+            }
         });
         $stream->method('close')->willReturnCallback(function (): void {
             $this->closes++;
