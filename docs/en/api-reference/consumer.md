@@ -566,19 +566,31 @@ public function wasStreamRecreated(): bool
 Whether this consumer restarted from its initial `OffsetSpec` because the stream
 was deleted and recreated. Offsets that the application saved for the old stream
 are then no longer valid. This method is on the `Consumer` class only, not on
-`ConsumerInterface`.
+`ConsumerInterface`, which `createConsumer()` and `getConsumers()` return. Check the
+class first:
+
+```php
+if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
+    // Drop offsets and state saved for the old stream.
+}
+```
 
 - The value becomes `true` when the re-subscribe to the recreated stream succeeds.
   While the stream is still missing it is `false`.
 - It stays `true` for the lifetime of the consumer, also after a later leader move
   or reconnect. A second recreate does not change it, but it logs a new warning.
 - A leader move alone never sets it and logs nothing.
-- `false` is not a proof that the stream is the same: see the detection limit under
-  [`resubscribeIfLost()`](#resubscribeiflost).
+- `false` is not a proof that the stream is the same. See the detection limit under
+  [`resubscribeIfLost()`](#resubscribeiflost). Also, a consumer that has processed no
+  message (since its creation or its last restart) does not probe the stream: it sees
+  a recreate only when a re-subscribe meets the missing stream.
 
 Each restart logs one warning, also when the re-subscribe needed several attempts.
 The context has `subscriptionId`, `stream` and `lastOffset` (the last processed
 offset in the old stream, or `null` when no message was processed).
+
+After a restart the consumer forgets its position in the old stream, so a later loss
+or auto-commit does not use the old offset on the new stream.
 
 ### resubscribeIfLost()
 

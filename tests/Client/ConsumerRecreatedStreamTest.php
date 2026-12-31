@@ -8,8 +8,12 @@ use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
+use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
+use CrazyGoat\RabbitStream\Request\StoreOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
+use CrazyGoat\RabbitStream\Response\ConsumerUpdateResponseV1;
+use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
@@ -30,6 +34,14 @@ use PHPUnit\Framework\TestCase;
  */
 class ConsumerRecreatedStreamTest extends TestCase
 {
+    /** @var list<OffsetSpec> Offsets of the Subscribe requests of consumerWithReplies(). */
+    private array $subscribedOffsets = [];
+    /** @var list<int> Offsets stored by the consumer of consumerWithReplies(). */
+    private array $storedOffsets = [];
+    /** Runs while the first re-subscribe waits for its reply. */
+    private ?\Closure $duringResubscribe = null;
+    private ?\Closure $consumerUpdateHandler = null;
+
     public function testResumeOffsetRestartsFromOriginalSpecWhenMetadataUpdateFindsTheStreamDeleted(): void
     {
         // The recreated stream is longer than what was consumed (committed_offset
@@ -300,7 +312,8 @@ class ConsumerRecreatedStreamTest extends TestCase
         $this->assertTrue($consumer->wasStreamRecreated());
         $this->assertCount(1, $logger->warningMessages());
 
-        // A plain reconnect, then a leader move.
+        // A plain reconnect, then a leader move, after reading from the new stream.
+        $this->setProgress($consumer, 5);
         $consumer->onConnectionReestablished();
         $this->assertTrue($consumer->resubscribeIfLost());
         $metadataHandler();
@@ -311,6 +324,149 @@ class ConsumerRecreatedStreamTest extends TestCase
         $this->assertCount(1, $logger->warningMessages());
     }
 
+    /** @return iterable<string, array{bool, int}> */
+    public static function lossBeforeTheFirstRead(): iterable
+    {
+        yield 'reconnect, new stream shorter' => [true, 3];
+        yield 'reconnect, new stream past the old offset' => [true, 200];
+        yield 'leader move, new stream shorter' => [false, 3];
+        yield 'leader move, new stream past the old offset' => [false, 200];
+    }
+
+    /** @dataProvider lossBeforeTheFirstRead */
+    public function testASecondLossBeforeTheFirstReadRestartsAgainWithoutASecondWarning(
+        bool $reconnect,
+        int $committedOffset
+    ): void {
+        $logger = new RecordingLogger();
+        [$consumer, $metadataHandler] = $this->consumerWithReplies(
+            $logger,
+            [-1, $committedOffset, $committedOffset],
+            []
+        );
+        $metadataHandler();
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $reconnect ? $consumer->onConnectionReestablished() : $metadataHandler();
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertSame(2, $consumer->getResubscribeCount());
+        $this->assertCount(3, $this->subscribedOffsets);
+        $this->assertSame(
+            OffsetSpec::TYPE_FIRST,
+            $this->subscribedOffsets[2]->getType(),
+            'The offset of the old stream must not be used on the new one'
+        );
+        $this->assertTrue($consumer->wasStreamRecreated());
+        $this->assertCount(1, $logger->warningMessages());
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function closeAfterARecreate(): iterable
+    {
+        yield 'after the re-subscribe' => [true];
+        yield 'before the re-subscribe' => [false];
+    }
+
+    /** @dataProvider closeAfterARecreate */
+    public function testCloseDoesNotStoreTheOldOffsetOnTheNewStream(bool $resubscribe): void
+    {
+        [$consumer, $metadataHandler] = $this->consumerWithReplies(
+            new RecordingLogger(),
+            [-1],
+            [],
+            options: ['name' => 'app', 'autoCommit' => 1000]
+        );
+        $metadataHandler();
+        if ($resubscribe) {
+            $this->assertTrue($consumer->resubscribeIfLost());
+        }
+
+        $consumer->close();
+
+        $this->assertSame([], $this->storedOffsets);
+    }
+
+    public function testCloseStillStoresTheOffsetAfterALeaderMove(): void
+    {
+        [$consumer, $metadataHandler] = $this->consumerWithReplies(
+            new RecordingLogger(),
+            [109, 109],
+            [],
+            options: ['name' => 'app', 'autoCommit' => 1000]
+        );
+        $metadataHandler();
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $consumer->close();
+
+        $this->assertSame([104], $this->storedOffsets);
+    }
+
+    public function testADemotionDuringTheRestartDoesNotStoreTheOldOffset(): void
+    {
+        // The broker may push ConsumerUpdate before the SubscribeResponse.
+        [$consumer, $metadataHandler] = $this->consumerWithReplies(
+            new RecordingLogger(),
+            [-1],
+            [],
+            options: ['name' => 'app', 'autoCommit' => 1000, 'singleActiveConsumer' => true]
+        );
+        $this->duringResubscribe = function (): void {
+            $this->assertInstanceOf(\Closure::class, $this->consumerUpdateHandler);
+            ($this->consumerUpdateHandler)(new ConsumerUpdateResponseV1(1, false));
+        };
+        $metadataHandler();
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertNull($this->duringResubscribe, 'The ConsumerUpdate must have been dispatched');
+        $this->assertSame([], $this->storedOffsets);
+    }
+
+    public function testAShorterStreamStaysRecreatedWhenTheResubscribeIsRetried(): void
+    {
+        // The stream grows past offset 104 between the two attempts.
+        $logger = new RecordingLogger();
+        [$consumer, $metadataHandler] = $this->consumerWithReplies(
+            $logger,
+            [null, 4, 200],
+            [ResponseCodeEnum::STREAM_NOT_AVAILABLE]
+        );
+        $metadataHandler();
+        $this->assertFalse($consumer->resubscribeIfLost());
+        $this->assertSame([], $logger->records);
+        $this->retryNow($consumer);
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertSame(OffsetSpec::TYPE_FIRST, $this->subscribedOffsets[2]->getType());
+        $this->assertSame(
+            [['subscriptionId' => 1, 'stream' => 'test-stream', 'lastOffset' => 104]],
+            $logger->warningContexts()
+        );
+    }
+
+    public function testAConsumerThatReadNothingStaysSilentOnALeaderMoveAndAReconnect(): void
+    {
+        $logger = new RecordingLogger();
+        [$consumer, $metadataHandler] = $this->consumerWithReplies(
+            $logger,
+            [],
+            [ResponseCodeEnum::STREAM_NOT_AVAILABLE],
+            false
+        );
+
+        $metadataHandler();
+        $this->assertFalse($consumer->resubscribeIfLost());
+        $this->retryNow($consumer);
+        $this->assertTrue($consumer->resubscribeIfLost());
+        $consumer->onConnectionReestablished();
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertSame(2, $consumer->getResubscribeCount());
+        $this->assertFalse($consumer->wasStreamRecreated());
+        $this->assertSame([], $logger->records);
+    }
+
     /**
      * A consumer that last processed offset 104 (unless $processed is false).
      *
@@ -318,13 +474,15 @@ class ConsumerRecreatedStreamTest extends TestCase
      *                                         in order; null leaves the key out.
      * @param list<ResponseCodeEnum> $resubscribeErrors Errors of the first re-subscribes;
      *                                                  the later ones succeed.
+     * @param array{name?: string, autoCommit?: int, singleActiveConsumer?: bool} $options
      * @return array{Consumer, callable(): void} The consumer and its MetadataUpdate handler.
      */
     private function consumerWithReplies(
         RecordingLogger $logger,
         array $committedOffsets,
         array $resubscribeErrors,
-        bool $processed = true
+        bool $processed = true,
+        array $options = []
     ): array {
         $metadataHandler = null;
         $subscribed = false;
@@ -335,6 +493,18 @@ class ConsumerRecreatedStreamTest extends TestCase
                     $metadataHandler = $handler;
                 }
             );
+        $connection->method('registerConsumerUpdateHandler')
+            ->willReturnCallback(function (int $id, callable $handler): void {
+                $this->consumerUpdateHandler = \Closure::fromCallable($handler);
+            });
+        $connection->method('isConnected')->willReturn(true);
+        $connection->method('sendMessage')->willReturnCallback(function (object $request): void {
+            if ($request instanceof StoreOffsetRequestV1) {
+                $offset = $request->toArray()['offset'];
+                $this->assertIsInt($offset);
+                $this->storedOffsets[] = $offset;
+            }
+        });
         $connection->method('request')->willReturnCallback(
             function (object $request) use (&$subscribed, &$committedOffsets, &$resubscribeErrors): object {
                 if ($request instanceof StreamStatsRequestV1) {
@@ -344,7 +514,18 @@ class ConsumerRecreatedStreamTest extends TestCase
                         $committed === null ? [] : [new Statistic('committed_offset', $committed)]
                     );
                 }
+                if ($request instanceof QueryOffsetRequestV1) {
+                    return new QueryOffsetResponseV1();
+                }
                 if ($request instanceof SubscribeRequestV1) {
+                    $offsetSpec = (new \ReflectionProperty($request, 'offsetSpec'))->getValue($request);
+                    $this->assertInstanceOf(OffsetSpec::class, $offsetSpec);
+                    $this->subscribedOffsets[] = $offsetSpec;
+                    if ($subscribed && $this->duringResubscribe instanceof \Closure) {
+                        $callback = $this->duringResubscribe;
+                        $this->duringResubscribe = null;
+                        $callback();
+                    }
                     $error = $subscribed ? array_shift($resubscribeErrors) : null;
                     $subscribed = true;
                     if ($error instanceof ResponseCodeEnum) {
@@ -355,14 +536,20 @@ class ConsumerRecreatedStreamTest extends TestCase
             }
         );
 
-        $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), logger: $logger);
+        $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), ...$options, logger: $logger);
         if ($processed) {
-            (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
-            (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+            $this->setProgress($consumer, 104);
         }
         $this->assertIsCallable($metadataHandler);
 
         return [$consumer, $metadataHandler];
+    }
+
+    private function setProgress(Consumer $consumer, int $lastOffset): void
+    {
+        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
+        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new \ReflectionProperty($consumer, 'messagesProcessed'))->setValue($consumer, 1);
     }
 
     /** Make the next re-subscribe attempt due now instead of after the back-off. */

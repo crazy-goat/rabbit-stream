@@ -739,15 +739,27 @@ $consumer = $connection->createConsumer('my-stream', OffsetSpec::first());
 
 $messages = $consumer->read(timeout: 5.0);   // re-subscribes, then reads
 echo $consumer->getResubscribeCount();       // 1
-var_dump($consumer->wasStreamRecreated());   // bool(true)
+if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
+    // The stream is a new one: drop offsets and state saved for the old stream.
+}
 ```
+
+`wasStreamRecreated()` is on the `CrazyGoat\RabbitStream\Client\Consumer` class only.
+`createConsumer()` returns `ConsumerInterface`, so check the class first.
 
 `wasStreamRecreated()` tells a restart on a recreated stream from a leader move.
 It becomes `true` when the consumer has re-subscribed from its initial
 `OffsetSpec`, and it stays `true` for the lifetime of the consumer. Use it to drop
 offsets or deduplication state that you saved for the old stream. The consumer also
 logs one warning per restart to the logger of the connection. A leader move gives
-neither signal, and a recreate that hits the limit above gives neither signal too.
+neither signal. Two recreates also give neither signal: one that hits the limit
+above, and one that completes before the re-subscribe while the consumer has
+processed no message (since its creation or its last restart). In the second case
+the consumer starts from its initial `OffsetSpec`, as it would on the old stream.
+
+After a restart the consumer forgets its position in the old stream. Another loss
+before the first read starts from the initial `OffsetSpec` again, and auto-commit
+does not store the old offset on the new stream.
 
 `isSubscriptionLost()` reports whether the subscription is currently down, and
 `resubscribeIfLost()` attempts one re-subscribe immediately (returning `false`
@@ -756,8 +768,16 @@ when the stream is still gone). Any broker error other than
 rather than retried.
 
 For a `SuperStreamConsumer` this happens per partition: one deleted partition
-does not stop the others. Call `wasStreamRecreated()` on the partition consumers
-from `getConsumers()`; their warnings name the partition stream.
+does not stop the others. The warning names the partition stream. To read the
+signal, check the partition consumers:
+
+```php
+foreach ($superStreamConsumer->getConsumers() as $partition => $consumer) {
+    if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
+        echo "Partition {$partition} was recreated\n";
+    }
+}
+```
 
 > **Cluster note**: a leader move to a different node cannot be followed on the
 > same connection. Consuming can be served by any replica, so this affects

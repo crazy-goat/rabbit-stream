@@ -54,12 +54,18 @@ final class ConsumerSubscription
 
     /**
      * Set once the stream was seen to be gone while the subscription was lost:
-     * it was deleted (STREAM_NOT_EXIST) or recreated and still empty. Both mean
-     * the offsets the consumer processed no longer describe the stream, so the
-     * next resume restarts from the original OffsetSpec. A leader move keeps
-     * the stream's data and leaves this false.
+     * it was deleted (STREAM_NOT_EXIST), or recreated and still empty or shorter
+     * than what was consumed. All mean that the offsets the consumer processed no
+     * longer describe the stream, so the next resume restarts from the original
+     * OffsetSpec. A leader move keeps the stream's data and leaves this false.
      */
     private bool $streamRecreated = false;
+
+    /**
+     * Last offset processed in the replaced stream, for the log record: the
+     * Consumer forgets it before the Subscribe, which can need several attempts.
+     */
+    private ?int $replacedStreamOffset = null;
 
     /**
      * Public verdict behind Consumer::wasStreamRecreated(). Unlike
@@ -110,6 +116,15 @@ final class ConsumerSubscription
     public function isLost(): bool
     {
         return $this->subscriptionLost;
+    }
+
+    /**
+     * Whether the stream is known to be recreated and the restart on it is still
+     * pending, so the processed offset does not belong to the current stream.
+     */
+    public function isRestartPending(): bool
+    {
+        return $this->streamRecreated;
     }
 
     /**
@@ -186,8 +201,9 @@ final class ConsumerSubscription
      *
      * @param bool $hasProcessedMessage Whether the consumer already read a message.
      * @param int $lastOffset Offset of the last processed message.
-     * @param callable(OffsetSpec): void $sendSubscribe Sends the Subscribe frame
-     *        for the resume offset (Consumer::sendSubscribe()).
+     * @param callable(OffsetSpec, bool): void $sendSubscribe Sends the Subscribe frame
+     *        for the resume offset (Consumer::sendSubscribe()). The flag is true when
+     *        the stream was recreated: the caller must first forget its old position.
      * @return bool|null Null when the subscription was never lost, true when it
      *                   is live again, false when the stream is still
      *                   missing/unavailable and the next attempt is scheduled
@@ -215,7 +231,10 @@ final class ConsumerSubscription
 
         try {
             $resume = $this->resumeOffset($hasProcessedMessage, $lastOffset);
-            $sendSubscribe($resume);
+            if ($this->streamRecreated && $hasProcessedMessage) {
+                $this->replacedStreamOffset = $lastOffset;
+            }
+            $sendSubscribe($resume, $this->streamRecreated);
         } catch (ProtocolException $e) {
             $retryable = in_array(
                 $e->getResponseCode(),
@@ -235,13 +254,13 @@ final class ConsumerSubscription
             return false;
         }
 
-        // With a processed message, resumeOffset() returns the original OffsetSpec
-        // only for a recreated stream (proven, or shorter than what was consumed).
-        $restarted = $this->streamRecreated || ($hasProcessedMessage && $resume === $this->offset);
+        $restarted = $this->streamRecreated;
+        $replacedStreamOffset = $this->replacedStreamOffset;
         $this->subscriptionLost = false;
         // The position now refers to the stream that answered the Subscribe;
         // a later loss is judged on its own evidence.
         $this->streamRecreated = false;
+        $this->replacedStreamOffset = null;
         $this->resubscribeCount++;
         // Reported only here, after the Subscribe succeeded: retries of one
         // recreate give one record, and a stream that stays deleted gives none.
@@ -255,7 +274,7 @@ final class ConsumerSubscription
             ), [
                 'subscriptionId' => $this->subscriptionId,
                 'stream' => $this->stream,
-                'lastOffset' => $hasProcessedMessage ? $lastOffset : null,
+                'lastOffset' => $replacedStreamOffset,
             ]);
         }
         return true;
@@ -327,9 +346,13 @@ final class ConsumerSubscription
         }
         foreach ($response->getStats() as $stat) {
             if ($stat->getKey() === 'committed_offset') {
-                return $stat->getValue() < $lastOffset
-                    ? $this->offset
-                    : OffsetSpec::offset(self::nextOffsetAfter($lastOffset));
+                if ($stat->getValue() < $lastOffset) {
+                    // Remembered, because a failed Subscribe is retried and the
+                    // new stream can grow past lastOffset in the meantime.
+                    $this->streamRecreated = true;
+                    return $this->offset;
+                }
+                break;
             }
         }
         return OffsetSpec::offset(self::nextOffsetAfter($lastOffset));

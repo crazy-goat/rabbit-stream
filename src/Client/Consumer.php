@@ -380,8 +380,10 @@ class Consumer implements ConsumerInterface
      * move alone never sets it. Each restart also logs one warning.
      *
      * A recreated stream that already grew past the last processed offset before
-     * the client serviced the MetadataUpdate cannot be detected, so false is not
-     * a proof that the stream is the same.
+     * the client serviced the MetadataUpdate cannot be detected. A consumer that
+     * has processed no message (since its creation or its last restart) sees a
+     * recreate only when a re-subscribe meets the missing stream. So false is not a
+     * proof that the stream is the same.
      *
      * @return bool True once this consumer restarted on a recreated stream.
      */
@@ -474,7 +476,15 @@ class Consumer implements ConsumerInterface
         $resubscribed = $this->subscription->resubscribeIfLost(
             $this->hasProcessedMessage,
             $this->lastOffset,
-            function (OffsetSpec $offset): void {
+            function (OffsetSpec $offset, bool $streamRecreated): void {
+                if ($streamRecreated) {
+                    // The position belongs to the old stream. Forget it before the
+                    // Subscribe: a ConsumerUpdate that arrives while waiting for the
+                    // reply, a later resume and close() must not use it.
+                    $this->hasProcessedMessage = false;
+                    $this->lastOffset = 0;
+                    $this->messagesProcessed = 0;
+                }
                 $this->sendSubscribe($offset);
             },
         );
@@ -1155,13 +1165,15 @@ class Consumer implements ConsumerInterface
             // one the active member has already stored (see
             // defaultConsumerUpdateHandler()). Inside the try so the id is still
             // released when the store fails (a loss not detected yet, or
-            // reconnect off).
+            // reconnect off). The offset of a stream that was deleted and
+            // recreated is not stored on the new one (#1104).
             if (
                 $canSend
                 && $this->autoCommit > 0
                 && $this->name !== null
                 && $this->messagesProcessed > 0
                 && $this->active
+                && !$this->subscription->isRestartPending()
             ) {
                 $this->storeOffset($this->lastOffset);
             }
