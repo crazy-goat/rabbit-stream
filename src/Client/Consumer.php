@@ -20,6 +20,7 @@ use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
 use CrazyGoat\RabbitStream\Request\UnsubscribeRequestV1;
 use CrazyGoat\RabbitStream\Response\ConsumerUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\CreditResponseV1;
+use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Util\ReferenceLength;
@@ -397,9 +398,9 @@ class Consumer implements ConsumerInterface
         return $this->subscription->wasStreamRecreated();
     }
 
-    private function onStreamUnavailable(): void
+    private function onStreamUnavailable(?object $update): void
     {
-        $this->subscription->onStreamUnavailable($this->hasProcessedMessage);
+        $this->subscription->onStreamUnavailable($this->hasProcessedMessage, $update);
     }
 
     /**
@@ -740,8 +741,8 @@ class Consumer implements ConsumerInterface
         $this->connection->registerMetadataUpdateHandler(
             $this->stream,
             "subscription-{$this->subscriptionId}",
-            function (): void {
-                $this->onStreamUnavailable();
+            function (?MetadataUpdateResponseV1 $update = null): void {
+                $this->onStreamUnavailable($update);
             }
         );
 

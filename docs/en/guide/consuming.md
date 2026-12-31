@@ -726,6 +726,16 @@ recovers on its own:
   runs while the `MetadataUpdate` is dispatched by a library call, so a
   `read()`/`readOne($timeout)` that services the frame can run past its own
   timeout by up to that probe.
+- One `MetadataUpdate` starts one probe per stream and connection. All consumers
+  of the stream on that connection share the answer, and each applies it to its
+  own progress: a consumer that has read nothing is not marked as restarted.
+- A probe without a clear answer (a timeout, `STREAM_NOT_AVAILABLE`, an
+  unexpected reply) is not repeated at once. The re-subscribe is the retry: each
+  consumer that has processed a message asks for the statistics again on its next
+  `read()`/`readOne()`. While the stream is unavailable or its statistics are not
+  settled, it tries again with the 50 ms to 1 s back-off. Each attempt is one
+  `StreamStats` request per consumer. A deleted, empty or shorter stream is still
+  detected there.
 - `committed_offset` -1 alone does not prove a recreate. After a leader election a
   healthy replicated stream reports it for a short time (5-160 ms on RabbitMQ 4),
   while `last_chunk_id` shows that the data is there. The consumer then waits with
@@ -790,6 +800,15 @@ foreach ($superStreamConsumer->getConsumers() as $partition => $consumer) {
     }
 }
 ```
+
+> **Replicated streams**: create the connection with
+> [`ReconnectSettings`](reconnect.md#automatic-reconnect-opt-in). A leader
+> election sends a `MetadataUpdate`, and the consumer then asks for statistics
+> and re-subscribes while the election can still run. RabbitMQ 4.4.2 closes the
+> client connection when such a request meets a stopping stream member. With
+> `ReconnectSettings` the next `read()` reconnects and resumes. Without it,
+> `read()` throws `ConnectionException`, and you must create the connection and
+> the consumers again.
 
 > **Cluster note**: a leader move to a different node cannot be followed on the
 > same connection. Consuming can be served by any replica, so this affects

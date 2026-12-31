@@ -76,6 +76,21 @@ same paths that already handle a `MetadataUpdate`:
   dropping vanished ones, because a change made during the outage never
   arrives as a `MetadataUpdate` on the new socket (#1131).
 
+### Replicated streams
+
+Use `ReconnectSettings` for consumers of replicated streams. A leader election
+drops their subscriptions, and the recovery sends `StreamStats` and `Subscribe`
+requests while the election can still run. RabbitMQ 4.4.2 closes the client
+connection when such a request meets a stopping stream member. The probe that
+runs after the `MetadataUpdate` does not report that error; the next operation
+finds the closed socket. With `ReconnectSettings` that operation reconnects and
+the consumer resumes. Without it, the operation throws `ConnectionException`.
+
+The library sends one probe per stream for each `MetadataUpdate`, not one per
+consumer, which lowers the number of requests during an election. It does not
+remove the risk. See
+[Consuming → Stream Deleted or Leader Moved](consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
+
 ### Lazy, not transparent
 
 Recovery happens on the next operation, not in the middle of the call that

@@ -74,6 +74,15 @@ final class ConsumerSubscription
      */
     private bool $restartedAfterRecreate = false;
 
+    /**
+     * Probe verdicts by MetadataUpdate frame: StreamConnection gives one frame
+     * object to the handlers of every consumer of the stream, so they share one
+     * probe (#1105). The entry goes away with the frame.
+     *
+     * @var \WeakMap<object, bool>|null
+     */
+    private static ?\WeakMap $probeVerdicts = null;
+
     private float $nextResubscribeAt = 0.0;
     private float $resubscribeBackoff = self::RESUBSCRIBE_INITIAL_BACKOFF;
     private int $resubscribeCount = 0;
@@ -146,7 +155,11 @@ final class ConsumerSubscription
         return $this->nextResubscribeAt;
     }
 
-    public function onStreamUnavailable(bool $hasProcessedMessage): void
+    /**
+     * @param bool $hasProcessedMessage Whether the consumer already read a message.
+     * @param object|null $update The MetadataUpdate frame that reported the loss.
+     */
+    public function onStreamUnavailable(bool $hasProcessedMessage, ?object $update = null): void
     {
         // The probe below reads frames, so it can dispatch another MetadataUpdate
         // for the same stream before it returns. Probe only on the transition to
@@ -158,7 +171,7 @@ final class ConsumerSubscription
         // stats request for a deleted stream with STREAM_NOT_EXIST, and a leader
         // move still reports the stream. Only an unanswered question keeps the
         // old heuristics (see detectStreamRecreated()).
-        if (!$wasLost && !$this->streamRecreated && $this->detectStreamRecreated($hasProcessedMessage)) {
+        if (!$wasLost && !$this->streamRecreated && $this->detectStreamRecreated($hasProcessedMessage, $update)) {
             $this->streamRecreated = true;
         }
         $this->resetForLostSubscription();
@@ -402,16 +415,34 @@ final class ConsumerSubscription
      * resumeOffset() in charge; the caller keeps retrying the re-subscribe and
      * a STREAM_NOT_EXIST answer there also marks the stream as recreated.
      *
+     * One MetadataUpdate frame gets at most one probe for all consumers of the
+     * stream on the connection (#1105). Sharing is safe because the verdict
+     * depends only on the reply, not on the consumer's offset; a consumer that
+     * has read nothing is never marked. An inconclusive verdict is shared too:
+     * the probe is deliberately not repeated, so no more requests meet a leader
+     * election. resumeOffset() is the retry: every consumer asks again on its
+     * next read, with back-off, and proves every recreate this probe can prove.
+     *
      * The answers were verified on RabbitMQ 4.4. A broker that does not report
      * `committed_offset` (before RabbitMQ 4.3) leaves the answer inconclusive.
      * A reply without `last_chunk_id` (no known broker) is judged by
      * `committed_offset` alone.
      */
-    private function detectStreamRecreated(bool $hasProcessedMessage): bool
+    private function detectStreamRecreated(bool $hasProcessedMessage, ?object $update): bool
     {
         if (!$hasProcessedMessage) {
             return false;
         }
+        if ($update === null) {
+            return $this->probeStreamRecreated();
+        }
+        self::$probeVerdicts ??= new \WeakMap();
+
+        return self::$probeVerdicts[$update] ??= $this->probeStreamRecreated();
+    }
+
+    private function probeStreamRecreated(): bool
+    {
         try {
             $response = $this->connection->request(
                 new StreamStatsRequestV1($this->stream),

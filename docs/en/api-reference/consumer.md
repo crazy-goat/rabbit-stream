@@ -617,7 +617,10 @@ stream was deleted and created again. When the client services the
 stream (`committed_offset` and `last_chunk_id` both -1) proves the recreate, and a recreated stream that
 is shorter than what was consumed is caught by its committed offset. The probe
 is one synchronous round trip with a 5 s timeout, so the call that services the
-frame can overrun its own timeout by up to that value. A recreate that is
+frame can overrun its own timeout by up to that value. One `MetadataUpdate` starts
+one probe for all consumers of the stream on the connection, and each applies the
+answer to its own progress. A probe without a clear answer is not repeated; the
+re-subscribe asks for the statistics again. A recreate that is
 already repopulated when the frame is serviced looks like a healthy stream and
 is not detected.
 
