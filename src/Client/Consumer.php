@@ -457,8 +457,9 @@ class Consumer implements ConsumerInterface
      * still missing/unavailable and the next attempt is scheduled (back-off).
      *
      * @return bool True when the subscription is live again (or was never lost),
-     *                            false when the stream is still unavailable and a
-     *                            retry has been scheduled.
+     *                            false when the stream is still unavailable, or its
+     *                            statistics are not settled after a leader election,
+     *                            and a retry has been scheduled.
      * @throws ProtocolException If the broker rejects the re-subscribe with any
      *                            error other than STREAM_NOT_EXIST / STREAM_NOT_AVAILABLE.
      * @throws UnexpectedResponseException If the StreamStats reply used to pick the

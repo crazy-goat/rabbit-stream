@@ -600,8 +600,9 @@ public function resubscribeIfLost(): bool
 
 Attempts one re-subscribe right now, instead of waiting for the next
 `read()`/`readOne()`. Returns `true` when the subscription is live (or was
-never lost) and `false` when the stream is still missing and the next attempt
-has been scheduled (back-off grows from 50 ms to 1 s). Broker errors other
+never lost) and `false` when the stream is still missing, or its statistics are not
+settled after a leader election, and the next attempt has been scheduled (back-off
+grows from 50 ms to 1 s). Broker errors other
 than `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` are thrown as a
 `ProtocolException`.
 
@@ -609,14 +610,20 @@ The resume position is chosen automatically: right after the last processed
 message after a leader move, or the consumer's initial `OffsetSpec` when the
 stream was deleted and created again. When the client services the
 `MetadataUpdate`, a `StreamStats` probe runs: `STREAM_NOT_EXIST` or an empty
-stream (`committed_offset` -1) proves the recreate, and a recreated stream that
+stream (`committed_offset` and `last_chunk_id` both -1) proves the recreate, and a recreated stream that
 is shorter than what was consumed is caught by its committed offset. The probe
 is one synchronous round trip with a 5 s timeout, so the call that services the
 frame can overrun its own timeout by up to that value. A recreate that is
 already repopulated when the frame is serviced looks like a healthy stream and
-is not detected. The `-1` answer was verified on RabbitMQ 4.4; on a broker that
-reports it differently (RabbitMQ 3.9 or higher is supported) the previous
-committed-offset check applies.
+is not detected.
+
+`committed_offset` -1 with a `last_chunk_id` of 0 or more is not a recreate: a healthy
+replicated stream reports it for a short time after a leader election. The consumer
+then retries until the statistics are settled. A stream that is still confirming its
+log, or a new or lagging replica, can in rare cases look shorter than what was
+consumed. The consumer then restarts and delivers messages again, because the opposite
+mistake skips messages. Brokers before RabbitMQ 4.3 do not report `committed_offset`:
+only `STREAM_NOT_EXIST` proves a recreate there.
 
 See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
 

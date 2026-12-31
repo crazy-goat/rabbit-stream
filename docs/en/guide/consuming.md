@@ -709,10 +709,11 @@ recovers on its own:
 - If the stream was deleted and recreated its offsets start over. When the
   client services the `MetadataUpdate` (on the next `read()`/`readOne()`), the
   consumer asks the broker for the stream's statistics: `STREAM_NOT_EXIST`, or
-  a still empty stream (`committed_offset` -1), means the stream it read from is
-  gone, so it restarts from the initial `OffsetSpec` instead of skipping the
-  first messages of the new stream. A recreated stream that is shorter than what
-  was consumed is still caught by the committed-offset check.
+  a still empty stream (`committed_offset` and `last_chunk_id` both -1), means the
+  stream it read from is gone, so it restarts from the initial `OffsetSpec`
+  instead of skipping the first messages of the new stream. A recreated stream
+  that is shorter than what was consumed is still caught by the committed-offset
+  check.
   **Limit:** a recreate that is complete *and already repopulated* past the
   consumer's last offset before the client services the `MetadataUpdate` (the
   application simply does not read for a while) is invisible to this check: the
@@ -725,10 +726,18 @@ recovers on its own:
   runs while the `MetadataUpdate` is dispatched by a library call, so a
   `read()`/`readOne($timeout)` that services the frame can run past its own
   timeout by up to that probe.
-- The `committed_offset` -1 answer for an empty stream was verified on RabbitMQ
-  4.4. On a broker that reports the key differently (the library supports
-  RabbitMQ 3.9 or higher) the answer is inconclusive and the previous
-  committed-offset check applies, exactly as before this probe existed.
+- `committed_offset` -1 alone does not prove a recreate. After a leader election a
+  healthy replicated stream reports it for a short time (5-160 ms on RabbitMQ 4),
+  while `last_chunk_id` shows that the data is there. The consumer then waits with
+  the same back-off until the statistics are settled, and resumes after the last
+  processed message.
+- In rare cases a healthy stream can still look shorter than what was consumed:
+  while a slow quorum confirms the log again after an election, or when the answer
+  comes from a new or lagging replica. The consumer then restarts and delivers
+  messages again. This is on purpose, because the opposite mistake skips messages.
+- Brokers before RabbitMQ 4.3 do not report `committed_offset`. There only
+  `STREAM_NOT_EXIST` proves a recreate, and otherwise the consumer resumes after
+  the last processed message.
 - The adaptive credit window is granted again after the re-subscribe, so
   throughput returns to where it was.
 
