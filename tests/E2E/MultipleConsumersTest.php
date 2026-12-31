@@ -241,7 +241,7 @@ class MultipleConsumersTest extends E2ETestCase
 
     private function readOneWithTimeout(ConsumerInterface $consumer, float $timeout): ?Message
     {
-        $deadline = microtime(true) + (int)$timeout;
+        $deadline = microtime(true) + $timeout;
         while (microtime(true) < $deadline) {
             $msg = $consumer->readOne(timeout: 0.5);
             if ($msg instanceof Message) {

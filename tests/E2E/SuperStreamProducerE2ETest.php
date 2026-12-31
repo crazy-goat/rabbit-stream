@@ -52,15 +52,17 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         $producer = $this->connection->createSuperStreamProducer($this->superStreamName);
 
         $keys = [];
+        $expected = [];
         for ($i = 0; $i < 60; $i++) {
             $keys[] = "key-{$i}";
+            $expected[] = "message-{$i}";
             $producer->send("message-{$i}", "key-{$i}");
         }
         $producer->waitForConfirms(timeout: 5.0);
         $producer->close();
 
         $expectedCounts = $this->expectedCountsPerPartition($keys);
-        $totalReceived = 0;
+        $allReceived = [];
         foreach ($partitions as $partitionIndex => $partition) {
             $consumer = $this->connection->createConsumer($partition, OffsetSpec::first());
             $received = $this->readBodies($consumer, $expectedCounts[$partitionIndex]);
@@ -78,10 +80,13 @@ class SuperStreamProducerE2ETest extends E2ETestCase
                     "expected partition {$expectedPartitionIndex}"
                 );
             }
-            $totalReceived += count($received);
+            $allReceived = [...$allReceived, ...$received];
         }
 
-        $this->assertSame(60, $totalReceived);
+        // Compare the bodies, not the count: a duplicate must not hide a lost message.
+        sort($expected);
+        sort($allReceived);
+        $this->assertSame($expected, $allReceived);
     }
 
     public function testSendBatchCompressedPublishesCompressedSubBatchesPerPartition(): void
