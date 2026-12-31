@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Buffer;
 
 use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 class WriteBufferTest extends TestCase
@@ -126,7 +127,7 @@ class WriteBufferTest extends TestCase
 
     public function testAddInvalidUtf8StringThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('String must be valid UTF-8');
 
         $invalidUtf8 = "\x80\x81";
@@ -159,7 +160,7 @@ class WriteBufferTest extends TestCase
 
     public function testAddStringExceedingMaxLengthThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for string length');
 
         $tooLongString = str_repeat('a', 32768);
@@ -192,13 +193,13 @@ class WriteBufferTest extends TestCase
 
     public function testUInt16OutOfRangeThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         (new WriteBuffer())->addUInt16(0x10000);
     }
 
     public function testUInt8OutOfRangeThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         (new WriteBuffer())->addUInt8(256);
     }
 
@@ -331,49 +332,49 @@ class WriteBufferTest extends TestCase
     // Out-of-range validation tests
     public function testAddInt8OutOfRangeNegativeThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for int8');
         (new WriteBuffer())->addInt8(-129);
     }
 
     public function testAddInt8OutOfRangePositiveThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for int8');
         (new WriteBuffer())->addInt8(128);
     }
 
     public function testAddInt16OutOfRangeNegativeThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for int16');
         (new WriteBuffer())->addInt16(-32769);
     }
 
     public function testAddInt16OutOfRangePositiveThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for int16');
         (new WriteBuffer())->addInt16(32768);
     }
 
     public function testAddInt32OutOfRangeNegativeThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for int32');
         (new WriteBuffer())->addInt32(-2147483649);
     }
 
     public function testAddInt32OutOfRangePositiveThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for int32');
         (new WriteBuffer())->addInt32(2147483648);
     }
 
     public function testAddUInt32OutOfRangeThrows(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('out of range for uint32');
         (new WriteBuffer())->addUInt32(4294967296);
     }

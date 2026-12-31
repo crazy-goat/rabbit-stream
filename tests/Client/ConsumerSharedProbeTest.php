@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Client\Consumer;
@@ -21,6 +22,9 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use ReflectionProperty;
+use stdClass;
+use Throwable;
 
 /**
  * How many StreamStats requests several consumers on one connection send when
@@ -39,7 +43,7 @@ class ConsumerSharedProbeTest extends TestCase
     private array $replies = [self::HEALTHY];
     private int $lastSubscriptionId = 0;
     /** Runs once, while the first StreamStats request waits for its reply. */
-    private ?\Closure $duringProbe = null;
+    private ?Closure $duringProbe = null;
 
     public function testOneMetadataUpdateProbesTheStreamOnceForAllItsConsumers(): void
     {
@@ -159,10 +163,10 @@ class ConsumerSharedProbeTest extends TestCase
         );
         $connection->method('request')->willReturnCallback(function (object $request): object {
             if (!$request instanceof StreamStatsRequestV1) {
-                return new \stdClass();
+                return new stdClass();
             }
             $this->statsRequests[] = $request->toArray()['stream'];
-            if ($this->duringProbe instanceof \Closure) {
+            if ($this->duringProbe instanceof Closure) {
                 $duringProbe = $this->duringProbe;
                 $this->duringProbe = null;
                 $duringProbe();
@@ -182,8 +186,8 @@ class ConsumerSharedProbeTest extends TestCase
         for ($i = 0; $i < $count; $i++) {
             $consumer = new Consumer($connection, $stream, ++$this->lastSubscriptionId, OffsetSpec::first());
             if ($lastOffset !== null) {
-                (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
-                (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+                (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
+                (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
             }
             $consumers[] = $consumer;
         }
@@ -204,15 +208,15 @@ class ConsumerSharedProbeTest extends TestCase
             new PhpBinarySerializer(),
             static function (): void {
             },
-            static fn(): ?\Throwable => null,
+            static fn(): ?Throwable => null,
         );
         $dispatcher->handleMetadataUpdate(new ReadBuffer($frame->getContents()), $this->handlers, null);
     }
 
     private function retryNow(Consumer $consumer): void
     {
-        $subscription = (new \ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
+        $subscription = (new ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
         $this->assertInstanceOf(ConsumerSubscription::class, $subscription);
-        (new \ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
+        (new ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
     }
 }

@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\CreateSuperStreamResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class CreateSuperStreamResponseV1Test extends TestCase
@@ -30,7 +31,7 @@ class CreateSuperStreamResponseV1Test extends TestCase
             . pack('N', 42)                 // correlationId
             . pack('n', 0x0005);            // response code (Stream already exists)
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $this->expectExceptionMessage(
             'Unexpected response code: 0x0005 (STREAM_ALREADY_EXISTS: Stream already exists)'
         );

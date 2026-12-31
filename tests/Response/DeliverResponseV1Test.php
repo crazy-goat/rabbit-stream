@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
+use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class DeliverResponseV1Test extends TestCase
@@ -58,7 +61,7 @@ class DeliverResponseV1Test extends TestCase
     {
         $raw = "\x00\x08\x00\x02\x07" . str_repeat("\xff", 8) . 'chunk';
 
-        $this->expectException(\CrazyGoat\RabbitStream\Exception\DeserializationException::class);
+        $this->expectException(DeserializationException::class);
         $this->expectExceptionMessage('exceeds PHP_INT_MAX');
 
         DeliverResponseV1::fromStreamBuffer(new ReadBuffer($raw));
@@ -71,7 +74,7 @@ class DeliverResponseV1Test extends TestCase
             . pack('C', 1)
             . 'data';
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $this->expectExceptionMessage('Unexpected command code');
 
         DeliverResponseV1::fromStreamBuffer(new ReadBuffer($raw));
@@ -84,7 +87,7 @@ class DeliverResponseV1Test extends TestCase
             . pack('C', 1)
             . 'data';
 
-        $this->expectException(\CrazyGoat\RabbitStream\Exception\ProtocolException::class);
+        $this->expectException(ProtocolException::class);
         $this->expectExceptionMessage('Unexpected version: 3');
 
         DeliverResponseV1::fromStreamBuffer(new ReadBuffer($raw));
@@ -97,7 +100,7 @@ class DeliverResponseV1Test extends TestCase
             . pack('C', 1)
             . 'data';
 
-        $this->expectException(\CrazyGoat\RabbitStream\Exception\ProtocolException::class);
+        $this->expectException(ProtocolException::class);
         $this->expectExceptionMessage('Unexpected version: 99');
 
         DeliverResponseV1::fromStreamBuffer(new ReadBuffer($raw));

@@ -7,7 +7,15 @@ namespace CrazyGoat\RabbitStream\Tests\Exception;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\LengthException;
 use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
+use FilesystemIterator;
+use InvalidArgumentException as NativeInvalidArgumentException;
+use LengthException as NativeLengthException;
 use PHPUnit\Framework\TestCase;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use ReflectionClass;
+use SplFileInfo;
+use Throwable;
 
 /**
  * Guards the #242 exception hierarchy against the regression #394/#465/#466 all
@@ -41,7 +49,7 @@ class ExceptionHierarchyTest extends TestCase
     {
         $undocumented = [];
         foreach ($this->exceptionClasses() as $class) {
-            $docComment = (new \ReflectionClass($class))->getDocComment();
+            $docComment = (new ReflectionClass($class))->getDocComment();
             if ($docComment === false || trim($docComment) === '') {
                 $undocumented[] = $class;
             }
@@ -88,13 +96,13 @@ class ExceptionHierarchyTest extends TestCase
     }
 
     /**
-     * @return array<string, array{class-string<\Throwable>, class-string<\Throwable>}>
+     * @return array<string, array{class-string<Throwable>, class-string<Throwable>}>
      */
     public static function nativeShadowingExceptions(): array
     {
         return [
-            'InvalidArgumentException' => [InvalidArgumentException::class, \InvalidArgumentException::class],
-            'LengthException' => [LengthException::class, \LengthException::class],
+            'InvalidArgumentException' => [InvalidArgumentException::class, NativeInvalidArgumentException::class],
+            'LengthException' => [LengthException::class, NativeLengthException::class],
         ];
     }
 
@@ -103,8 +111,8 @@ class ExceptionHierarchyTest extends TestCase
      * joining the hierarchy (#465, #394) is not a BC break for callers already catching
      * the native type. Locking that in: dropping the `extends` would compile fine.
      *
-     * @param class-string<\Throwable> $library
-     * @param class-string<\Throwable> $native
+     * @param class-string<Throwable> $library
+     * @param class-string<Throwable> $native
      * @dataProvider nativeShadowingExceptions
      */
     public function testShadowingExceptionsStillExtendTheirNativeCounterpart(
@@ -142,10 +150,10 @@ class ExceptionHierarchyTest extends TestCase
     private function phpFilesInSrc(): array
     {
         $files = [];
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator(self::SRC_DIR, \FilesystemIterator::SKIP_DOTS)
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator(self::SRC_DIR, FilesystemIterator::SKIP_DOTS)
         );
-        /** @var \SplFileInfo $info */
+        /** @var SplFileInfo $info */
         foreach ($iterator as $info) {
             if ($info->getExtension() === 'php') {
                 $files[] = $info->getPathname();

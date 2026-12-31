@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Repro;
 
+use Closure;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Internal\PollingSocket;
@@ -329,7 +330,7 @@ final class Issue1061Test extends TestCase
      *
      * @return float The seconds that $action took
      */
-    private function withSignalDuring(\Closure $handler, \Closure $action): float
+    private function withSignalDuring(Closure $handler, Closure $action): float
     {
         if (!function_exists('pcntl_signal') || !function_exists('proc_open')) {
             self::markTestSkipped('ext-pcntl and proc_open() are required');

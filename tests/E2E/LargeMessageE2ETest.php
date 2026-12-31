@@ -6,7 +6,9 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
+use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class LargeMessageE2ETest extends E2ETestCase
 {
@@ -25,7 +27,7 @@ class LargeMessageE2ETest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connection->close();
         }
@@ -168,7 +170,7 @@ class LargeMessageE2ETest extends E2ETestCase
             try {
                 $producer->send($body);
                 $threw = false;
-            } catch (\CrazyGoat\RabbitStream\Exception\InvalidArgumentException $e) {
+            } catch (InvalidArgumentException $e) {
                 $this->assertNotEmpty($e->getMessage());
             }
             $this->assertTrue($threw, 'Publishing a message exceeding frameMax should throw');
@@ -189,11 +191,11 @@ class LargeMessageE2ETest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             try {
                 $conn->close();
-            } catch (\Exception) {
+            } catch (Exception) {
             }
         }
     }

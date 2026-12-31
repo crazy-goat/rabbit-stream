@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\Response\SubscribeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class SubscribeTest extends E2ETestCase
 {
@@ -28,7 +29,7 @@ class SubscribeTest extends E2ETestCase
                 $this->connection->sendMessage(new DeleteStreamRequestV1($this->streamName));
                 $this->connection->readMessage();
             }
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore cleanup errors — stream may already be deleted
         } finally {
             $this->connection->close();

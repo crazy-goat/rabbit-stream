@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Internal\Compression\Lz4FrameDecoder;
 use CrazyGoat\RabbitStream\Internal\Compression\SnappyFramedDecoder;
 use CrazyGoat\RabbitStream\Internal\Compression\ZstdFrameDecoder;
 use CrazyGoat\RabbitStream\Internal\OsirisChunkBounds;
+use Generator;
 
 /**
  * Parses RabbitMQ Stream chunk binary format (Osiris chunk format).
@@ -164,7 +165,7 @@ class OsirisChunkParser
      * @param ?int $length See parse().
      * @param bool $verifyCrc See parse().
      * @param int $maxUncompressedChunkSize See parse().
-     * @return \Generator<int, ChunkEntry>
+     * @return Generator<int, ChunkEntry>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
      */
@@ -175,7 +176,7 @@ class OsirisChunkParser
         ?int $length = null,
         bool $verifyCrc = true,
         int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
-    ): \Generator {
+    ): Generator {
         $entries = self::parseRaw(
             $chunkBytes,
             $maxEntriesPerChunk,
@@ -214,7 +215,7 @@ class OsirisChunkParser
      *                        decoded; carried on each Message because that decode is lazy (#450).
      * @param bool $verifyCrc See parse().
      * @param int $maxUncompressedChunkSize See parse().
-     * @return \Generator<int, Message>
+     * @return Generator<int, Message>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
      */
@@ -227,7 +228,7 @@ class OsirisChunkParser
         int $maxDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
-    ): \Generator {
+    ): Generator {
         $views = self::parseRawViews(
             $chunkBytes,
             $maxEntriesPerChunk,
@@ -254,7 +255,7 @@ class OsirisChunkParser
      * @param ?int $length See parse().
      * @param bool $verifyCrc See parse().
      * @param int $maxUncompressedChunkSize See parse().
-     * @return \Generator<int, array{0: int, 1: string, 2: int}>
+     * @return Generator<int, array{0: int, 1: string, 2: int}>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
      */
@@ -265,7 +266,7 @@ class OsirisChunkParser
         ?int $length = null,
         bool $verifyCrc = true,
         int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
-    ): \Generator {
+    ): Generator {
         self::assertValidMaxUncompressedChunkSize($maxUncompressedChunkSize);
         [$numEntries, $numRecords, $timestamp, $chunkFirstOffset, $pos, $dataEnd] =
             self::parseChunkHeader($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc);
@@ -491,7 +492,7 @@ class OsirisChunkParser
      * @param ?int $length See parse().
      * @param bool $verifyCrc See parse().
      * @param int $maxUncompressedChunkSize See parse().
-     * @return \Generator<int, array{0: int, 1: int, 2: string, 3: int, 4: int}>
+     * @return Generator<int, array{0: int, 1: int, 2: string, 3: int, 4: int}>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
      */
@@ -502,7 +503,7 @@ class OsirisChunkParser
         ?int $length = null,
         bool $verifyCrc = true,
         int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
-    ): \Generator {
+    ): Generator {
         self::assertValidMaxUncompressedChunkSize($maxUncompressedChunkSize);
         [$numEntries, $numRecords, $timestamp, $chunkFirstOffset, $pos, $dataEnd] =
             self::parseChunkHeader($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc);

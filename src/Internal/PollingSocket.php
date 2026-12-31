@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
+use SensitiveParameter;
+
 /**
  * The I/O of one socket that stream_select() cannot wait on, because its
  * descriptor number is at or above FD_SETSIZE (GitHub #1061).
@@ -45,10 +48,10 @@ final class PollingSocket
      * which interrupt a sleep and run their handlers, do not lengthen it.
      *
      * @param resource        $stream
-     * @param (\Closure(): bool)|null $abort Ends the wait early when it returns true
+     * @param (Closure(): bool)|null $abort Ends the wait early when it returns true
      * @return int 1 when readable, 0 on timeout or abort
      */
-    public function waitReadable($stream, float $timeout, ?\Closure $abort = null): int
+    public function waitReadable($stream, float $timeout, ?Closure $abort = null): int
     {
         $deadline = microtime(true) + $timeout;
 
@@ -57,7 +60,7 @@ final class PollingSocket
             if ($this->ready || !is_resource($stream) || $this->attemptRead($stream)) {
                 return 1;
             }
-            if ($abort instanceof \Closure && $abort()) {
+            if ($abort instanceof Closure && $abort()) {
                 return 0;
             }
             $remaining = $deadline - microtime(true);
@@ -104,7 +107,7 @@ final class PollingSocket
      * @param resource $stream
      * @return int|false The bytes accepted, 0 to try again with the same bytes, or false on failure
      */
-    public function write($stream, #[\SensitiveParameter] string $data, float $maxSleep): int|false
+    public function write($stream, #[SensitiveParameter] string $data, float $maxSleep): int|false
     {
         $warnings = [];
         $written = StreamTransport::writeChunk($stream, $data, $warnings, $this->isTls);

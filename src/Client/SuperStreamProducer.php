@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamProducerInterface;
@@ -43,15 +44,15 @@ class SuperStreamProducer implements SuperStreamProducerInterface
 
     /**
      * @param list<string> $partitions
-     * @param \Closure(string): ProducerInterface $producerFactory
-     * @param (\Closure(): list<string>)|null $partitionsResolver re-resolves the partition
+     * @param Closure(string): ProducerInterface $producerFactory
+     * @param (Closure(): list<string>)|null $partitionsResolver re-resolves the partition
      *        list after a MetadataUpdate; null keeps the initial list forever
      */
     public function __construct(
         private array $partitions,
         private readonly RoutingStrategy $strategy,
-        private readonly \Closure $producerFactory,
-        private readonly ?\Closure $partitionsResolver = null,
+        private readonly Closure $producerFactory,
+        private readonly ?Closure $partitionsResolver = null,
     ) {
     }
 
@@ -96,7 +97,7 @@ class SuperStreamProducer implements SuperStreamProducerInterface
      */
     public function refreshPartitions(): void
     {
-        if ($this->partitionsResolver instanceof \Closure) {
+        if ($this->partitionsResolver instanceof Closure) {
             $this->partitions = ($this->partitionsResolver)();
             foreach ($this->producers as $partition => $producer) {
                 if (!in_array($partition, $this->partitions, true)) {

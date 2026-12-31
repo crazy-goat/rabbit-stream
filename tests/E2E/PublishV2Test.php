@@ -19,6 +19,8 @@ use CrazyGoat\RabbitStream\Response\SubscribeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\PublishedMessageV2;
+use Exception;
+use Throwable;
 
 class PublishV2Test extends E2ETestCase
 {
@@ -35,7 +37,7 @@ class PublishV2Test extends E2ETestCase
                 $this->connection->sendMessage(new DeleteStreamRequestV1($this->streamName));
                 $this->connection->readMessage();
             }
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore cleanup errors — stream may already be deleted
         } finally {
             $this->connection->close();
@@ -99,7 +101,7 @@ class PublishV2Test extends E2ETestCase
                 $this->connection->sendMessage(new DeletePublisherRequestV1(1));
                 $this->connection->readMessage();
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Ignore cleanup errors
         }
     }
@@ -172,7 +174,7 @@ class PublishV2Test extends E2ETestCase
                 $this->connection->sendMessage(new DeletePublisherRequestV1(1));
                 $this->connection->readMessage();
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Ignore cleanup errors
         }
     }

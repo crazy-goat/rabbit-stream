@@ -21,6 +21,7 @@ use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 use CrazyGoat\RabbitStream\Response\SubscribeResponseV1;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
+use Throwable;
 
 /**
  * E2E tests for AMQP 1.0 Message Decoder
@@ -204,7 +205,7 @@ class AmqpMessageDecoderE2ETest extends E2ETestCase
                 $connection->sendMessage(new DeletePublisherRequestV1(1));
                 $connection->readMessage();
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Server may have already closed the connection
         }
 
@@ -280,7 +281,7 @@ class AmqpMessageDecoderE2ETest extends E2ETestCase
                 $connection->sendMessage(new DeletePublisherRequestV1(1));
                 $connection->readMessage();
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Server may have already closed the connection
         }
 
@@ -354,7 +355,7 @@ class AmqpMessageDecoderE2ETest extends E2ETestCase
                 $connection->sendMessage(new DeletePublisherRequestV1(1));
                 $connection->readMessage();
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Server may have already closed the connection
         }
 
@@ -454,7 +455,7 @@ class AmqpMessageDecoderE2ETest extends E2ETestCase
                 $connection->sendMessage(new DeletePublisherRequestV1(1));
                 $connection->readMessage();
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Server may have already closed the connection
         }
 

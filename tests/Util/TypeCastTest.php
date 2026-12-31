@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Util;
 
 use CrazyGoat\RabbitStream\Util\TypeCast;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 class TypeCastTest extends TestCase
 {
@@ -45,7 +46,7 @@ class TypeCastTest extends TestCase
 
     public function testToIntWithObject(): void
     {
-        $this->assertSame(0, TypeCast::toInt(new \stdClass()));
+        $this->assertSame(0, TypeCast::toInt(new stdClass()));
     }
 
     public function testToFloatWithFloat(): void
@@ -82,7 +83,7 @@ class TypeCastTest extends TestCase
 
     public function testToFloatWithObject(): void
     {
-        $this->assertSame(0.0, TypeCast::toFloat(new \stdClass()));
+        $this->assertSame(0.0, TypeCast::toFloat(new stdClass()));
     }
 
     public function testToStringWithString(): void
@@ -118,7 +119,7 @@ class TypeCastTest extends TestCase
 
     public function testToStringWithObject(): void
     {
-        $this->assertSame('', TypeCast::toString(new \stdClass()));
+        $this->assertSame('', TypeCast::toString(new stdClass()));
     }
 
     public function testToNullableStringWithNull(): void
@@ -183,7 +184,7 @@ class TypeCastTest extends TestCase
 
     public function testToBoolWithObject(): void
     {
-        $this->assertFalse(TypeCast::toBool(new \stdClass()));
+        $this->assertFalse(TypeCast::toBool(new stdClass()));
     }
 
     public function testToIntArrayWithArray(): void

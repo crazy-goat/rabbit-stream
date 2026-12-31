@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use ArrayObject;
+use Closure;
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
@@ -32,7 +34,14 @@ use CrazyGoat\RabbitStream\Tests\Support\CapturedClosures;
 use CrazyGoat\RabbitStream\Tests\Support\CapturedObjects;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
+use InvalidArgumentException as NativeInvalidArgumentException;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionProperty;
+use RuntimeException;
+use stdClass;
 
 class ConsumerTest extends TestCase
 {
@@ -44,7 +53,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         return $connection;
     }
 
@@ -57,8 +66,8 @@ class ConsumerTest extends TestCase
      */
     private function setBuffer(Consumer $consumer, array $messages): void
     {
-        (new \ReflectionProperty($consumer, 'buffer'))->setValue($consumer, $messages);
-        (new \ReflectionProperty($consumer, 'unreadCount'))->setValue($consumer, count($messages));
+        (new ReflectionProperty($consumer, 'buffer'))->setValue($consumer, $messages);
+        (new ReflectionProperty($consumer, 'unreadCount'))->setValue($consumer, count($messages));
     }
 
     /**
@@ -110,7 +119,7 @@ class ConsumerTest extends TestCase
                 if ($request instanceof StreamStatsRequestV1 && $committedOffset !== null) {
                     return new StreamStatsResponseV1([new Statistic('committed_offset', $committedOffset)]);
                 }
-                return new \stdClass();
+                return new stdClass();
             }
         );
         $connection->expects($this->any())->method('sendMessage');
@@ -128,23 +137,23 @@ class ConsumerTest extends TestCase
 
     private function setPendingCredits(Consumer $consumer, int $value): void
     {
-        (new \ReflectionProperty($consumer, 'pendingCredits'))->setValue($consumer, $value);
+        (new ReflectionProperty($consumer, 'pendingCredits'))->setValue($consumer, $value);
     }
 
     private function setCreditsInFlight(Consumer $consumer, int $value): void
     {
-        (new \ReflectionProperty($consumer, 'creditsInFlight'))->setValue($consumer, $value);
+        (new ReflectionProperty($consumer, 'creditsInFlight'))->setValue($consumer, $value);
     }
 
     private function getPendingCredits(Consumer $consumer): int
     {
-        $value = (new \ReflectionProperty($consumer, 'pendingCredits'))->getValue($consumer);
+        $value = (new ReflectionProperty($consumer, 'pendingCredits'))->getValue($consumer);
         return is_int($value) ? $value : 0;
     }
 
     private function getCreditsInFlight(Consumer $consumer): int
     {
-        $value = (new \ReflectionProperty($consumer, 'creditsInFlight'))->getValue($consumer);
+        $value = (new ReflectionProperty($consumer, 'creditsInFlight'))->getValue($consumer);
         return is_int($value) ? $value : 0;
     }
 
@@ -244,7 +253,7 @@ class ConsumerTest extends TestCase
     {
         [, $consumer, $deliverCallback] = $this->makeConsumerWithHandlers(
             postFilter: static function (Message $message): bool {
-                throw new \RuntimeException('predicate failed');
+                throw new RuntimeException('predicate failed');
             },
         );
         $this->assertIsCallable($deliverCallback);
@@ -252,7 +261,7 @@ class ConsumerTest extends TestCase
         try {
             $deliverCallback($this->deliverOf($this->buildChunk(['m0'], 0)));
             $this->fail('Expected the predicate exception to reach the caller');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             $this->assertSame('predicate failed', $exception->getMessage());
         }
     }
@@ -323,7 +332,7 @@ class ConsumerTest extends TestCase
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => null]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())
             ->method('sendMessage')
@@ -366,7 +375,7 @@ class ConsumerTest extends TestCase
         $this->setActive($consumer, true);
         $this->setCreditsInFlight($consumer, 0);
         $this->setPendingCredits($consumer, 2);
-        (new \ReflectionMethod($consumer, 'sendPendingCredits'))->invoke($consumer);
+        (new ReflectionMethod($consumer, 'sendPendingCredits'))->invoke($consumer);
         $this->assertSame([2], $this->creditUnitsSent($sent));
 
         // The broker steps the member down while the Credit is in flight.
@@ -455,12 +464,12 @@ class ConsumerTest extends TestCase
                         new Statistic('committed_offset', 109),
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
         $this->assertIsCallable($metadataHandler);
         $metadataHandler();
         $this->assertTrue($consumer->resubscribeIfLost());
@@ -522,7 +531,7 @@ class ConsumerTest extends TestCase
                     $this->assertIsCallable($creditErrorHandler);
                     $creditErrorHandler(CreditResponseV1::fromArray(['responseCode' => 0x04, 'subscriptionId' => 1]));
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $first = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -581,12 +590,12 @@ class ConsumerTest extends TestCase
                     $creditErrorHandler(CreditResponseV1::fromArray(['responseCode' => 0x04, 'subscriptionId' => 1]));
                     return new StreamStatsResponseV1([new Statistic('committed_offset', 109)]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
         $this->assertIsCallable($metadataHandler);
         $metadataHandler();
 
@@ -639,20 +648,20 @@ class ConsumerTest extends TestCase
                         new Statistic('committed_offset', $committedOffset),
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             }
         );
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
 
         $this->assertIsCallable($metadataHandler);
         $metadataHandler();
         $this->assertTrue($consumer->resubscribeIfLost());
 
         $this->assertCount(2, $subscribes);
-        $resumedSpec = (new \ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
+        $resumedSpec = (new ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
         $this->assertInstanceOf(OffsetSpec::class, $resumedSpec);
         $this->assertSame($expected->getType(), $resumedSpec->getType());
         $this->assertSame($expected->getValue(), $resumedSpec->getValue());
@@ -663,19 +672,19 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())->method('readLoop');
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
 
         // Test that float timeout is accepted (method signature)
-        $reflection = new \ReflectionMethod($consumer, 'read');
+        $reflection = new ReflectionMethod($consumer, 'read');
         $params = $reflection->getParameters();
 
         $this->assertCount(1, $params);
         $this->assertSame('timeout', $params[0]->getName());
         $type = $params[0]->getType();
-        $this->assertInstanceOf(\ReflectionNamedType::class, $type);
+        $this->assertInstanceOf(ReflectionNamedType::class, $type);
         $this->assertSame('float', $type->getName());
         $this->assertSame(5.0, $params[0]->getDefaultValue());
 
@@ -689,19 +698,19 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())->method('readLoop');
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
 
         // Test that float timeout is accepted (method signature)
-        $reflection = new \ReflectionMethod($consumer, 'readOne');
+        $reflection = new ReflectionMethod($consumer, 'readOne');
         $params = $reflection->getParameters();
 
         $this->assertCount(1, $params);
         $this->assertSame('timeout', $params[0]->getName());
         $type = $params[0]->getType();
-        $this->assertInstanceOf(\ReflectionNamedType::class, $type);
+        $this->assertInstanceOf(ReflectionNamedType::class, $type);
         $this->assertSame('float', $type->getName());
         $this->assertSame(5.0, $params[0]->getDefaultValue());
 
@@ -715,7 +724,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())->method('readLoop');
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -732,7 +741,7 @@ class ConsumerTest extends TestCase
         // deadline.
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $calls = 0;
         $connection->expects($this->any())->method('readLoop')->willReturnCallback(function () use (&$calls): int {
             $calls++;
@@ -804,7 +813,7 @@ class ConsumerTest extends TestCase
         // must not end the wait before the deadline.
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $calls = 0;
         $connection->expects($this->any())->method('readLoop')->willReturnCallback(function () use (&$calls): int {
             $calls++;
@@ -888,7 +897,7 @@ class ConsumerTest extends TestCase
                         );
                     }
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())->method('sendMessage');
 
@@ -932,7 +941,7 @@ class ConsumerTest extends TestCase
         // return immediately instead of spinning. A disconnect throws.
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->once())->method('readLoop')->willReturn(0);
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -944,7 +953,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())->method('readLoop');
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -957,7 +966,7 @@ class ConsumerTest extends TestCase
     {
         $consumer = new Consumer($this->makeConnection(), 'test-stream', 1, OffsetSpec::first());
 
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Cannot store offset for unnamed consumer');
         $consumer->storeOffset(42);
     }
@@ -966,7 +975,7 @@ class ConsumerTest extends TestCase
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $capturedRequest = null;
         $connection->expects($this->any())
@@ -987,7 +996,7 @@ class ConsumerTest extends TestCase
     {
         $consumer = new Consumer($this->makeConnection(), 'test-stream', 1, OffsetSpec::first());
 
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Cannot query offset for unnamed consumer');
         $consumer->queryOffset();
     }
@@ -1005,7 +1014,7 @@ class ConsumerTest extends TestCase
         $connection->expects($this->any())
             ->method('request')
             ->willReturnOnConsecutiveCalls(
-                new \stdClass(),
+                new stdClass(),
                 $mockResponse
             );
 
@@ -1027,7 +1036,7 @@ class ConsumerTest extends TestCase
         $connection->expects($this->any())
             ->method('request')
             ->willReturnOnConsecutiveCalls(
-                new \stdClass(),
+                new stdClass(),
                 $mockResponse
             );
 
@@ -1040,7 +1049,7 @@ class ConsumerTest extends TestCase
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $capturedRequest = null;
         $connection->expects($this->any())
@@ -1049,7 +1058,7 @@ class ConsumerTest extends TestCase
                 if ($request instanceof UnsubscribeRequestV1) {
                     $capturedRequest = $request;
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -1062,7 +1071,7 @@ class ConsumerTest extends TestCase
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $storeOffsetCalled = false;
         $connection->expects($this->any())
@@ -1096,7 +1105,7 @@ class ConsumerTest extends TestCase
                 $registeredCallback = $cb;
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
 
@@ -1107,7 +1116,7 @@ class ConsumerTest extends TestCase
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $storeOffsetCalled = false;
         $connection->expects($this->any())
@@ -1151,7 +1160,7 @@ class ConsumerTest extends TestCase
                     $storedOffsets[] = $request->toArray()['offset'];
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -1167,7 +1176,7 @@ class ConsumerTest extends TestCase
         $consumer->drain();
         $this->assertSame([], $storedOffsets, 'no store before the interval elapses');
 
-        (new \ReflectionProperty($consumer, 'lastAutoCommitAt'))
+        (new ReflectionProperty($consumer, 'lastAutoCommitAt'))
             ->setValue($consumer, microtime(true) - 3600);
         $deliverCallback($this->deliverOf($this->buildChunk(['m2'], 2)));
         $consumer->drain();
@@ -1210,7 +1219,7 @@ class ConsumerTest extends TestCase
             name: 'my-consumer',
             autoCommitIntervalSeconds: 60.0,
         );
-        (new \ReflectionProperty($consumer, 'lastAutoCommitAt'))
+        (new ReflectionProperty($consumer, 'lastAutoCommitAt'))
             ->setValue($consumer, microtime(true) - 3600);
         $this->setBuffer($consumer, [new Message(100, 0, 'payload')]);
         $consumer->read(0.0);
@@ -1271,7 +1280,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
 
@@ -1282,9 +1291,9 @@ class ConsumerTest extends TestCase
 
         $this->setBuffer($consumer, [$msg1, $msg2]);
 
-        $bufferProp = new \ReflectionProperty($consumer, 'buffer');
-        $bufferHeadProp = new \ReflectionProperty($consumer, 'bufferHead');
-        $unreadCountProp = new \ReflectionProperty($consumer, 'unreadCount');
+        $bufferProp = new ReflectionProperty($consumer, 'buffer');
+        $bufferHeadProp = new ReflectionProperty($consumer, 'bufferHead');
+        $unreadCountProp = new ReflectionProperty($consumer, 'unreadCount');
 
         $result = $consumer->readOne();
         $this->assertSame($msg1, $result);
@@ -1322,8 +1331,8 @@ class ConsumerTest extends TestCase
         $this->assertSame($msg1, $result[0]);
         $this->assertSame($msg2, $result[1]);
 
-        $bufferProp = new \ReflectionProperty($consumer, 'buffer');
-        $unreadCountProp = new \ReflectionProperty($consumer, 'unreadCount');
+        $bufferProp = new ReflectionProperty($consumer, 'buffer');
+        $unreadCountProp = new ReflectionProperty($consumer, 'unreadCount');
         $this->assertSame([], $bufferProp->getValue($consumer));
         $this->assertSame(0, $unreadCountProp->getValue($consumer));
     }
@@ -1356,9 +1365,9 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxBufferSize must be greater than 0');
 
         new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: 0);
@@ -1369,9 +1378,9 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxBufferSize must be greater than 0');
 
         new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: -1);
@@ -1411,8 +1420,8 @@ class ConsumerTest extends TestCase
 
         $this->assertFalse($consumer->hasUnread(), 'A failed chunk must not expose its successfully parsed prefix');
         $this->assertSame([], $consumer->read(0));
-        $this->assertSame(2, (new \ReflectionProperty($consumer, 'creditsInFlight'))->getValue($consumer));
-        $this->assertSame(0, (new \ReflectionProperty($consumer, 'pendingCredits'))->getValue($consumer));
+        $this->assertSame(2, (new ReflectionProperty($consumer, 'creditsInFlight'))->getValue($consumer));
+        $this->assertSame(0, (new ReflectionProperty($consumer, 'pendingCredits'))->getValue($consumer));
         $this->assertSame([1], $credits->getArrayCopy(), 'The failed chunk credit must be granted back');
     }
 
@@ -1428,7 +1437,7 @@ class ConsumerTest extends TestCase
                 $registeredCallback = $cb;
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: 2);
         $this->assertIsCallable($registeredCallback);
@@ -1443,12 +1452,12 @@ class ConsumerTest extends TestCase
         $registeredCallback($deliver);
         $registeredCallback($deliver);
 
-        $unreadCountProp = new \ReflectionProperty($consumer, 'unreadCount');
+        $unreadCountProp = new ReflectionProperty($consumer, 'unreadCount');
         $this->assertSame(3, $unreadCountProp->getValue($consumer), 'All 3 chunks worth of messages must be kept');
     }
 
     /**
-     * @return array{0: Consumer, 1: callable, 2: \ArrayObject<int, int>} consumer, deliver callback, credits sent
+     * @return array{0: Consumer, 1: callable, 2: ArrayObject<int, int>} consumer, deliver callback, credits sent
      */
     private function consumerWithCapturedCredits(
         int $initialCredit,
@@ -1456,8 +1465,8 @@ class ConsumerTest extends TestCase
         ?OffsetSpec $offset = null
     ): array {
         $registeredCallback = null;
-        /** @var \ArrayObject<int, int> $credits */
-        $credits = new \ArrayObject();
+        /** @var ArrayObject<int, int> $credits */
+        $credits = new ArrayObject();
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())
             ->method('registerSubscriber')
@@ -1471,7 +1480,7 @@ class ConsumerTest extends TestCase
                     $credits[] = $request->toArray()['credit'];
                 }
             });
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -1634,7 +1643,7 @@ class ConsumerTest extends TestCase
                 $registeredCallback = $cb;
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
         $this->assertIsCallable($registeredCallback);
@@ -1655,13 +1664,13 @@ class ConsumerTest extends TestCase
                 $permissiveCallback = $cb;
             });
         $connection2->expects($this->any())->method('sendMessage');
-        $connection2->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection2->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer($connection2, 'test-stream', 1, OffsetSpec::first(), verifyCrc: false);
         $this->assertIsCallable($permissiveCallback);
         $permissiveCallback($this->deliverOf($corrupted));
 
-        $unreadCount = (new \ReflectionProperty($consumer, 'unreadCount'))->getValue($consumer);
+        $unreadCount = (new ReflectionProperty($consumer, 'unreadCount'))->getValue($consumer);
         $this->assertSame(1, $unreadCount, 'verifyCrc: false must let the corrupted chunk through');
     }
 
@@ -1678,12 +1687,12 @@ class ConsumerTest extends TestCase
                     $creditRequests[] = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: 2);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
-        $unreadCountProp = new \ReflectionProperty($consumer, 'unreadCount');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
+        $unreadCountProp = new ReflectionProperty($consumer, 'unreadCount');
 
         // Below the bound: gate is open, but pendingCredits is 0 so nothing to send.
         $unreadCountProp->setValue($consumer, 1);
@@ -1714,7 +1723,7 @@ class ConsumerTest extends TestCase
                     $capturedRequest = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())->method('readLoop');
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: 2);
@@ -1755,7 +1764,7 @@ class ConsumerTest extends TestCase
                     $capturedRequest = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())->method('readLoop');
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: 2);
@@ -1792,13 +1801,13 @@ class ConsumerTest extends TestCase
                     $creditRequests[] = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
 
         $this->setPendingCredits($consumer, 0);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
         $sendPendingCredits->invoke($consumer);
 
         $this->assertCount(0, $creditRequests, 'No credits should be sent when pendingCredits is 0');
@@ -1817,13 +1826,13 @@ class ConsumerTest extends TestCase
                     $creditRequests[] = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
 
         $this->setPendingCredits($consumer, -5);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
         $sendPendingCredits->invoke($consumer);
 
         $this->assertCount(0, $creditRequests, 'No credits should be sent when pendingCredits is negative');
@@ -1842,7 +1851,7 @@ class ConsumerTest extends TestCase
                     $capturedRequest = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -1858,7 +1867,7 @@ class ConsumerTest extends TestCase
         $this->setCreditsInFlight($consumer, 0);
         $this->setPendingCredits($consumer, 70000);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
         $sendPendingCredits->invoke($consumer);
 
         $this->assertInstanceOf(CreditRequestV1::class, $capturedRequest);
@@ -1882,7 +1891,7 @@ class ConsumerTest extends TestCase
                     $capturedRequest = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -1897,7 +1906,7 @@ class ConsumerTest extends TestCase
         $this->setCreditsInFlight($consumer, 1);
         $this->setPendingCredits($consumer, 200);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
         $sendPendingCredits->invoke($consumer);
 
         $this->assertInstanceOf(CreditRequestV1::class, $capturedRequest);
@@ -1922,7 +1931,7 @@ class ConsumerTest extends TestCase
                     $capturedRequests[] = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -1936,7 +1945,7 @@ class ConsumerTest extends TestCase
         $this->setCreditsInFlight($consumer, 0);
         $this->setPendingCredits($consumer, 50);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
         $sendPendingCredits->invoke($consumer);
 
         $this->assertCount(1, $capturedRequests);
@@ -1957,7 +1966,7 @@ class ConsumerTest extends TestCase
                     $creditRequests[] = $request;
                 }
             });
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -1968,14 +1977,14 @@ class ConsumerTest extends TestCase
             maxBufferSize: 5,
         );
 
-        $unreadCountProp = new \ReflectionProperty($consumer, 'unreadCount');
+        $unreadCountProp = new ReflectionProperty($consumer, 'unreadCount');
 
         // Buffer full (unreadCount == maxBufferSize): 3 credit units owed, none sent.
         $unreadCountProp->setValue($consumer, 5);
         $this->setCreditsInFlight($consumer, 7);
         $this->setPendingCredits($consumer, 3);
 
-        $sendPendingCredits = new \ReflectionMethod($consumer, 'sendPendingCredits');
+        $sendPendingCredits = new ReflectionMethod($consumer, 'sendPendingCredits');
         $sendPendingCredits->invoke($consumer);
 
         $this->assertCount(0, $creditRequests, 'No credits should be sent while the buffer is full');
@@ -2067,14 +2076,14 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(function (object $request): object {
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => null]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer(
@@ -2109,7 +2118,7 @@ class ConsumerTest extends TestCase
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => 105]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer(
@@ -2142,7 +2151,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(function (object $request) use ($requests): object {
@@ -2150,7 +2159,7 @@ class ConsumerTest extends TestCase
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => 42]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer(
@@ -2177,11 +2186,11 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->method('registerSubscriber');
         $connection->method('sendMessage');
-        $connection->method('readMessage')->willReturn(new \stdClass());
+        $connection->method('readMessage')->willReturn(new stdClass());
         $connection->method('request')->willReturnCallback(
             static fn (object $request): object => $request instanceof QueryOffsetRequestV1
                 ? QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => PHP_INT_MAX])
-                : new \stdClass()
+                : new stdClass()
         );
 
         $consumer = new Consumer(
@@ -2207,7 +2216,7 @@ class ConsumerTest extends TestCase
     }
     private function setActive(Consumer $consumer, bool $active): void
     {
-        (new \ReflectionProperty($consumer, 'active'))->setValue($consumer, $active);
+        (new ReflectionProperty($consumer, 'active'))->setValue($consumer, $active);
     }
 
     public function testDeactivationClearsTheUnreadBuffer(): void
@@ -2255,9 +2264,9 @@ class ConsumerTest extends TestCase
     }
 
     /** @param list<int> $expected */
-    #[\PHPUnit\Framework\Attributes\TestWith([40, [41]])]
-    #[\PHPUnit\Framework\Attributes\TestWith([null, [41]])]
-    #[\PHPUnit\Framework\Attributes\TestWith([51, []])]
+    #[TestWith([40, [41]])]
+    #[TestWith([null, [41]])]
+    #[TestWith([51, []])]
     public function testDeactivationWithOnlyTheIntervalStoresAPositionAhead(?int $storedOffset, array $expected): void
     {
         // GitHub #1252, with the monotonic rule of #934.
@@ -2326,21 +2335,21 @@ class ConsumerTest extends TestCase
 
         $this->invokeConsumerUpdate($consumer, false);
 
-        $this->assertSame(0, (new \ReflectionProperty($consumer, 'lastOffset'))->getValue($consumer));
+        $this->assertSame(0, (new ReflectionProperty($consumer, 'lastOffset'))->getValue($consumer));
     }
 
     public function testFailedQueryOffsetOnDeactivationLeavesNoStaleStateAfterReactivation(): void
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(static function (object $request): object {
                 if ($request instanceof QueryOffsetRequestV1) {
                     throw new TimeoutException('QueryOffset timed out');
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         /** @var CapturedObjects<StoreOffsetRequestV1> $stored */
         $stored = new CapturedObjects();
@@ -2379,7 +2388,7 @@ class ConsumerTest extends TestCase
         $this->assertSame([], $consumer->read(timeout: 0.0));
         $this->assertSame(
             0,
-            (new \ReflectionProperty($consumer, 'messagesProcessed'))->getValue($consumer),
+            (new ReflectionProperty($consumer, 'messagesProcessed'))->getValue($consumer),
             'The counters are reset even when the store fails'
         );
 
@@ -2449,7 +2458,7 @@ class ConsumerTest extends TestCase
                 $deliverCallback = $callback;
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,
@@ -2492,14 +2501,14 @@ class ConsumerTest extends TestCase
         $sent = new CapturedObjects();
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(static function (object $request) use ($storedOffset): object {
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => $storedOffset]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())
             ->method('sendMessage')
@@ -2520,7 +2529,7 @@ class ConsumerTest extends TestCase
             ->willReturnCallback(function (int $id, callable $callback) use (&$deliverCallback): void {
                 $deliverCallback = $callback;
             });
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('sendMessage')
             ->willReturnCallback(static function (object $request) use ($sent): void {
@@ -2587,14 +2596,14 @@ class ConsumerTest extends TestCase
     {
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(static function (object $request): object {
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => 51]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         /** @var CapturedObjects<StoreOffsetRequestV1> $storedRequests */
         $storedRequests = new CapturedObjects();
@@ -2664,10 +2673,10 @@ class ConsumerTest extends TestCase
             autoCommit: 1,
             singleActiveConsumer: true,
         );
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 7);
-        (new \ReflectionProperty($consumer, 'messagesProcessed'))->setValue($consumer, 1);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 7);
+        (new ReflectionProperty($consumer, 'messagesProcessed'))->setValue($consumer, 1);
 
-        (new \ReflectionMethod($consumer, 'maybeAutoCommit'))->invoke($consumer);
+        (new ReflectionMethod($consumer, 'maybeAutoCommit'))->invoke($consumer);
 
         $this->assertSame([], $this->storedOffsetValues($stored));
     }
@@ -2678,14 +2687,14 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(function (object $request) use (&$unsubscribes): object {
                 if ($request instanceof UnsubscribeRequestV1) {
                     $unsubscribes++;
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -2701,8 +2710,8 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $released = [];
 
         $consumer = new Consumer(
@@ -2729,14 +2738,14 @@ class ConsumerTest extends TestCase
         $stored = new CapturedObjects();
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())->method('registerSubscriber');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(static function (object $request) use ($storedOffset): object {
                 if ($request instanceof QueryOffsetRequestV1) {
                     return QueryOffsetResponseV1::fromArray(['correlationId' => 1, 'offset' => $storedOffset]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())
             ->method('sendMessage')
@@ -2767,7 +2776,7 @@ class ConsumerTest extends TestCase
 
     private function invokeConsumerUpdate(Consumer $consumer, bool $active): ?OffsetSpec
     {
-        $method = new \ReflectionMethod($consumer, 'defaultConsumerUpdateHandler');
+        $method = new ReflectionMethod($consumer, 'defaultConsumerUpdateHandler');
         $result = $method->invoke($consumer, new ConsumerUpdateResponseV1(1, $active));
 
         return $result instanceof OffsetSpec ? $result : null;
@@ -2788,7 +2797,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())
             ->method('registerMetadataUpdateHandler')
-            ->willReturnCallback(function (string $stream, string $id, \Closure $h) use ($handlers): void {
+            ->willReturnCallback(function (string $stream, string $id, Closure $h) use ($handlers): void {
                 $this->assertSame('test-stream', $stream);
                 $this->assertSame('subscription-1', $id);
                 $handlers->add($h);
@@ -2797,7 +2806,7 @@ class ConsumerTest extends TestCase
             ->method('request')
             ->willReturnCallback(function (object $request) use ($requests): object {
                 $requests->add($request);
-                return new \stdClass();
+                return new stdClass();
             });
         return [$connection, $handlers, $requests];
     }
@@ -2903,7 +2912,7 @@ class ConsumerTest extends TestCase
                     $metadataHandler = $handler;
                 }
             );
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('sendMessage')
             ->willReturnCallback(static function (object $request) use ($sent): void {
@@ -3007,13 +3016,13 @@ class ConsumerTest extends TestCase
                             new Statistic('committed_offset', 109),
                         ]);
                     }
-                    return new \stdClass();
+                    return new stdClass();
                 }
             );
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
         $this->assertIsCallable($metadataHandler);
         $metadataHandler();
         $this->assertTrue($consumer->resubscribeIfLost());
@@ -3054,7 +3063,7 @@ class ConsumerTest extends TestCase
                     $metadataHandler = $handler;
                 }
             );
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('sendMessage')
             ->willReturnCallback(static function (object $request) use ($sent): void {
@@ -3108,7 +3117,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())
             ->method('registerMetadataUpdateHandler')
-            ->willReturnCallback(function (string $stream, string $id, \Closure $h) use ($handlers): void {
+            ->willReturnCallback(function (string $stream, string $id, Closure $h) use ($handlers): void {
                 $handlers->add($h);
             });
         $connection->expects($this->any())
@@ -3118,7 +3127,7 @@ class ConsumerTest extends TestCase
                 if ($subscribes > 1) {
                     throw new ProtocolException('gone', responseCode: ResponseCodeEnum::STREAM_NOT_EXIST);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())
             ->method('readLoop')
@@ -3148,7 +3157,7 @@ class ConsumerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())
             ->method('registerMetadataUpdateHandler')
-            ->willReturnCallback(function (string $stream, string $id, \Closure $h) use ($handlers): void {
+            ->willReturnCallback(function (string $stream, string $id, Closure $h) use ($handlers): void {
                 $handlers->add($h);
             });
         $connection->expects($this->any())
@@ -3158,7 +3167,7 @@ class ConsumerTest extends TestCase
                 if ($requests->count() > 1) {
                     throw new ProtocolException('nope', responseCode: ResponseCodeEnum::ACCESS_REFUSED);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
@@ -3258,7 +3267,7 @@ class ConsumerTest extends TestCase
                 $registeredCallback = $cb;
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('readMessage')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
         $consumer = new Consumer(
             $connection,

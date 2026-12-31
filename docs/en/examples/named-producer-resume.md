@@ -31,6 +31,7 @@ declare(strict_types=1);
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
+use CrazyGoat\RabbitStream\Exception\TimeoutException;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
@@ -171,7 +172,7 @@ class NamedProducerResumeExample
                 'max-length-bytes' => '1000000000',
             ]);
             echo "  ✓ Stream '{$this->streamName}' created\n";
-        } catch (\Exception) {
+        } catch (Exception) {
             echo "  ℹ Stream may already exist\n";
         }
     }
@@ -212,7 +213,7 @@ class NamedProducerResumeExample
         try {
             $producer->waitForConfirms(timeout: 5.0);
             echo "  ✓ All confirms received\n";
-        } catch (\CrazyGoat\RabbitStream\Exception\TimeoutException) {
+        } catch (TimeoutException) {
             echo "  ⚠ Timeout waiting for confirms\n";
         }
     }

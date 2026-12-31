@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\OpenResponseV1;
 use CrazyGoat\RabbitStream\VO\KeyValue;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class OpenResponseV1Test extends TestCase
@@ -47,7 +48,7 @@ class OpenResponseV1Test extends TestCase
             . pack('N', 1)
             . pack('n', 0x000c); // Virtual host access failure
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         OpenResponseV1::fromStreamBuffer(new ReadBuffer($raw));
     }
 

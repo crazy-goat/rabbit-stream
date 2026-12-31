@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
@@ -57,7 +58,7 @@ final class ProducerDeclaration
      *                          the publisher; 0 fails on the first attempt.
      * @param int $connectionLostErrorCode Client-side code Producer assigns to
      *                          publishes lost with the connection.
-     * @param \Closure $failAllPending Producer's pending-loss reporter, called
+     * @param Closure $failAllPending Producer's pending-loss reporter, called
      *                          as ($code, $reason) when marking stale.
      */
     public function __construct(
@@ -68,7 +69,7 @@ final class ProducerDeclaration
         private readonly ?int $sequenceFloor,
         private readonly float $redeclareTimeout,
         private readonly int $connectionLostErrorCode,
-        private readonly \Closure $failAllPending,
+        private readonly Closure $failAllPending,
     ) {
     }
 

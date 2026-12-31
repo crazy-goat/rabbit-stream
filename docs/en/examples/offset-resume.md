@@ -19,6 +19,7 @@ Offset resume allows consumers to:
 declare(strict_types=1);
 
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
@@ -91,7 +92,7 @@ class OffsetResumeExample
                 'max-length-bytes' => '1000000000',
             ]);
             echo "  ✓ Stream created\n\n";
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ℹ Stream may already exist: {$e->getMessage()}\n\n";
         }
     }
@@ -193,7 +194,7 @@ class OffsetResumeExample
                     }
                 }
             }
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ✗ Error: {$e->getMessage()}\n";
         }
 
@@ -212,7 +213,7 @@ class OffsetResumeExample
      * Simulate message processing
      * Returns true on success, false on failure
      */
-    private function processMessage(\CrazyGoat\RabbitStream\Client\Message $message): bool
+    private function processMessage(Message $message): bool
     {
         try {
             $body = $message->getBody();
@@ -236,7 +237,7 @@ class OffsetResumeExample
             }
 
             return true;
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "\n  ✗ Processing error: {$e->getMessage()}\n";
             return false;
         }

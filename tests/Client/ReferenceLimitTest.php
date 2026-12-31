@@ -22,6 +22,8 @@ use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use ReflectionClass;
+use stdClass;
 
 /**
  * Every path that sends a producer name, a consumer name or an offset reference
@@ -446,7 +448,7 @@ class ReferenceLimitTest extends TestCase
                 if ($request instanceof QueryOffsetRequestV1) {
                     return new QueryOffsetResponseV1();
                 }
-                return new \stdClass();
+                return new stdClass();
             }
         );
         $connection->method('sendMessage')->willReturnCallback(
@@ -525,7 +527,7 @@ class ReferenceLimitTest extends TestCase
 
     private function createConnectionWithMock(StreamConnection $mock): Connection
     {
-        $reflection = new \ReflectionClass(Connection::class);
+        $reflection = new ReflectionClass(Connection::class);
         $constructor = $reflection->getConstructor();
         $this->assertNotNull($constructor, 'Connection class must have a constructor');
 

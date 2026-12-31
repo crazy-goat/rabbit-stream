@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class MultipleConsumersTest extends E2ETestCase
 {
@@ -52,7 +53,7 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn1->deleteStream($stream);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn1->close();
             $conn2->close();
@@ -91,7 +92,7 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($stream);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn->close();
         }
@@ -165,11 +166,11 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($streamA);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             try {
                 $conn->deleteStream($streamB);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn->close();
         }
@@ -229,11 +230,11 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($streamA);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             try {
                 $conn->deleteStream($streamB);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn->close();
         }

@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
+use Exception;
 
 class StreamStatsTest extends E2ETestCase
 {
@@ -79,7 +80,7 @@ class StreamStatsTest extends E2ETestCase
 
         $streamName = 'test-nonexistent-stats-' . uniqid();
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $connection->sendMessage(new StreamStatsRequestV1($streamName));
         $connection->readMessage();
 

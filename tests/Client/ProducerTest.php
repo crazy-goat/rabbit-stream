@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Client\AmqpMessageEncoder;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Producer;
@@ -28,7 +29,13 @@ use CrazyGoat\RabbitStream\Tests\Support\CapturedClosures;
 use CrazyGoat\RabbitStream\Tests\Support\CapturedObjects;
 use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\PublishingError;
+use LogicException;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionProperty;
+use RuntimeException;
+use stdClass;
 
 class ProducerTest extends TestCase
 {
@@ -36,7 +43,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $capturedTimeout = null;
         $connection->expects($this->any())
@@ -49,7 +56,7 @@ class ProducerTest extends TestCase
         $producer = new Producer($connection, 'test-stream', 1);
 
         // Test method signature accepts optional timeout
-        $reflection = new \ReflectionMethod($producer, 'send');
+        $reflection = new ReflectionMethod($producer, 'send');
         $params = $reflection->getParameters();
 
         $this->assertCount(2, $params);
@@ -67,7 +74,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $capturedRequest = null;
         $connection->expects($this->any())
@@ -104,7 +111,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $capturedTimeout = null;
         $connection->expects($this->any())
@@ -117,7 +124,7 @@ class ProducerTest extends TestCase
         $producer = new Producer($connection, 'test-stream', 1);
 
         // Test method signature accepts optional timeout
-        $reflection = new \ReflectionMethod($producer, 'sendBatch');
+        $reflection = new ReflectionMethod($producer, 'sendBatch');
         $params = $reflection->getParameters();
 
         $this->assertCount(2, $params);
@@ -136,7 +143,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $capturedTimeout = null;
         $connection->expects($this->any())
@@ -149,13 +156,13 @@ class ProducerTest extends TestCase
         $producer = new Producer($connection, 'test-stream', 1);
 
         // Test method signature accepts float timeout
-        $reflection = new \ReflectionMethod($producer, 'waitForConfirms');
+        $reflection = new ReflectionMethod($producer, 'waitForConfirms');
         $params = $reflection->getParameters();
 
         $this->assertCount(1, $params);
         $this->assertEquals('timeout', $params[0]->getName());
         $type = $params[0]->getType();
-        $this->assertInstanceOf(\ReflectionNamedType::class, $type);
+        $this->assertInstanceOf(ReflectionNamedType::class, $type);
         $this->assertEquals('float', $type->getName());
         $this->assertEquals(5.0, $params[0]->getDefaultValue());
 
@@ -163,7 +170,7 @@ class ProducerTest extends TestCase
         $producer->send('test');
         try {
             $producer->waitForConfirms(timeout: 0.1);
-        } catch (\RuntimeException) {
+        } catch (RuntimeException) {
             // Expected - timeout
         }
         $this->assertNotNull($capturedTimeout);
@@ -188,7 +195,7 @@ class ProducerTest extends TestCase
 
         $connection->expects($this->any())
             ->method('readMessage')
-            ->willReturn(new \stdClass());
+            ->willReturn(new stdClass());
 
         $connection->expects($this->once())
             ->method('readLoop')
@@ -216,7 +223,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $connectionException = new ConnectionException('connection lost');
         $connection->expects($this->any())->method('isConnected')->willReturn(false);
@@ -234,7 +241,7 @@ class ProducerTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId() . ':' . ($status->isConfirmed() ? 'ok' : 'lost');
                 if ($status->getPublishingId() === 1) {
-                    throw new \RuntimeException('lost publish callback failed');
+                    throw new RuntimeException('lost publish callback failed');
                 }
             },
             logger: $logger,
@@ -424,7 +431,7 @@ class ProducerTest extends TestCase
         $connection->method('request')
             ->willReturnCallback(function ($request) use (&$events): object {
                 $events[] = 'request:' . $request::class;
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer($connection, 'test-stream', 1, closeConfirmDrainTimeout: 0.0, batchSize: 10);
@@ -527,7 +534,7 @@ class ProducerTest extends TestCase
         $producer->send('m0');
         $this->assertCount(0, $frames);
 
-        (new \ReflectionProperty($producer, 'bufferedSince'))
+        (new ReflectionProperty($producer, 'bufferedSince'))
             ->setValue($producer, microtime(true) - 3600);
         $producer->send('m1');
 
@@ -631,15 +638,15 @@ class ProducerTest extends TestCase
         $collector = new class implements MetricsCollectorInterface {
             public function messagePublished(int $publishingId): void
             {
-                throw new \RuntimeException('boom');
+                throw new RuntimeException('boom');
             }
             public function messageConfirmed(int $publishingId): void
             {
-                throw new \RuntimeException('boom');
+                throw new RuntimeException('boom');
             }
             public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
             {
-                throw new \RuntimeException('boom');
+                throw new RuntimeException('boom');
             }
             public function messageDelivered(int $offset): void
             {
@@ -680,7 +687,7 @@ class ProducerTest extends TestCase
 
         $producer = new Producer($connection, 'test-stream', 1);
 
-        $reflection = new \ReflectionMethod($producer, 'sendBatchCompressed');
+        $reflection = new ReflectionMethod($producer, 'sendBatchCompressed');
         $params = $reflection->getParameters();
 
         $this->assertCount(2, $params);
@@ -852,7 +859,7 @@ class ProducerTest extends TestCase
                 $id = $status->getPublishingId();
                 $seen[] = $id ?? -1;
                 if ($id === 0) {
-                    throw new \RuntimeException('user callback failed on the first confirm');
+                    throw new RuntimeException('user callback failed on the first confirm');
                 }
             },
         );
@@ -862,7 +869,7 @@ class ProducerTest extends TestCase
         try {
             $onConfirm([0]);
             self::fail('The exception of the first callback must reach the caller.');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             $this->assertSame('user callback failed on the first confirm', $exception->getMessage());
         }
 
@@ -960,7 +967,7 @@ class ProducerTest extends TestCase
         );
         $producer->sendBatchCompressed(['a', 'b', 'c']);
         $this->assertSame(3, $producer->getPendingConfirms());
-        $linkedGroups = new \ReflectionProperty($producer, 'linkedConfirmGroups');
+        $linkedGroups = new ReflectionProperty($producer, 'linkedConfirmGroups');
         $this->assertNotSame([], $linkedGroups->getValue($producer));
 
         $metadataHandlers->at()(
@@ -1021,13 +1028,13 @@ class ProducerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->method('request')
             ->willReturnCallback(function (object $request): object {
-                if ($request instanceof \CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1) {
-                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                if ($request instanceof QueryPublisherSequenceRequestV1) {
+                    return QueryPublisherSequenceResponseV1::fromArray([
                         'correlationId' => 1,
                         'sequence' => 0,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer($connection, 'test-stream', 1, name: 'dedup-producer');
@@ -1043,13 +1050,13 @@ class ProducerTest extends TestCase
         $connection = $this->createMock(StreamConnection::class);
         $connection->method('request')
             ->willReturnCallback(function (object $request): object {
-                if ($request instanceof \CrazyGoat\RabbitStream\Request\QueryPublisherSequenceRequestV1) {
-                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                if ($request instanceof QueryPublisherSequenceRequestV1) {
+                    return QueryPublisherSequenceResponseV1::fromArray([
                         'correlationId' => 1,
                         'sequence' => 0,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer($connection, 'test-stream', 1, name: 'dedup-producer');
@@ -1100,7 +1107,7 @@ class ProducerTest extends TestCase
                 if ($request instanceof DeclarePublisherRequestV1) {
                     $declares++;
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->never())->method('sendMessage');
 
@@ -1205,12 +1212,12 @@ class ProducerTest extends TestCase
 
         $connection->expects($this->any())
             ->method('readMessage')
-            ->willReturn(new \stdClass());
+            ->willReturn(new stdClass());
 
         $producer = new Producer($connection, 'test-stream', 1);
         $producer->send('test message');
 
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Timed out waiting for 1 publish confirms');
 
         $producer->waitForConfirms(timeout: 0);
@@ -1248,7 +1255,7 @@ class ProducerTest extends TestCase
             });
 
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $readLoopCalled = false;
         $connection->expects($this->once())
@@ -1274,7 +1281,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $connection->expects($this->never())
             ->method('sendMessage');
@@ -1288,7 +1295,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $connection->expects($this->never())->method('readLoop');
 
@@ -1316,7 +1323,7 @@ class ProducerTest extends TestCase
             });
 
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $captured = ['maxFrames' => null, 'timeout' => null];
         $connection->expects($this->once())
@@ -1355,7 +1362,7 @@ class ProducerTest extends TestCase
             });
 
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $readLoopCallCount = 0;
         $connection->expects($this->exactly(3))
@@ -1383,7 +1390,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         // readLoop() never invokes onConfirm, simulating a broker that never confirms.
         $connection->expects($this->atLeastOnce())->method('readLoop');
@@ -1435,7 +1442,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $producer = new Producer($connection, 'test-stream', 1);
 
@@ -1451,7 +1458,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         // Backpressure disabled (0 = unlimited), so readLoop() must never be
         // invoked to drain confirms, no matter how many sends pile up.
@@ -1479,7 +1486,7 @@ class ProducerTest extends TestCase
             });
 
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $readLoopCallCount = 0;
         $connection->expects($this->once())
@@ -1532,7 +1539,7 @@ class ProducerTest extends TestCase
                 }
                 $maxObservedInFlight = max($maxObservedInFlight, count($inFlight));
             });
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('readLoop')
             ->willReturnCallback(function () use (&$onConfirm, &$inFlight): int {
@@ -1580,12 +1587,12 @@ class ProducerTest extends TestCase
                     $declareCalls++;
                 }
                 if ($request instanceof QueryPublisherSequenceRequestV1) {
-                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                    return QueryPublisherSequenceResponseV1::fromArray([
                         'correlationId' => 1,
                         'sequence' => 0,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer($connection, 'test-stream', 1, maxPendingConfirms: 5);
@@ -1626,7 +1633,7 @@ class ProducerTest extends TestCase
             });
 
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $connection->expects($this->once())
             ->method('readLoop')
@@ -1652,7 +1659,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         // readLoop() never invokes onConfirm, simulating a broker that never confirms.
         $connection->expects($this->atLeastOnce())->method('readLoop');
@@ -1682,7 +1689,7 @@ class ProducerTest extends TestCase
                         'sequence' => 42,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer($connection, 'test-stream', 1, 'my-producer');
@@ -1700,7 +1707,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('sendMessage')
             ->willReturnCallback(function (object $request): void {
@@ -1731,7 +1738,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())
             ->method('sendMessage')
             ->willReturnCallback(function (object $request): void {
@@ -1757,7 +1764,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('sendMessage');
         // Publish v2 was negotiated, so sendWithFilter() may carry a filter value.
         $connection->expects($this->any())->method('supportsCommandVersion')->willReturn(true);
@@ -1779,7 +1786,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('supportsCommandVersion')->willReturn(true);
 
         $captured = null;
@@ -1801,7 +1808,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('supportsCommandVersion')->willReturn(true);
 
         $captured = null;
@@ -1823,7 +1830,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('supportsCommandVersion')->willReturn(false);
 
         $captured = null;
@@ -1845,7 +1852,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('supportsCommandVersion')->willReturn(false);
 
         $published = 0;
@@ -1876,7 +1883,7 @@ class ProducerTest extends TestCase
         // The protocol says to use v1 when there is no filter value.
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('supportsCommandVersion')->willReturn(true);
 
         $captured = null;
@@ -1905,7 +1912,7 @@ class ProducerTest extends TestCase
                 if ($request instanceof DeletePublisherRequestV1) {
                     $deletes++;
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $released = [];
@@ -1929,7 +1936,7 @@ class ProducerTest extends TestCase
     {
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->never())->method('sendMessage');
 
         $producer = new Producer($connection, 'test-stream', 3);
@@ -2007,7 +2014,7 @@ class ProducerTest extends TestCase
     private function createProducerStreamConnectionMock(): StreamConnection
     {
         $connection = $this->createMock(StreamConnection::class);
-        $connection->method('request')->willReturn(new \stdClass());
+        $connection->method('request')->willReturn(new stdClass());
 
         return $connection;
     }
@@ -2033,7 +2040,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())
             ->method('registerMetadataUpdateHandler')
-            ->willReturnCallback(function (string $stream, string $id, \Closure $h) use ($metadataHandlers): void {
+            ->willReturnCallback(function (string $stream, string $id, Closure $h) use ($metadataHandlers): void {
                 $this->assertSame('test-stream', $stream);
                 $this->assertSame('publisher-1', $id);
                 $metadataHandlers->add($h);
@@ -2043,8 +2050,8 @@ class ProducerTest extends TestCase
             ->willReturnCallback(
                 function (
                     int $id,
-                    \Closure $onConfirm,
-                    \Closure $onError
+                    Closure $onConfirm,
+                    Closure $onError
                 ) use (
                     $confirmCallbacks,
                     $errorCallbacks
@@ -2055,19 +2062,19 @@ class ProducerTest extends TestCase
             );
         $connection->expects($this->any())
             ->method('registerConnectionLostHandler')
-            ->willReturnCallback(function (int $id, \Closure $handler) use ($connectionLostHandlers): void {
+            ->willReturnCallback(function (int $id, Closure $handler) use ($connectionLostHandlers): void {
                 $connectionLostHandlers->add($handler);
             });
         $connection->expects($this->any())
             ->method('request')
             ->willReturnCallback(function (object $request): object {
                 if ($request instanceof QueryPublisherSequenceRequestV1) {
-                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                    return QueryPublisherSequenceResponseV1::fromArray([
                         'correlationId' => 1,
                         'sequence' => 0,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         return [$connection, $metadataHandlers, $errorCallbacks, $confirmCallbacks, $connectionLostHandlers];
     }
@@ -2085,12 +2092,12 @@ class ProducerTest extends TestCase
                     $requests->add($request);
                 }
                 if ($request instanceof QueryPublisherSequenceRequestV1) {
-                    return \CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1::fromArray([
+                    return QueryPublisherSequenceResponseV1::fromArray([
                         'correlationId' => 1,
                         'sequence' => 0,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $published = 0;
         $connection->expects($this->any())
@@ -2129,7 +2136,7 @@ class ProducerTest extends TestCase
         $connection->expects($this->any())
             ->method('registerMetadataUpdateHandler')
             ->willReturnCallback(
-                function (string $stream, string $id, \Closure $handler) use ($metadataHandlers): void {
+                function (string $stream, string $id, Closure $handler) use ($metadataHandlers): void {
                     $metadataHandlers->add($handler);
                 }
             );
@@ -2142,7 +2149,7 @@ class ProducerTest extends TestCase
                         'sequence' => 0,
                     ]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())->method('sendMessage');
 
@@ -2174,7 +2181,7 @@ class ProducerTest extends TestCase
     public function testMetadataUpdateReportsUnconfirmedMessagesAsFailed(): void
     {
         [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('sendMessage');
 
         /** @var CapturedObjects<ConfirmationStatus> $statuses */
@@ -2204,7 +2211,7 @@ class ProducerTest extends TestCase
     public function testPublishErrorPublisherNotExistMarksProducerStale(): void
     {
         [$connection, , $errorCallbacks] = $this->connectionCapturingHandlers();
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('sendMessage');
 
         $producer = new Producer($connection, 'test-stream', 1);
@@ -2223,7 +2230,7 @@ class ProducerTest extends TestCase
             ->method('request')
             ->willReturnCallback(function (object $request) use (&$attempts): object {
                 if (!$request instanceof DeclarePublisherRequestV1 || $attempts++ === 0) {
-                    return new \stdClass();
+                    return new stdClass();
                 }
                 throw new ProtocolException('nope', responseCode: ResponseCodeEnum::STREAM_NOT_EXIST);
             });
@@ -2259,7 +2266,7 @@ class ProducerTest extends TestCase
                     $attempts++;
                     throw new ProtocolException('denied', responseCode: ResponseCodeEnum::ACCESS_REFUSED);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->expects($this->any())->method('sendMessage');
 
@@ -2279,7 +2286,7 @@ class ProducerTest extends TestCase
     public function testCloseOnStaleProducerSkipsDeletePublisher(): void
     {
         [$connection, $metadataHandlers] = $this->connectionCapturingHandlers();
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $deletes = 0;
         $connection->expects($this->any())
             ->method('sendMessage')
@@ -2318,7 +2325,7 @@ class ProducerTest extends TestCase
                 $registeredCallbacks = ['onConfirm' => $onConfirm, 'onError' => $onError];
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $readLoopCallCount = 0;
         $connection->expects($this->exactly(2))
@@ -2346,7 +2353,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $frameError = new DeserializationException('malformed PublishConfirm frame');
         $connection->expects($this->once())->method('readLoop')->willThrowException($frameError);
 
@@ -2393,7 +2400,7 @@ class ProducerTest extends TestCase
             }
         );
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->once())->method('readLoop')->willReturnCallback(
             function () use (&$registeredCallbacks): int {
                 $this->assertNotNull($registeredCallbacks);
@@ -2411,7 +2418,7 @@ class ProducerTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use (&$results): void {
                 $results[] = $status;
                 if ($status->isConfirmed()) {
-                    throw new \RuntimeException('user callback failed');
+                    throw new RuntimeException('user callback failed');
                 }
             },
         );
@@ -2421,7 +2428,7 @@ class ProducerTest extends TestCase
         try {
             $producer->close();
             self::fail('close() must rethrow the callback exception from the drain.');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             self::assertSame('user callback failed', $exception->getMessage());
         }
 
@@ -2455,7 +2462,7 @@ class ProducerTest extends TestCase
         // A confirm arrives interleaved with the correlated DeletePublisher response.
         $connection->expects($this->any())
             ->method('request')
-            ->willReturnCallback(function () use (&$registeredCallbacks, &$unregisterOrder): \stdClass {
+            ->willReturnCallback(function () use (&$registeredCallbacks, &$unregisterOrder): stdClass {
                 $this->assertNotContains(
                     'unregister',
                     $unregisterOrder,
@@ -2466,7 +2473,7 @@ class ProducerTest extends TestCase
                     'confirm callback must be registered during the DeletePublisher exchange'
                 );
                 ($registeredCallbacks['onConfirm'])([0]);
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer($connection, 'test-stream', 1);
@@ -2490,11 +2497,11 @@ class ProducerTest extends TestCase
             ->with(1);
         $connection->expects($this->any())
             ->method('request')
-            ->willReturnCallback(function ($request): \stdClass {
+            ->willReturnCallback(function ($request): stdClass {
                 if ($request instanceof DeletePublisherRequestV1) {
                     throw new TimeoutException('Read timeout');
                 }
-                return new \stdClass();
+                return new stdClass();
             });
         // The broker never answers, so the drain must not run.
         $connection->expects($this->never())->method('readLoop');
@@ -2539,11 +2546,11 @@ class ProducerTest extends TestCase
         $connection->expects($this->any())->method('sendMessage');
         $connection->expects($this->any())
             ->method('request')
-            ->willReturnCallback(function ($request): \stdClass {
+            ->willReturnCallback(function ($request): stdClass {
                 if ($request instanceof DeletePublisherRequestV1) {
                     throw new ConnectionException('socket write failed');
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $seen = [];
@@ -2554,7 +2561,7 @@ class ProducerTest extends TestCase
             1,
             onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId();
-                throw new \RuntimeException('user callback failed');
+                throw new RuntimeException('user callback failed');
             },
             logger: $logger,
         );
@@ -2579,7 +2586,7 @@ class ProducerTest extends TestCase
         $connection = $this->createProducerStreamConnectionMock();
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $capturedTimeout = null;
         $connection->expects($this->once())
             ->method('readLoop')
@@ -2629,7 +2636,7 @@ class ProducerTest extends TestCase
                 $registeredCallbacks = ['onConfirm' => $onConfirm, 'onError' => $onError];
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         // The broker never confirms: readLoop() simply times out each slot.
         $connection->expects($this->atLeastOnce())
             ->method('readLoop')
@@ -2807,7 +2814,7 @@ class ProducerTest extends TestCase
             1,
             onConfirm: static function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId();
-                throw new \RuntimeException('user callback failed');
+                throw new RuntimeException('user callback failed');
             },
             logger: $logger,
             closeConfirmDrainTimeout: 0.05,
@@ -2830,7 +2837,7 @@ class ProducerTest extends TestCase
         $connection->expects($this->any())->method('registerPublisher');
         $connection->expects($this->any())->method('registerMetadataUpdateHandler');
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->atLeastOnce())->method('readLoop')->willReturn(0);
 
         $logger = new RecordingLogger();
@@ -2874,7 +2881,7 @@ class ProducerTest extends TestCase
                 $registeredCallbacks = ['onConfirm' => $onConfirm, 'onError' => $onError];
             });
         $connection->expects($this->any())->method('sendMessage');
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
 
         $readLoopCallCount = 0;
         $connection->expects($this->exactly(2))
@@ -2914,8 +2921,8 @@ class ProducerTest extends TestCase
         stream_set_blocking($client, false);
 
         $connection = new StreamConnection('127.0.0.1', 5552);
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
-        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
+        (new ReflectionProperty($connection, 'connected'))->setValue($connection, true);
 
         // DeclarePublisher response read synchronously by the Producer constructor.
         fwrite($server, pack('N', 10) . pack('nnNn', 0x8001, 1, 1, 0x0001));
@@ -2987,8 +2994,8 @@ class ProducerTest extends TestCase
         stream_set_blocking($client, false);
 
         $connection = new StreamConnection('127.0.0.1', 5552);
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
-        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
+        (new ReflectionProperty($connection, 'connected'))->setValue($connection, true);
 
         // DeclarePublisher response read synchronously by the Producer constructor.
         fwrite($server, pack('N', 10) . pack('nnNn', 0x8001, 1, 1, 0x0001));
@@ -3002,7 +3009,7 @@ class ProducerTest extends TestCase
             1,
             onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
                 $statuses[] = $status;
-                throw new \RuntimeException('lost publish callback failed');
+                throw new RuntimeException('lost publish callback failed');
             },
             logger: $logger,
         );
@@ -3019,7 +3026,7 @@ class ProducerTest extends TestCase
         } catch (ConnectionException $exception) {
             self::assertStringContainsString('connection closed by peer', $exception->getMessage());
             $previous = $exception->getPrevious();
-            self::assertInstanceOf(\RuntimeException::class, $previous);
+            self::assertInstanceOf(RuntimeException::class, $previous);
             self::assertSame('lost publish callback failed', $previous->getMessage());
         }
 
@@ -3051,8 +3058,8 @@ class ProducerTest extends TestCase
         stream_set_blocking($client, false);
 
         $connection = new StreamConnection('127.0.0.1', 5552);
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
-        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
+        (new ReflectionProperty($connection, 'connected'))->setValue($connection, true);
         fwrite($server, pack('N', 10) . pack('nnNn', 0x8001, 1, 1, 0x0001));
 
         /** @var list<ConfirmationStatus> $statuses */
@@ -3134,7 +3141,7 @@ class ProducerTest extends TestCase
         // failed and misses genuinely outstanding ones. It must report exactly
         // the ids still awaiting a confirm.
         [$connection, $metadataHandlers, , $confirmCallbacks] = $this->connectionCapturingHandlers();
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('sendMessage');
 
         /** @var CapturedObjects<ConfirmationStatus> $statuses */
@@ -3188,7 +3195,7 @@ class ProducerTest extends TestCase
         // the same id twice, and an error for an already-confirmed id must be
         // ignored (the application already saw that publish succeed).
         [$connection, , $errorCallbacks, $confirmCallbacks] = $this->connectionCapturingHandlers();
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('sendMessage');
 
         /** @var CapturedObjects<ConfirmationStatus> $statuses */
@@ -3226,7 +3233,7 @@ class ProducerTest extends TestCase
         // batch; a confirm frame carrying a duplicate id must retire each id
         // exactly once and leave the genuinely unconfirmed ones outstanding.
         [$connection, , , $confirmCallbacks] = $this->connectionCapturingHandlers();
-        $connection->expects($this->any())->method('request')->willReturn(new \stdClass());
+        $connection->expects($this->any())->method('request')->willReturn(new stdClass());
         $connection->expects($this->any())->method('sendMessage');
 
         /** @var CapturedObjects<ConfirmationStatus> $statuses */
@@ -3278,7 +3285,7 @@ class ProducerTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId();
                 if ($status->getPublishingId() === 0) {
-                    throw new \RuntimeException('user callback failed on the first confirm');
+                    throw new RuntimeException('user callback failed on the first confirm');
                 }
             },
         );
@@ -3288,7 +3295,7 @@ class ProducerTest extends TestCase
         try {
             $onConfirm([0, 1, 2]);
             self::fail('The exception of the first callback must reach the caller.');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             $this->assertSame('user callback failed on the first confirm', $exception->getMessage());
         }
 
@@ -3319,7 +3326,7 @@ class ProducerTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId() . ':' . ($status->isConfirmed() ? 'ok' : 'lost');
                 if (!$status->isConfirmed() && $status->getPublishingId() === 0) {
-                    throw new \RuntimeException('user callback failed on the first lost publish');
+                    throw new RuntimeException('user callback failed on the first lost publish');
                 }
             },
             logger: $logger,
@@ -3330,7 +3337,7 @@ class ProducerTest extends TestCase
         try {
             $connectionLost('Connection was closed');
             self::fail('The exception of the first callback must reach the caller.');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             $this->assertSame('user callback failed on the first lost publish', $exception->getMessage());
         }
 
@@ -3361,7 +3368,7 @@ class ProducerTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId() . ':' . $status->getErrorCode();
                 if ($status->getPublishingId() === 0) {
-                    throw new \RuntimeException('user callback failed on the first publish error');
+                    throw new RuntimeException('user callback failed on the first publish error');
                 }
             },
         );
@@ -3376,14 +3383,14 @@ class ProducerTest extends TestCase
                 new PublishingError(2, $code),
             ]);
             self::fail('The exception of the first callback must reach the caller.');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             $this->assertSame('user callback failed on the first publish error', $exception->getMessage());
         }
 
         $this->assertSame(["0:$code", "1:$code", "2:$code"], $seen, 'every failed id must reach the callback');
-        $declaration = (new \ReflectionProperty($producer, 'declaration'))->getValue($producer);
+        $declaration = (new ReflectionProperty($producer, 'declaration'))->getValue($producer);
         $this->assertInstanceOf(ProducerDeclaration::class, $declaration);
-        $stale = new \ReflectionProperty($declaration, 'stale');
+        $stale = new ReflectionProperty($declaration, 'stale');
         $this->assertTrue(
             $stale->getValue($declaration),
             'a fatal error must mark the publisher stale before the rethrow'
@@ -3412,10 +3419,10 @@ class ProducerTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use (&$seen): void {
                 $seen[] = $status->getPublishingId() . ':' . $status->getErrorCode();
                 if ($status->getPublishingId() === 0) {
-                    throw new \RuntimeException('publish error callback failed');
+                    throw new RuntimeException('publish error callback failed');
                 }
                 if ($status->getPublishingId() === 1) {
-                    throw new \LogicException('lost publish callback failed');
+                    throw new LogicException('lost publish callback failed');
                 }
             },
         );
@@ -3428,14 +3435,14 @@ class ProducerTest extends TestCase
             // markStale() reports them as lost after the publish error.
             $onError([new PublishingError(0, $code)]);
             self::fail('The exception of the publish error callback must reach the caller.');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             $this->assertSame('publish error callback failed', $exception->getMessage());
         }
 
         $this->assertSame(["0:$code", "1:$code", "2:$code"], $seen, 'every id must reach the callback');
-        $declaration = (new \ReflectionProperty($producer, 'declaration'))->getValue($producer);
+        $declaration = (new ReflectionProperty($producer, 'declaration'))->getValue($producer);
         $this->assertInstanceOf(ProducerDeclaration::class, $declaration);
-        $stale = new \ReflectionProperty($declaration, 'stale');
+        $stale = new ReflectionProperty($declaration, 'stale');
         $this->assertTrue(
             $stale->getValue($declaration),
             'a fatal error must mark the publisher stale before the rethrow'

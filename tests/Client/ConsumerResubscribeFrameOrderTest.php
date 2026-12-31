@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use RuntimeException;
 
 /**
@@ -39,8 +40,8 @@ class ConsumerResubscribeFrameOrderTest extends TestCase
         stream_set_blocking($this->server, false);
 
         $this->connection = new StreamConnection('127.0.0.1', 5552);
-        (new \ReflectionProperty($this->connection, 'stream'))->setValue($this->connection, $client);
-        (new \ReflectionProperty($this->connection, 'connected'))->setValue($this->connection, true);
+        (new ReflectionProperty($this->connection, 'stream'))->setValue($this->connection, $client);
+        (new ReflectionProperty($this->connection, 'connected'))->setValue($this->connection, true);
     }
 
     protected function tearDown(): void
@@ -348,7 +349,7 @@ class ConsumerResubscribeFrameOrderTest extends TestCase
 
     private function creditsInFlight(Consumer $consumer): mixed
     {
-        return (new \ReflectionProperty($consumer, 'creditsInFlight'))->getValue($consumer);
+        return (new ReflectionProperty($consumer, 'creditsInFlight'))->getValue($consumer);
     }
 
     /** Number of frames with this key that the client wrote since the start. */

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Support;
 
+use Closure;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
@@ -27,10 +28,10 @@ final class PollingScenario
     /**
      * Start the peer, connect, run every step and return its result.
      *
-     * @param (\Closure(StreamConnection): void)|null $prepare Runs after connect()
+     * @param (Closure(StreamConnection): void)|null $prepare Runs after connect()
      * @return array<string, string>
      */
-    public static function run(bool $tls, ?\Closure $prepare = null): array
+    public static function run(bool $tls, ?Closure $prepare = null): array
     {
         $pem = $tls ? self::certificate() : null;
         $command = [PHP_BINARY, __DIR__ . '/PollingPeer.php'];
@@ -51,7 +52,7 @@ final class PollingScenario
                 tls: $tls ? new TlsConfig(verifyPeer: false, verifyPeerName: false) : null
             );
             $connection->connect();
-            if ($prepare instanceof \Closure) {
+            if ($prepare instanceof Closure) {
                 $prepare($connection);
             }
 

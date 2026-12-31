@@ -6,6 +6,10 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 
 use CrazyGoat\RabbitStream\Client\Consumer;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionType;
 
 /**
  * Guards #416 against Consumer's public API regressing back to the state where
@@ -34,8 +38,8 @@ class ConsumerDocblockTest extends TestCase
         $missingParam = [];
         $missingReturn = [];
 
-        $methods = (new \ReflectionClass(Consumer::class))
-            ->getMethods(\ReflectionMethod::IS_PUBLIC);
+        $methods = (new ReflectionClass(Consumer::class))
+            ->getMethods(ReflectionMethod::IS_PUBLIC);
 
         foreach ($methods as $method) {
             $label = Consumer::class . '::' . $method->getName() . '()';
@@ -97,7 +101,7 @@ class ConsumerDocblockTest extends TestCase
     {
         $unknown = [];
 
-        foreach ((new \ReflectionClass(Consumer::class))->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+        foreach ((new ReflectionClass(Consumer::class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             $docblock = $method->getDocComment();
             if ($docblock === false) {
                 continue;
@@ -151,7 +155,7 @@ class ConsumerDocblockTest extends TestCase
         return trim(implode(' ', $prose));
     }
 
-    private function needsReturnTag(\ReflectionMethod $method): bool
+    private function needsReturnTag(ReflectionMethod $method): bool
     {
         $name = strtolower($method->getName());
         if ($name === '__construct' || $name === '__destruct') {
@@ -159,11 +163,11 @@ class ConsumerDocblockTest extends TestCase
         }
 
         $returnType = $method->getReturnType();
-        if (!$returnType instanceof \ReflectionNamedType) {
+        if (!$returnType instanceof ReflectionNamedType) {
             // No declared return type, or a union/intersection type: there is no
             // single `void` to exempt, so a tag is expected whenever a type was
             // declared at all.
-            return $returnType instanceof \ReflectionType;
+            return $returnType instanceof ReflectionType;
         }
 
         return $returnType->getName() !== 'void';

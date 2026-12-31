@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
+use WeakMap;
+
 /**
  * Tells the sender of a request the moment StreamConnection::request() reads the
  * reply from the socket (#1270). request() itself can return much later: a nested
@@ -20,18 +23,18 @@ namespace CrazyGoat\RabbitStream\Internal;
  */
 final class ResponseListeners
 {
-    /** @var \WeakMap<object, \Closure(object): void>|null */
-    private static ?\WeakMap $listeners = null;
+    /** @var WeakMap<object, Closure(object): void>|null */
+    private static ?WeakMap $listeners = null;
 
-    /** @param \Closure(object): void $listener */
-    public static function listen(object $request, \Closure $listener): void
+    /** @param Closure(object): void $listener */
+    public static function listen(object $request, Closure $listener): void
     {
-        self::$listeners ??= new \WeakMap();
+        self::$listeners ??= new WeakMap();
         self::$listeners[$request] = $listener;
     }
 
-    /** @return (\Closure(object): void)|null */
-    public static function of(object $request): ?\Closure
+    /** @return (Closure(object): void)|null */
+    public static function of(object $request): ?Closure
     {
         return self::$listeners[$request] ?? null;
     }

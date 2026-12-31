@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Exception;
 
+use LengthException as NativeLengthException;
+
 /**
  * A value is too long to be represented on the wire.
  *
@@ -28,6 +30,6 @@ namespace CrazyGoat\RabbitStream\Exception;
  * }
  * ```
  */
-class LengthException extends \LengthException implements RabbitStreamExceptionInterface
+class LengthException extends NativeLengthException implements RabbitStreamExceptionInterface
 {
 }

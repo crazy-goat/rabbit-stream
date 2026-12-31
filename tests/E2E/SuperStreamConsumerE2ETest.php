@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class SuperStreamConsumerE2ETest extends E2ETestCase
 {
@@ -24,12 +25,12 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
                 if ($this->superStreamName !== '') {
                     $this->connection->deleteSuperStream($this->superStreamName);
                 }
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors — super stream may already be deleted
             }
             try {
                 $this->connection->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors — see the SAC test's close() comment: a
                 // partition close() race can occasionally leave this connection's
                 // frame stream desynced for its own final Close round trip too.
@@ -162,7 +163,7 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
         $consumerB->close();
         try {
             $connectionB->close();
-        } catch (\Exception) {
+        } catch (Exception) {
             // See tearDown()'s comment: the same race can leave a connection's
             // frame stream desynced for its own final Close round trip.
         }

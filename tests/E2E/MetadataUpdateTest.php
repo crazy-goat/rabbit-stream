@@ -13,6 +13,8 @@ use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\SubscribeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
+use Throwable;
 
 class MetadataUpdateTest extends E2ETestCase
 {
@@ -37,7 +39,7 @@ class MetadataUpdateTest extends E2ETestCase
         }
     }
 
-    /** @param list<\Throwable> $errors */
+    /** @param list<Throwable> $errors */
     private function closeConnectionSafely(
         ?StreamConnection $connection,
         array &$errors,
@@ -51,13 +53,13 @@ class MetadataUpdateTest extends E2ETestCase
             try {
                 $connection->sendMessage(new DeleteStreamRequestV1($this->streamName));
                 $connection->readMessage();
-            } catch (\Exception) {
+            } catch (Exception) {
             }
         }
 
         try {
             $connection->close();
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             $errors[] = $e;
         }
     }

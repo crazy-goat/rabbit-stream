@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Request\ConsumerUpdateReplyV1;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Generator;
 use PHPUnit\Framework\TestCase;
 
 class ConsumerUpdateReplyV1Test extends TestCase
@@ -78,8 +79,8 @@ class ConsumerUpdateReplyV1Test extends TestCase
         $this->assertSame($expected, $bytes);
     }
 
-    /** @return \Generator<string, array{int}> */
-    public static function provideValuelessOffsetTypes(): \Generator
+    /** @return Generator<string, array{int}> */
+    public static function provideValuelessOffsetTypes(): Generator
     {
         yield 'none (0)' => [0];
         yield 'first (1)' => [1];
@@ -181,7 +182,7 @@ class ConsumerUpdateReplyV1Test extends TestCase
     {
         // Review round 1 finding: the constructor silently accepted offset
         // types outside 0-5, serializing a protocol violation.
-        $this->expectException(\CrazyGoat\RabbitStream\Exception\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         new ConsumerUpdateReplyV1(responseCode: 0x0001, offsetType: 99, offset: 0);
     }
 }

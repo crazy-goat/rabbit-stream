@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
@@ -133,7 +134,7 @@ class Consumer implements ConsumerInterface
      */
     private bool $active;
 
-    private ?\Closure $consumerUpdateCallback = null;
+    private ?Closure $consumerUpdateCallback = null;
 
     /**
      * Subscription lifecycle state (lost/recreated flags,
@@ -143,8 +144,8 @@ class Consumer implements ConsumerInterface
     private readonly ConsumerSubscription $subscription;
 
     /** Called with the subscription id once close() has run, so the owning Connection can reclaim it (#388). */
-    private readonly ?\Closure $onClose;
-    private readonly ?\Closure $postFilter;
+    private readonly ?Closure $onClose;
+    private readonly ?Closure $postFilter;
     private float $lastAutoCommitAt;
     private readonly LoggerInterface $logger;
     private bool $closed = false;
@@ -292,8 +293,8 @@ class Consumer implements ConsumerInterface
         if ($this->maxUncompressedChunkSize < 1) {
             throw new InvalidArgumentException('maxUncompressedChunkSize must be at least 1');
         }
-        $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
-        $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
+        $this->onClose = $onClose !== null ? Closure::fromCallable($onClose) : null;
+        $this->postFilter = $postFilter !== null ? Closure::fromCallable($postFilter) : null;
         $this->logger = $logger ?? new NullLogger();
         if ($this->maxBufferSize <= 0) {
             throw new InvalidArgumentException('maxBufferSize must be greater than 0');
@@ -350,7 +351,7 @@ class Consumer implements ConsumerInterface
      */
     public function onConsumerUpdate(callable $callback): void
     {
-        $this->consumerUpdateCallback = \Closure::fromCallable($callback);
+        $this->consumerUpdateCallback = Closure::fromCallable($callback);
     }
 
     /**
@@ -513,7 +514,7 @@ class Consumer implements ConsumerInterface
         $resubscribed = $this->subscription->resubscribeIfLost(
             $this->hasProcessedMessage,
             $this->lastOffset,
-            function (OffsetSpec $offset, bool $streamRecreated, \Closure $confirm): void {
+            function (OffsetSpec $offset, bool $streamRecreated, Closure $confirm): void {
                 if ($streamRecreated) {
                     // The position belongs to the old stream. Forget it before the
                     // Subscribe: the ConsumerUpdate of the new subscription, a later
@@ -570,7 +571,7 @@ class Consumer implements ConsumerInterface
             $this->storeOwnPositionIfAhead($position, $processed);
         }
 
-        if ($this->consumerUpdateCallback instanceof \Closure) {
+        if ($this->consumerUpdateCallback instanceof Closure) {
             $offset = ($this->consumerUpdateCallback)($this->active, $this);
             $this->setDeliveryOffsetFilter($offset);
             return $offset;
@@ -732,7 +733,7 @@ class Consumer implements ConsumerInterface
                             }
                             $deliveryOffsetFilter = null;
                         }
-                        if ($this->postFilter instanceof \Closure && !($this->postFilter)($message)) {
+                        if ($this->postFilter instanceof Closure && !($this->postFilter)($message)) {
                             continue;
                         }
                         $messagesToBuffer[] = $message;
@@ -797,15 +798,15 @@ class Consumer implements ConsumerInterface
         try {
             // A MetadataUpdate read before the response is about an earlier subscription.
             $this->sendSubscribe($this->offset, $this->subscription->confirmSubscribed(...));
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             try {
                 $this->connection->unregisterSubscriber($this->subscriptionId);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the subscription failure.
             }
             try {
                 $this->connection->unregisterConsumerUpdateHandler($this->subscriptionId);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the subscription failure.
             }
             try {
@@ -813,7 +814,7 @@ class Consumer implements ConsumerInterface
                     $this->stream,
                     "subscription-{$this->subscriptionId}"
                 );
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the subscription failure.
             }
             throw $e;
@@ -821,10 +822,10 @@ class Consumer implements ConsumerInterface
     }
 
     /**
-     * @param \Closure(): void $onAccepted Runs when the acceptance is read, before any later
+     * @param Closure(): void $onAccepted Runs when the acceptance is read, before any later
      *                                    frame (see ResponseListeners).
      */
-    private function sendSubscribe(OffsetSpec $offset, \Closure $onAccepted): void
+    private function sendSubscribe(OffsetSpec $offset, Closure $onAccepted): void
     {
         $this->setDeliveryOffsetFilter($offset);
 
@@ -1271,7 +1272,7 @@ class Consumer implements ConsumerInterface
             $this->pendingCredits = 0;
             // The id goes back to the pool even when the store or the Unsubscribe
             // fails — this consumer will never use it again either way (#388).
-            if ($this->onClose instanceof \Closure) {
+            if ($this->onClose instanceof Closure) {
                 ($this->onClose)($this->subscriptionId);
             }
         }
@@ -1315,7 +1316,7 @@ class Consumer implements ConsumerInterface
         }
         try {
             $this->metricsCollector->messageDelivered($offset);
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->error('Metrics collector failed on messageDelivered', [
                 'offset' => $offset,
                 'exception' => $exception,

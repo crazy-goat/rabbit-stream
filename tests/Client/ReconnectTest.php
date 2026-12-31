@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
@@ -32,6 +33,8 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
+use stdClass;
 
 /**
  * Opt-in automatic reconnect after socket loss (GitHub #916).
@@ -60,7 +63,7 @@ final class ReconnectTest extends TestCase
 
     public function testReconnectAttemptsAreBoundedAndSurfaceAConnectionException(): void
     {
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $socketTimeouts = [];
         $streamConnection = $this->createMock(StreamConnection::class);
@@ -74,7 +77,7 @@ final class ReconnectTest extends TestCase
                 $socketTimeouts[] = $timeout;
             });
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
         $streamConnection->method('close');
@@ -95,7 +98,7 @@ final class ReconnectTest extends TestCase
             ),
         );
 
-        self::assertInstanceOf(\Closure::class, $handler, 'Settings must install a reconnect handler');
+        self::assertInstanceOf(Closure::class, $handler, 'Settings must install a reconnect handler');
 
         try {
             $handler();
@@ -112,7 +115,7 @@ final class ReconnectTest extends TestCase
 
     public function testExhaustedRecoveryAfterACloseFrameCanDialAgain(): void
     {
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $connectCalls = 0;
         $streamConnection = $this->createMock(StreamConnection::class);
@@ -124,7 +127,7 @@ final class ReconnectTest extends TestCase
         $streamConnection->method('getSocketTimeout')->willReturn(30.0);
         $streamConnection->method('setSocketTimeout');
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
         $streamConnection->method('close');
@@ -152,7 +155,7 @@ final class ReconnectTest extends TestCase
             ),
         );
 
-        self::assertInstanceOf(\Closure::class, $handler);
+        self::assertInstanceOf(Closure::class, $handler);
 
         try {
             $handler();
@@ -172,7 +175,7 @@ final class ReconnectTest extends TestCase
 
     public function testRecoveryBudgetBoundsTheHandshakeAndRestoresTheSocketTimeout(): void
     {
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $socketTimeouts = [];
         $readTimeouts = [];
@@ -202,7 +205,7 @@ final class ReconnectTest extends TestCase
                 $socketTimeouts[] = $timeout;
             });
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
         $streamConnection->method('close');
@@ -218,7 +221,7 @@ final class ReconnectTest extends TestCase
             ),
         );
 
-        self::assertInstanceOf(\Closure::class, $handler);
+        self::assertInstanceOf(Closure::class, $handler);
 
         $startedAt = microtime(true);
         try {
@@ -264,7 +267,7 @@ final class ReconnectTest extends TestCase
         $this->withReconnectingPeer(
             [[$chunks, $gaps]],
             new ReconnectSettings(maxAttempts: 1, maxElapsedSeconds: 1.0),
-            function (StreamConnection $streamConnection, \Closure $handler): void {
+            function (StreamConnection $streamConnection, Closure $handler): void {
                 $startedAt = microtime(true);
                 try {
                     $handler();
@@ -281,7 +284,7 @@ final class ReconnectTest extends TestCase
                 self::assertGreaterThan(0.9, $elapsed);
                 self::assertLessThan(1.25, $elapsed, 'Received bytes must not extend the recovery budget');
                 self::assertNull(
-                    (new \ReflectionProperty($streamConnection, 'readDeadline'))->getValue($streamConnection),
+                    (new ReflectionProperty($streamConnection, 'readDeadline'))->getValue($streamConnection),
                     'A failed handshake must clear the recovery deadline'
                 );
             }
@@ -303,7 +306,7 @@ final class ReconnectTest extends TestCase
                 [[...$replies, ...$slowChunks], [...array_fill(0, 5, 0.0), ...array_fill(0, count($slowChunks), 0.2)]],
             ],
             new ReconnectSettings(maxAttempts: 2, maxElapsedSeconds: 1.5, initialBackoffSeconds: 0.01),
-            function (StreamConnection $streamConnection, \Closure $handler) use ($slowFrame): void {
+            function (StreamConnection $streamConnection, Closure $handler) use ($slowFrame): void {
                 $handler();
 
                 $frame = $streamConnection->readFrame(5.0);
@@ -321,12 +324,12 @@ final class ReconnectTest extends TestCase
      *
      * @param list<array{0: list<string>, 1: list<float>, 2?: bool}> $redials Chunks, the wait
      *        before each chunk, and whether the peer closes the socket afterwards
-     * @param \Closure(StreamConnection, \Closure): void $test Gets the reconnect handler
+     * @param Closure(StreamConnection, Closure): void $test Gets the reconnect handler
      */
     private function withReconnectingPeer(
         array $redials,
         ReconnectSettings $settings,
-        \Closure $test,
+        Closure $test,
         float $socketTimeout = 30.0
     ): void {
         if (!function_exists('pcntl_fork') || !function_exists('posix_kill')) {
@@ -352,8 +355,8 @@ final class ReconnectTest extends TestCase
             $connection = Connection::create(streamConnection: $streamConnection, reconnect: $settings);
             self::assertSame(60, $streamConnection->getHeartbeatInterval());
 
-            $handler = (new \ReflectionProperty($streamConnection, 'reconnectHandler'))->getValue($streamConnection);
-            self::assertInstanceOf(\Closure::class, $handler);
+            $handler = (new ReflectionProperty($streamConnection, 'reconnectHandler'))->getValue($streamConnection);
+            self::assertInstanceOf(Closure::class, $handler);
             $test($streamConnection, $handler);
         } finally {
             posix_kill($pid, SIGKILL);
@@ -422,13 +425,13 @@ final class ReconnectTest extends TestCase
 
     public function testRepairCallbacksDoNotInheritTheRecoveryLimits(): void
     {
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $socketTimeout = 30.0;
         $readDeadline = null;
         $deadlinesSet = [];
         $streamConnection = $this->createMock(StreamConnection::class);
-        $streamConnection->method('request')->willReturn(new \stdClass());
+        $streamConnection->method('request')->willReturn(new stdClass());
         $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
             ...$this->handshakeResponses(2)
         );
@@ -443,7 +446,7 @@ final class ReconnectTest extends TestCase
                 $deadlinesSet[] = $deadline;
             });
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
 
@@ -464,7 +467,7 @@ final class ReconnectTest extends TestCase
         );
         $producer->send('in-flight');
 
-        self::assertInstanceOf(\Closure::class, $handler);
+        self::assertInstanceOf(Closure::class, $handler);
         $handler();
 
         self::assertIsFloat($deadlinesSet[0] ?? null, 'The recovery sets a read deadline');
@@ -477,17 +480,17 @@ final class ReconnectTest extends TestCase
 
     public function testReconnectMarksProducersStaleAndConsumersLost(): void
     {
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $streamConnection = $this->createMock(StreamConnection::class);
-        $streamConnection->method('request')->willReturn(new \stdClass());
+        $streamConnection->method('request')->willReturn(new stdClass());
         $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
             ...$this->handshakeResponses(2)
         );
         $streamConnection->method('getSocketTimeout')->willReturn(30.0);
         $streamConnection->method('setSocketTimeout');
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
         $streamConnection->expects($this->once())->method('connect');
@@ -509,7 +512,7 @@ final class ReconnectTest extends TestCase
         self::assertFalse($producer->isStale());
         self::assertFalse($consumer->isSubscriptionLost());
 
-        self::assertInstanceOf(\Closure::class, $handler);
+        self::assertInstanceOf(Closure::class, $handler);
         $handler();
 
         self::assertTrue($producer->isStale(), 'The next publish must re-declare on the new socket');
@@ -539,7 +542,7 @@ final class ReconnectTest extends TestCase
             reconnect: new ReconnectSettings(),
         );
         self::assertCount(1, $handlers);
-        self::assertInstanceOf(\Closure::class, $handlers[0], 'create() installs the handler');
+        self::assertInstanceOf(Closure::class, $handlers[0], 'create() installs the handler');
 
         $connection->close();
 
@@ -553,7 +556,7 @@ final class ReconnectTest extends TestCase
     public function testConsumerReadRetriesOnTheNewSocketWhenReconnectIsEnabled(): void
     {
         $connection = $this->createMock(StreamConnection::class);
-        $connection->method('request')->willReturn(new \stdClass());
+        $connection->method('request')->willReturn(new stdClass());
         $connection->method('isReconnectEnabled')->willReturn(true);
         $connection->method('isConnected')->willReturn(true);
         // Once before the first wait and once after the loss was detected.
@@ -578,7 +581,7 @@ final class ReconnectTest extends TestCase
     public function testConsumerReadRethrowsWhenReconnectIsDisabled(): void
     {
         $connection = $this->createMock(StreamConnection::class);
-        $connection->method('request')->willReturn(new \stdClass());
+        $connection->method('request')->willReturn(new stdClass());
         $connection->method('isReconnectEnabled')->willReturn(false);
         $connection->expects($this->once())->method('ensureConnected');
         $connection->expects($this->once())
@@ -601,10 +604,10 @@ final class ReconnectTest extends TestCase
         $publishes = new CapturedObjects();
 
         $connection = $this->createMock(StreamConnection::class);
-        $connection->method('request')->willReturn(new \stdClass());
+        $connection->method('request')->willReturn(new stdClass());
         $connection->method('isReconnectEnabled')->willReturn(true);
         $connection->method('registerConnectionLostHandler')
-            ->willReturnCallback(function (int $publisherId, \Closure $registered) use ($lostHandlers): void {
+            ->willReturnCallback(function (int $publisherId, Closure $registered) use ($lostHandlers): void {
                 $lostHandlers->add($registered);
             });
         $connection->method('sendMessage')
@@ -670,7 +673,7 @@ final class ReconnectTest extends TestCase
             ->willReturnCallback(function (object $request) use ($requests): object {
                 $requests->add($request);
 
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer(
@@ -710,7 +713,7 @@ final class ReconnectTest extends TestCase
             ->willReturnCallback(function (object $request) use ($requests): object {
                 $requests->add($request);
 
-                return new \stdClass();
+                return new stdClass();
             });
 
         $producer = new Producer(
@@ -747,7 +750,7 @@ final class ReconnectTest extends TestCase
             ->willReturnCallback(function (object $request) use ($requests): object {
                 $requests->add($request);
 
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'orders', 2, OffsetSpec::first());
@@ -778,7 +781,7 @@ final class ReconnectTest extends TestCase
             ->willReturnCallback(function (object $request) use ($requests): object {
                 $requests->add($request);
 
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->method('sendMessage')
             ->willReturnCallback(function (object $request) use ($sent): void {
@@ -833,7 +836,7 @@ final class ReconnectTest extends TestCase
             ->willReturnCallback(function (object $request) use ($requests): object {
                 $requests->add($request);
 
-                return new \stdClass();
+                return new stdClass();
             });
         $connection->method('sendMessage')
             ->willReturnCallback(function (object $request) use ($sent): void {
@@ -909,9 +912,9 @@ final class ReconnectTest extends TestCase
      */
     private function markProcessed(Consumer $consumer, int $lastOffset): void
     {
-        (new \ReflectionProperty(Consumer::class, 'messagesProcessed'))->setValue($consumer, 1);
-        (new \ReflectionProperty(Consumer::class, 'lastOffset'))->setValue($consumer, $lastOffset);
-        (new \ReflectionProperty(Consumer::class, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty(Consumer::class, 'messagesProcessed'))->setValue($consumer, 1);
+        (new ReflectionProperty(Consumer::class, 'lastOffset'))->setValue($consumer, $lastOffset);
+        (new ReflectionProperty(Consumer::class, 'hasProcessedMessage'))->setValue($consumer, true);
     }
 
     public function testSuperStreamConsumerReadRecoversThroughTheSharedConnection(): void
@@ -926,7 +929,7 @@ final class ReconnectTest extends TestCase
                     return new PartitionsResponseV1(['orders-0', 'orders-1']);
                 }
 
-                return new \stdClass();
+                return new stdClass();
             }
         );
         $streamConnection->method('isReconnectEnabled')->willReturn(true);
@@ -962,7 +965,7 @@ final class ReconnectTest extends TestCase
                     return new PartitionsResponseV1(['orders-0']);
                 }
 
-                return new \stdClass();
+                return new stdClass();
             }
         );
         $streamConnection->method('isReconnectEnabled')->willReturn(true);
@@ -984,7 +987,7 @@ final class ReconnectTest extends TestCase
     {
         // GitHub #1131: the partition list resolved at creation is stale after a
         // reconnect if the super stream changed during the outage.
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $partitionsCalls = 0;
         $streamConnection = $this->createMock(StreamConnection::class);
@@ -997,7 +1000,7 @@ final class ReconnectTest extends TestCase
                     );
                 }
 
-                return new \stdClass();
+                return new stdClass();
             }
         );
         $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
@@ -1006,7 +1009,7 @@ final class ReconnectTest extends TestCase
         $streamConnection->method('getSocketTimeout')->willReturn(30.0);
         $streamConnection->method('setSocketTimeout');
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
         $streamConnection->method('connect');
@@ -1024,7 +1027,7 @@ final class ReconnectTest extends TestCase
         self::assertInstanceOf(SuperStreamProducer::class, $producer);
         self::assertSame(['orders-0', 'orders-1'], $producer->getPartitions());
 
-        self::assertInstanceOf(\Closure::class, $handler);
+        self::assertInstanceOf(Closure::class, $handler);
         $handler();
 
         self::assertTrue($producer->isPartitionsStale(), 'the reconnect must mark the partition list stale');
@@ -1034,7 +1037,7 @@ final class ReconnectTest extends TestCase
 
     public function testReconnectRefreshesSuperStreamConsumerPartitionsOnNextRead(): void
     {
-        /** @var \Closure|null $handler */
+        /** @var Closure|null $handler */
         $handler = null;
         $partitionsCalls = 0;
         $streamConnection = $this->createMock(StreamConnection::class);
@@ -1047,7 +1050,7 @@ final class ReconnectTest extends TestCase
                     );
                 }
 
-                return new \stdClass();
+                return new stdClass();
             }
         );
         $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(
@@ -1056,7 +1059,7 @@ final class ReconnectTest extends TestCase
         $streamConnection->method('getSocketTimeout')->willReturn(30.0);
         $streamConnection->method('setSocketTimeout');
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$handler): void {
+            ->willReturnCallback(function (Closure $registered) use (&$handler): void {
                 $handler = $registered;
             });
         $streamConnection->method('connect');
@@ -1074,7 +1077,7 @@ final class ReconnectTest extends TestCase
         self::assertInstanceOf(SuperStreamConsumer::class, $consumer);
         self::assertSame(['orders-0', 'orders-1'], $consumer->getPartitions());
 
-        self::assertInstanceOf(\Closure::class, $handler);
+        self::assertInstanceOf(Closure::class, $handler);
         $handler();
 
         self::assertTrue($consumer->isPartitionsStale(), 'the reconnect must mark the partition list stale');

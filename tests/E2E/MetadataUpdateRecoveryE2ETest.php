@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\SuperStreamProducer;
 use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 /**
  * Recovery from a MetadataUpdate: the broker drops every publisher and
@@ -45,14 +46,14 @@ class MetadataUpdateRecoveryE2ETest extends E2ETestCase
             foreach ($this->streamsToDelete as $stream) {
                 try {
                     $admin->deleteStream($stream);
-                } catch (\Exception) {
+                } catch (Exception) {
                     // Already gone — the test deleted it on purpose.
                 }
             }
             if ($this->superStreamName !== '') {
                 try {
                     $admin->deleteSuperStream($this->superStreamName);
-                } catch (\Exception) {
+                } catch (Exception) {
                     // Already gone.
                 }
             }

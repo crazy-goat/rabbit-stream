@@ -12,6 +12,7 @@ use CrazyGoat\RabbitStream\Client\Routing\Murmur3;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Exception\NoRouteForKeyException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class SuperStreamProducerE2ETest extends E2ETestCase
 {
@@ -30,7 +31,7 @@ class SuperStreamProducerE2ETest extends E2ETestCase
                 if ($this->superStreamName !== '') {
                     $this->connection->deleteSuperStream($this->superStreamName);
                 }
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors — super stream may already be deleted
             }
             $this->connection->close();

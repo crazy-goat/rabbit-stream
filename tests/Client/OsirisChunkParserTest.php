@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Tests\Support\AmqpFixtures;
 use DeflateContext;
+use Generator;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -1156,7 +1157,7 @@ class OsirisChunkParserTest extends TestCase
         );
 
         $generator = OsirisChunkParser::parseEntries($chunk);
-        $this->assertInstanceOf(\Generator::class, $generator);
+        $this->assertInstanceOf(Generator::class, $generator);
 
         // Nothing has been read from the generator yet — pulling only the first
         // entry must not force the rest to be parsed/allocated.
@@ -1362,7 +1363,7 @@ class OsirisChunkParserTest extends TestCase
         );
 
         $generator = OsirisChunkParser::parseMessages($chunk);
-        $this->assertInstanceOf(\Generator::class, $generator);
+        $this->assertInstanceOf(Generator::class, $generator);
 
         $first = null;
         foreach ($generator as $message) {

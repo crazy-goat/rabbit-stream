@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\VO;
 
 use CrazyGoat\RabbitStream\VO\PublishedMessageV2;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 class PublishedMessageV2Test extends TestCase
@@ -28,21 +29,21 @@ class PublishedMessageV2Test extends TestCase
 
     public function testToWireRejectsNegativePublishingId(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
 
         (new PublishedMessageV2(-1, '', ''))->toWire();
     }
 
     public function testToWireRejectsTooLongFilterValue(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
 
         (new PublishedMessageV2(0, str_repeat('a', 32768), ''))->toWire();
     }
 
     public function testToWireRejectsInvalidUtf8FilterValue(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
 
         (new PublishedMessageV2(0, "\xFF", ''))->toWire();
     }

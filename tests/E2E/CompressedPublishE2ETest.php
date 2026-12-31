@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Client\OsirisChunkParser;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class CompressedPublishE2ETest extends E2ETestCase
 {
@@ -29,7 +30,7 @@ class CompressedPublishE2ETest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connection->close();
         }

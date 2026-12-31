@@ -6,7 +6,9 @@ namespace CrazyGoat\RabbitStream\Tests\Util;
 
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Internal\StreamTransport;
+use LogicException;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 
 /**
  * What the transport calls pass on to the error handler of the application (#1065).
@@ -52,7 +54,7 @@ class TransportErrorHandlerTest extends TestCase
     public function testSelectRecordsItsWarningWhenTheHandlerThrows(): void
     {
         $handler = static function (): bool {
-            throw new \LogicException('from the application handler');
+            throw new LogicException('from the application handler');
         };
         set_error_handler($handler);
         try {
@@ -60,7 +62,7 @@ class TransportErrorHandlerTest extends TestCase
             try {
                 $this->selectWithUnselectableStream($recorded);
                 self::fail('The exception of the handler must reach the caller');
-            } catch (\LogicException) {
+            } catch (LogicException) {
                 $this->assertStringStartsWith('stream_select():', (string) $recorded);
                 $this->assertSame($handler, $this->currentHandler());
             }
@@ -81,7 +83,7 @@ class TransportErrorHandlerTest extends TestCase
         });
         try {
             $warnings = [];
-            $install = new \ReflectionMethod(StreamTransport::class, 'installWarningCollector');
+            $install = new ReflectionMethod(StreamTransport::class, 'installWarningCollector');
             $install->invokeArgs(null, [&$warnings, E_WARNING | E_NOTICE, $forward]);
             try {
                 @trigger_error('passed on', E_USER_DEPRECATED);
@@ -143,7 +145,7 @@ class TransportErrorHandlerTest extends TestCase
     public function testTlsReadRestoresTheHandlerWhenItThrows(): void
     {
         $handler = static function (): bool {
-            throw new \LogicException('from the application handler');
+            throw new LogicException('from the application handler');
         };
         set_error_handler($handler);
         try {
@@ -151,7 +153,7 @@ class TransportErrorHandlerTest extends TestCase
             try {
                 StreamTransport::readChunk($this->unreadableStream(), 1, $warnings, true);
                 self::fail('The exception of the handler must reach the caller');
-            } catch (\LogicException) {
+            } catch (LogicException) {
                 $this->assertSame($handler, $this->currentHandler());
                 $this->assertCount(1, $warnings);
             }
@@ -204,7 +206,7 @@ class TransportErrorHandlerTest extends TestCase
         $this->registerPrivateMethodHandler();
         try {
             $warnings = [];
-            $install = new \ReflectionMethod(StreamTransport::class, 'installWarningCollector');
+            $install = new ReflectionMethod(StreamTransport::class, 'installWarningCollector');
             $install->invokeArgs(null, [&$warnings, E_WARNING | E_NOTICE, false]);
             try {
                 error_clear_last();

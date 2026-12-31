@@ -7,7 +7,9 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
+use LogicException;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class AmqpDecoderTest extends TestCase
 {
@@ -523,7 +525,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnsupportedTypeThrowsException(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unsupported AMQP type: 0x99');
 
         AmqpDecoder::decodeValue("\x99", 0);
@@ -531,7 +533,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndOfData(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data');
 
         AmqpDecoder::decodeValue("", 0);
@@ -539,7 +541,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndReadingUint8(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data reading uint8');
 
         AmqpDecoder::decodeValue("\x50", 0);
@@ -547,7 +549,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndReadingUint16(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data reading uint16');
 
         AmqpDecoder::decodeValue("\x60\x01", 0);
@@ -555,7 +557,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndReadingUint32(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data reading uint32');
 
         AmqpDecoder::decodeValue("\x70\x01\x02\x03", 0);
@@ -563,7 +565,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndReadingUint64(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data reading uint64');
 
         AmqpDecoder::decodeValue("\x80\x01\x02\x03\x04\x05\x06\x07", 0);
@@ -571,7 +573,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndReadingBinary8(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data reading binary8 content');
 
         AmqpDecoder::decodeValue("\xa0\x05hi", 0);
@@ -579,7 +581,7 @@ class AmqpDecoderTest extends TestCase
 
     public function testDecodeUnexpectedEndReadingBinary32(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unexpected end of data reading binary32 content');
 
         AmqpDecoder::decodeValue("\xb0\x00\x00\x00\x05hi", 0);
@@ -591,7 +593,7 @@ class AmqpDecoderTest extends TestCase
         // Since #488 the content window is validated against the frame up front,
         // so this is rejected before the element loop rather than by whichever
         // element read happened to run off the end of the string.
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('List8 declares 2 content bytes but only 1 remain in the frame');
 
         AmqpDecoder::decodeValue("\xc0\x03\x05\x52", 0);
@@ -601,7 +603,7 @@ class AmqpDecoderTest extends TestCase
     {
         // map8: size=3 (2 content bytes) with only 1 byte of content present — see
         // testDecodeUnexpectedEndReadingList8().
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Map8 declares 2 content bytes but only 1 remain in the frame');
 
         AmqpDecoder::decodeValue("\xc1\x03\x04\xa1", 0);
@@ -1226,7 +1228,7 @@ class AmqpDecoderTest extends TestCase
             if ($size > 0xFF) {
                 // A list8 size is a single byte. Masking with & 0xFF would
                 // silently wrap and produce a malformed fixture; fail loudly.
-                throw new \LogicException('list8 size exceeds the 1-byte size field');
+                throw new LogicException('list8 size exceeds the 1-byte size field');
             }
             $payload = "\xc0" . chr($size) . "\x01" . $payload;
         }
@@ -1468,7 +1470,7 @@ class AmqpDecoderTest extends TestCase
             if ($size > 0xFF) {
                 // An array8 size is a single byte. Masking with & 0xFF would
                 // silently wrap and produce a malformed fixture; fail loudly.
-                throw new \LogicException('array8 size exceeds the 1-byte size field');
+                throw new LogicException('array8 size exceeds the 1-byte size field');
             }
             $data = "\xe0" . chr($size) . "\x01" . $data;
         }

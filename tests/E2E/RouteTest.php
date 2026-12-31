@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Request\RouteRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateSuperStreamResponseV1;
 use CrazyGoat\RabbitStream\Response\DeleteSuperStreamResponseV1;
 use CrazyGoat\RabbitStream\Response\RouteResponseV1;
+use Exception;
 
 class RouteTest extends E2ETestCase
 {
@@ -20,7 +21,7 @@ class RouteTest extends E2ETestCase
         $superStreamName = 'test-nonexistent-route-' . uniqid();
         $routingKey = 'test-key';
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $connection->sendMessage(new RouteRequestV1($routingKey, $superStreamName));
         $connection->readMessage();
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Exception;
 
+use InvalidArgumentException as NativeInvalidArgumentException;
+
 /**
  * A caller-supplied value is invalid.
  *
@@ -43,6 +45,6 @@ namespace CrazyGoat\RabbitStream\Exception;
  * }
  * ```
  */
-class InvalidArgumentException extends \InvalidArgumentException implements RabbitStreamExceptionInterface
+class InvalidArgumentException extends NativeInvalidArgumentException implements RabbitStreamExceptionInterface
 {
 }

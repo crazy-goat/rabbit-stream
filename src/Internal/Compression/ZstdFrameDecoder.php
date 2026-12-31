@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal\Compression;
 
+use Closure;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 
 /**
@@ -30,7 +31,7 @@ final class ZstdFrameDecoder
      */
     private const MIN_WINDOW_LIMIT = 8388608;
 
-    public function __construct(private readonly ?\Closure $init, private readonly ?\Closure $add)
+    public function __construct(private readonly ?Closure $init, private readonly ?Closure $add)
     {
     }
 

@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class AmqpDecoderMessageTest extends TestCase
 {
@@ -439,7 +440,7 @@ class AmqpDecoderMessageTest extends TestCase
     public function testDecodeEmptyMessage(): void
     {
         // Empty message (no sections)
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Empty message data');
         AmqpDecoder::decodeMessage('');
     }
@@ -447,7 +448,7 @@ class AmqpDecoderMessageTest extends TestCase
     public function testDecodeMessageWithoutDescribedTypeMarker(): void
     {
         // Message that doesn't start with 0x00
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Expected described type marker (0x00)');
 
         AmqpDecoder::decodeMessage("\x01\x02\x03");

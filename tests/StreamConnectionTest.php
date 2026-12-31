@@ -36,11 +36,18 @@ use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
+use InvalidArgumentException as NativeInvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use ReflectionException;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionProperty;
 use RuntimeException;
+use Socket;
+use Stringable;
 use Throwable;
 
 class StreamConnectionTest extends TestCase
@@ -165,7 +172,7 @@ class StreamConnectionTest extends TestCase
 
             public function debug(mixed $message, array $context = []): void
             {
-                $this->debugMessages[] = is_string($message) || $message instanceof \Stringable
+                $this->debugMessages[] = is_string($message) || $message instanceof Stringable
                     ? (string) $message
                     : '';
             }
@@ -177,7 +184,7 @@ class StreamConnectionTest extends TestCase
         $frame = new ReadBuffer(
             pack('nnNn', KeyEnum::CLOSE->value, 1, 7, 0x0001) . pack('n', 3) . 'bye'
         );
-        $handler = new \ReflectionMethod($connection, 'handleServerClose');
+        $handler = new ReflectionMethod($connection, 'handleServerClose');
         $handler->invoke($connection, $frame);
 
         self::assertSame([], $logger->debugMessages);
@@ -198,7 +205,7 @@ class StreamConnectionTest extends TestCase
         $frame = new ReadBuffer(
             pack('nnNn', KeyEnum::CLOSE->value, 1, 8, 0x0001) . pack('n', 3) . 'bye'
         );
-        $handler = new \ReflectionMethod($connection, 'handleServerClose');
+        $handler = new ReflectionMethod($connection, 'handleServerClose');
         $handler->invoke($connection, $frame);
 
         self::assertSame('Server-initiated close: code=1, reason=bye', $logger->debugMessages()[0]);
@@ -289,9 +296,9 @@ class StreamConnectionTest extends TestCase
         [$serverSocket, $clientSocket] = $this->createSocketPair();
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
-        (new \ReflectionProperty($connection, 'serverCloseCode'))->setValue($connection, 320);
-        (new \ReflectionProperty($connection, 'serverCloseReason'))->setValue($connection, 'bye');
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, null);
+        (new ReflectionProperty($connection, 'serverCloseCode'))->setValue($connection, 320);
+        (new ReflectionProperty($connection, 'serverCloseReason'))->setValue($connection, 'bye');
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, null);
 
         try {
             $connection->sendMessage(new CreateRequestV1('open'));
@@ -308,8 +315,8 @@ class StreamConnectionTest extends TestCase
     public function testConnectClearsServerCloseValuesFromAnEarlierConnection(): void
     {
         $connection = new StreamConnection('127.0.0.1', 1, socketTimeout: 0.5);
-        (new \ReflectionProperty($connection, 'serverCloseCode'))->setValue($connection, 320);
-        (new \ReflectionProperty($connection, 'serverCloseReason'))->setValue($connection, 'old');
+        (new ReflectionProperty($connection, 'serverCloseCode'))->setValue($connection, 320);
+        (new ReflectionProperty($connection, 'serverCloseReason'))->setValue($connection, 'old');
 
         try {
             $connection->connect();
@@ -317,8 +324,8 @@ class StreamConnectionTest extends TestCase
         } catch (ConnectionException) {
         }
 
-        self::assertNull((new \ReflectionProperty($connection, 'serverCloseCode'))->getValue($connection));
-        self::assertNull((new \ReflectionProperty($connection, 'serverCloseReason'))->getValue($connection));
+        self::assertNull((new ReflectionProperty($connection, 'serverCloseCode'))->getValue($connection));
+        self::assertNull((new ReflectionProperty($connection, 'serverCloseReason'))->getValue($connection));
     }
 
     public function testConnectThrowsWhenAlreadyConnectedAndKeepsTheOpenStream(): void
@@ -336,7 +343,7 @@ class StreamConnectionTest extends TestCase
         }
 
         self::assertTrue($connection->isConnected());
-        $streamProp = new \ReflectionProperty($connection, 'stream');
+        $streamProp = new ReflectionProperty($connection, 'stream');
         self::assertSame($clientSocket, $streamProp->getValue($connection));
 
         fclose($serverSocket);
@@ -348,13 +355,13 @@ class StreamConnectionTest extends TestCase
         $connection = new StreamConnection('127.0.0.1', 5552);
 
         // Test that float timeout is accepted (method signature)
-        $reflection = new \ReflectionMethod($connection, 'readFrame');
+        $reflection = new ReflectionMethod($connection, 'readFrame');
         $params = $reflection->getParameters();
 
         $this->assertCount(1, $params);
         $this->assertEquals('timeout', $params[0]->getName());
         $type = $params[0]->getType();
-        $this->assertInstanceOf(\ReflectionNamedType::class, $type);
+        $this->assertInstanceOf(ReflectionNamedType::class, $type);
         $this->assertEquals('float', $type->getName());
         $this->assertEquals(30.0, $params[0]->getDefaultValue());
     }
@@ -363,13 +370,13 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $reflection = new \ReflectionMethod($connection, 'readMessage');
+        $reflection = new ReflectionMethod($connection, 'readMessage');
         $params = $reflection->getParameters();
 
         $this->assertCount(1, $params);
         $this->assertEquals('timeout', $params[0]->getName());
         $type = $params[0]->getType();
-        $this->assertInstanceOf(\ReflectionNamedType::class, $type);
+        $this->assertInstanceOf(ReflectionNamedType::class, $type);
         $this->assertEquals('float', $type->getName());
         $this->assertEquals(30.0, $params[0]->getDefaultValue());
     }
@@ -378,14 +385,14 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $reflection = new \ReflectionMethod($connection, 'readLoop');
+        $reflection = new ReflectionMethod($connection, 'readLoop');
         $params = $reflection->getParameters();
 
         // maxFrames and timeout
         $this->assertCount(2, $params);
         $this->assertEquals('timeout', $params[1]->getName());
         $type = $params[1]->getType();
-        $this->assertInstanceOf(\ReflectionNamedType::class, $type);
+        $this->assertInstanceOf(ReflectionNamedType::class, $type);
         $this->assertEquals('float', $type->getName());
         $this->assertNull($params[1]->getDefaultValue());
     }
@@ -394,7 +401,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $reflection = new \ReflectionMethod($connection, 'sendFrame');
+        $reflection = new ReflectionMethod($connection, 'sendFrame');
         $params = $reflection->getParameters();
 
         // frame and optional timeout
@@ -408,7 +415,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $reflection = new \ReflectionMethod($connection, 'sendMessage');
+        $reflection = new ReflectionMethod($connection, 'sendMessage');
         $params = $reflection->getParameters();
 
         // request and optional timeout
@@ -447,7 +454,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Max frame size must be >= 0');
 
         $connection->setMaxFrameSize(-1);
@@ -468,7 +475,7 @@ class StreamConnectionTest extends TestCase
         // (maxFrameSize vs maxDeliverFrameSize) applies.
         fwrite($serverSocket, pack('N', $frameSize) . pack('n', 0x0014));
 
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessageMatches('/Frame size \d+ exceeds maximum allowed \d+/');
 
         $connection->readFrame();
@@ -490,7 +497,7 @@ class StreamConnectionTest extends TestCase
 
         try {
             $connection->readFrame();
-        } catch (\RuntimeException) {
+        } catch (RuntimeException) {
         }
 
         $this->assertFalse($connection->isConnected());
@@ -549,7 +556,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Max deliver frame size must be >= 0');
 
         $connection->setMaxDeliverFrameSize(-1);
@@ -600,7 +607,7 @@ class StreamConnectionTest extends TestCase
         // the cap is enforced right after the key is read.
         fwrite($serverSocket, pack('N', 2048) . pack('n', 0x0008));
 
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessageMatches('/Frame size \d+ exceeds maximum allowed 1024/');
 
         $connection->readFrame();
@@ -623,7 +630,7 @@ class StreamConnectionTest extends TestCase
         // rejected, even though maxDeliverFrameSize is much larger.
         fwrite($serverSocket, pack('N', 2048) . pack('n', 0x0014));
 
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessageMatches('/Frame size \d+ exceeds maximum allowed 1024/');
 
         $connection->readFrame();
@@ -657,7 +664,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Outgoing max frame size must be >= 0');
 
         $connection->setOutgoingMaxFrameSize(-1);
@@ -676,7 +683,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Pre-Open max frame size must be >= 0');
 
         $connection->setPreOpenMaxFrameSize(-1);
@@ -706,7 +713,7 @@ class StreamConnectionTest extends TestCase
 
         $frame = $this->buildFrame(0x0014, 1, str_repeat('x', 2048));
 
-        $this->expectException(\CrazyGoat\RabbitStream\Exception\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessageMatches('/Frame size \d+ exceeds negotiated maximum frame size of 1024/');
 
         try {
@@ -926,7 +933,7 @@ class StreamConnectionTest extends TestCase
         $this->injectSocket($connection, $clientSocket);
 
         // Get initial correlationId via reflection
-        $reflection = new \ReflectionProperty($connection, 'correlationId');
+        $reflection = new ReflectionProperty($connection, 'correlationId');
         $initialId = $reflection->getValue($connection);
         assert(is_int($initialId));
 
@@ -959,7 +966,7 @@ class StreamConnectionTest extends TestCase
         $this->injectSocket($connection, $clientSocket);
 
         // Get initial correlationId via reflection
-        $reflection = new \ReflectionProperty($connection, 'correlationId');
+        $reflection = new ReflectionProperty($connection, 'correlationId');
         $initialId = $reflection->getValue($connection);
         assert(is_int($initialId));
 
@@ -983,7 +990,7 @@ class StreamConnectionTest extends TestCase
 
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
-        (new \ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
+        (new ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
 
         $connection->sendMessage(new CreateRequestV1('wrapped'));
 
@@ -993,7 +1000,7 @@ class StreamConnectionTest extends TestCase
         $unpacked = unpack('N', $payload, 4);
         $this->assertIsArray($unpacked);
         $this->assertSame(1, $unpacked[1]);
-        $this->assertSame(1, (new \ReflectionProperty($connection, 'correlationId'))->getValue($connection));
+        $this->assertSame(1, (new ReflectionProperty($connection, 'correlationId'))->getValue($connection));
 
         fclose($serverSocket);
         fclose($clientSocket);
@@ -1005,7 +1012,7 @@ class StreamConnectionTest extends TestCase
 
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $clientSocket);
-        (new \ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
+        (new ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
         $this->abandonCorrelation($connection, 1);
 
         // A late reply for id 1 must not match the next request, so id 2 is used.
@@ -1037,7 +1044,7 @@ class StreamConnectionTest extends TestCase
 
         $inner = null;
         $connection->registerConsumerUpdateHandler(1, function () use ($connection, &$inner): OffsetSpec {
-            (new \ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
+            (new ReflectionProperty($connection, 'correlationId'))->setValue($connection, 4294967295);
             $inner = $connection->request(new CreateRequestV1('inner'), 1.0);
             return OffsetSpec::offset(42);
         });
@@ -1050,7 +1057,7 @@ class StreamConnectionTest extends TestCase
         $this->assertSame(2, $inner->getCorrelationId());
 
         // Both requests have finished, so no id is left marked as in flight.
-        $this->assertSame([], (new \ReflectionProperty($connection, 'inFlightCorrelationIds'))->getValue($connection));
+        $this->assertSame([], (new ReflectionProperty($connection, 'inFlightCorrelationIds'))->getValue($connection));
 
         fclose($serverSocket);
         fclose($clientSocket);
@@ -1080,7 +1087,7 @@ class StreamConnectionTest extends TestCase
         } catch (TimeoutException) {
             // Expected.
         }
-        $pendingResponses = new \ReflectionProperty($connection, 'pendingResponses');
+        $pendingResponses = new ReflectionProperty($connection, 'pendingResponses');
         $this->assertSame([], $pendingResponses->getValue($connection));
 
         // Id 2 is free again, so the next request uses it and gets its own reply.
@@ -1517,7 +1524,7 @@ class StreamConnectionTest extends TestCase
                         $connection->readLoop(maxFrames: 1, timeout: 1.0);
                     } catch (RuntimeException $exception) {
                         $nestedException = $exception;
-                        $runningAfterNestedException = (new \ReflectionProperty($connection, 'running'))
+                        $runningAfterNestedException = (new ReflectionProperty($connection, 'running'))
                             ->getValue($connection);
                         $connection->stop();
                     }
@@ -2058,7 +2065,7 @@ class StreamConnectionTest extends TestCase
         $caught = null;
         try {
             $connection->readLoop(maxFrames: 1, timeout: 1.0);
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $caught = $exception;
         }
 
@@ -2211,7 +2218,7 @@ class StreamConnectionTest extends TestCase
         $caught = null;
         try {
             $connection->readLoop(maxFrames: 1, timeout: 1.0);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             $caught = $e;
         } finally {
             restore_error_handler();
@@ -2390,7 +2397,7 @@ class StreamConnectionTest extends TestCase
      */
     public function testSplitSelectTimeoutKeepsMicrosecondsBelowOneMillion(): void
     {
-        $method = new \ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
+        $method = new ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
 
         // Aggregate violations and assert once: 500k individual assertions
         // made this the suite's dominant cost without adding discrimination.
@@ -2448,7 +2455,7 @@ class StreamConnectionTest extends TestCase
      */
     public function testOnlySplitSelectTimeoutConvertsSecondsToMicroseconds(): void
     {
-        $helper = new \ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
+        $helper = new ReflectionMethod(StreamTransport::class, 'splitSelectTimeout');
         $helperStart = $helper->getStartLine();
         $helperEnd = $helper->getEndLine();
         self::assertIsInt($helperStart);
@@ -2612,8 +2619,8 @@ class StreamConnectionTest extends TestCase
         $connection->setHeartbeatInterval(1);
         $connection->setSocketTimeout(6.0);
         $now = microtime(true);
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
-        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
 
         // Half a frame arrives after one second, then the peer is silent. The
         // silence window starts at that byte, so the close must come about two
@@ -2649,9 +2656,9 @@ class StreamConnectionTest extends TestCase
         $connection->setHeartbeatInterval(1);
         $connection->setSocketTimeout(1.5);
         $now = microtime(true);
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
         // The last write is one interval old, so a heartbeat is due at once.
-        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now - 1.0);
+        (new ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now - 1.0);
 
         // The peer does not read, so the client's send buffer stays full and the
         // heartbeat write cannot make progress.
@@ -2688,8 +2695,8 @@ class StreamConnectionTest extends TestCase
         $connection->setHeartbeatInterval(1);
         $connection->setSocketTimeout(10.0);
         $now = microtime(true);
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
-        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
 
         // Five chunks, 0.7 s apart: 2.8 s in total, longer than two intervals.
         // No silence reaches two intervals, so the connection must stay open.
@@ -2717,8 +2724,8 @@ class StreamConnectionTest extends TestCase
         $connection->setHeartbeatInterval(5);
         $connection->setSocketTimeout(1.0);
         $now = microtime(true);
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
-        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
 
         // 14 chunks, 0.2 s apart: 2.6 s in total, but each gap is far below the
         // socket timeout. The first gap splits the 4-byte length prefix.
@@ -2776,8 +2783,8 @@ class StreamConnectionTest extends TestCase
         $connection->setHeartbeatInterval($heartbeatInterval);
         $connection->setSocketTimeout(1.0);
         $now = microtime(true);
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
-        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
 
         $chunks = [pack('N', 64) . pack('n', 0x0003), 'aaaa', 'aaaa'];
         $pid = $this->forkSlowWriter($serverSocket, $chunks, 0.4);
@@ -2809,8 +2816,8 @@ class StreamConnectionTest extends TestCase
         $connection->setHeartbeatInterval(1);
         $connection->setSocketTimeout(10.0);
         $now = microtime(true);
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
-        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
 
         // The read runs for 2.8 s. The client's heartbeat is due after one
         // interval, so it must go out during the read, not after the frame.
@@ -2902,7 +2909,7 @@ class StreamConnectionTest extends TestCase
         // single unchecked write used to ignore (#389).
         if (function_exists('socket_import_stream')) {
             $imported = socket_import_stream($clientSocket);
-            if ($imported instanceof \Socket) {
+            if ($imported instanceof Socket) {
                 socket_set_option($imported, SOL_SOCKET, SO_SNDBUF, 4096);
             }
         }
@@ -3459,19 +3466,19 @@ class StreamConnectionTest extends TestCase
      * @param resource $stream
      */
     /** Reflection over a private StreamConnection property, also for test subclasses. */
-    private function streamProperty(object $connection, string $name = 'stream'): \ReflectionProperty
+    private function streamProperty(object $connection, string $name = 'stream'): ReflectionProperty
     {
         try {
-            return new \ReflectionProperty($connection, $name);
-        } catch (\ReflectionException) {
-            return new \ReflectionProperty(StreamConnection::class, $name);
+            return new ReflectionProperty($connection, $name);
+        } catch (ReflectionException) {
+            return new ReflectionProperty(StreamConnection::class, $name);
         }
     }
 
     /** Call the private abandonCorrelation() to set up abandoned-id scenarios (#1198). */
     private function abandonCorrelation(StreamConnection $connection, int $correlationId): void
     {
-        (new \ReflectionMethod($connection, 'abandonCorrelation'))->invoke($connection, $correlationId);
+        (new ReflectionMethod($connection, 'abandonCorrelation'))->invoke($connection, $correlationId);
     }
 
     /** @param resource $stream */
@@ -3506,11 +3513,11 @@ class StreamConnectionTest extends TestCase
         }
 
         $importedServer = socket_import_stream($serverSocket);
-        if ($importedServer instanceof \Socket) {
+        if ($importedServer instanceof Socket) {
             socket_set_option($importedServer, SOL_SOCKET, SO_RCVBUF, 1 << 20);
         }
         $importedClient = socket_import_stream($clientSocket);
-        if ($importedClient instanceof \Socket) {
+        if ($importedClient instanceof Socket) {
             socket_set_option($importedClient, SOL_SOCKET, SO_SNDBUF, 1 << 20);
         }
     }
@@ -3523,7 +3530,7 @@ class StreamConnectionTest extends TestCase
         $reasons = [];
         $observer = static function (string $reason) use (&$reasons): void {
             $reasons[] = $reason;
-            throw new \RuntimeException('observer boom');
+            throw new RuntimeException('observer boom');
         };
         foreach (['markDisconnected', 'closeAfterFailure'] as $failurePath) {
             [$client, $server] = $this->socketPair();
@@ -3531,7 +3538,7 @@ class StreamConnectionTest extends TestCase
             $this->injectSocket($connection, $client);
             $connection->setConnectionLostObserver($observer);
 
-            $method = new \ReflectionMethod($connection, $failurePath);
+            $method = new ReflectionMethod($connection, $failurePath);
             $this->assertNull($method->invoke($connection, "{$failurePath}: socket gone"));
             $method->invoke($connection, 'again');
             $connection->close();
@@ -3568,13 +3575,13 @@ class StreamConnectionTest extends TestCase
         $events = [];
         $connection->registerConnectionLostHandler(1, function (string $reason) use (&$events, $connection): void {
             $events[] = "handler {$reason} " . ($connection->isLossUnreported() ? 'unreported' : 'reported');
-            throw new \RuntimeException('handler boom');
+            throw new RuntimeException('handler boom');
         });
         $connection->setConnectionLostObserver(function (string $reason) use (&$events, $connection): void {
             $events[] = "observer {$reason} " . ($connection->isLossUnreported() ? 'unreported' : 'reported');
         });
 
-        (new \ReflectionMethod($connection, 'closeAfterFailure'))->invoke($connection, 'cause');
+        (new ReflectionMethod($connection, 'closeAfterFailure'))->invoke($connection, 'cause');
 
         // The handlers keep the text of close(); only the observer gets the cause.
         $this->assertSame(['handler Connection was closed unreported', 'observer cause reported'], $events);
@@ -3654,7 +3661,7 @@ class StreamConnectionTest extends TestCase
         );
 
         try {
-            (new \ReflectionMethod($connection, 'maintainHeartbeat'))->invoke($connection);
+            (new ReflectionMethod($connection, 'maintainHeartbeat'))->invoke($connection);
         } catch (RabbitStreamExceptionInterface) {
         }
 
@@ -3783,7 +3790,7 @@ class StreamConnectionTest extends TestCase
         }
 
         self::assertFalse($connection->isConnected());
-        self::assertNotTrue(is_resource((new \ReflectionProperty($connection, 'stream'))->getValue($connection)));
+        self::assertNotTrue(is_resource((new ReflectionProperty($connection, 'stream'))->getValue($connection)));
 
         try {
             $connection->readLoop(maxFrames: 1, timeout: 0.5);
@@ -3792,7 +3799,7 @@ class StreamConnectionTest extends TestCase
             self::assertStringContainsString('not connected', $exception->getMessage());
         }
 
-        $reflection = new \ReflectionMethod($connection, 'readFrame');
+        $reflection = new ReflectionMethod($connection, 'readFrame');
         try {
             $reflection->invoke($connection);
             self::fail('Expected a later readFrame() call to throw');
@@ -3872,7 +3879,7 @@ class StreamConnectionTest extends TestCase
         }
 
         self::assertFalse($connection->isConnected());
-        self::assertNotTrue(is_resource((new \ReflectionProperty($connection, 'stream'))->getValue($connection)));
+        self::assertNotTrue(is_resource((new ReflectionProperty($connection, 'stream'))->getValue($connection)));
         $this->expectException(ConnectionException::class);
         $connection->sendMessage(new TuneRequestV1(1024, 100));
     }
@@ -3894,7 +3901,7 @@ class StreamConnectionTest extends TestCase
         $this->expectException(ConnectionException::class);
         $this->expectExceptionMessage('socket is not connected');
 
-        $reflection = new \ReflectionMethod($connection, 'readFrame');
+        $reflection = new ReflectionMethod($connection, 'readFrame');
         $reflection->invoke($connection);
     }
 
@@ -3905,7 +3912,7 @@ class StreamConnectionTest extends TestCase
         $this->expectException(ConnectionException::class);
         $this->expectExceptionMessage('socket is not connected');
 
-        $reflection = new \ReflectionMethod($connection, 'readLoop');
+        $reflection = new ReflectionMethod($connection, 'readLoop');
         $reflection->invoke($connection, 1, 0.1);
     }
 
@@ -3935,7 +3942,7 @@ class StreamConnectionTest extends TestCase
         $this->expectException(ConnectionException::class);
         $this->expectExceptionMessage('socket is not connected');
 
-        $reflection = new \ReflectionMethod($connection, 'readFrame');
+        $reflection = new ReflectionMethod($connection, 'readFrame');
         $reflection->invoke($connection);
 
         fclose($serverSocket);
@@ -3952,7 +3959,7 @@ class StreamConnectionTest extends TestCase
         $this->expectException(ConnectionException::class);
         $this->expectExceptionMessage('socket is not connected');
 
-        $reflection = new \ReflectionMethod($connection, 'readLoop');
+        $reflection = new ReflectionMethod($connection, 'readLoop');
         $reflection->invoke($connection, 1, 0.1);
 
         fclose($serverSocket);
@@ -4125,7 +4132,7 @@ class StreamConnectionTest extends TestCase
         $sink = tmpfile();
         self::assertIsResource($sink);
         $this->injectSocket($connection, $sink);
-        (new \ReflectionProperty($connection, 'preOpenMaxFrameSize'))->setValue($connection, 0);
+        (new ReflectionProperty($connection, 'preOpenMaxFrameSize'))->setValue($connection, 0);
 
         $secret = 'CARD-4111111111111111-';
         $payload = $secret . str_repeat('A', 4 * 1024 * 1024 - strlen($secret));
@@ -4279,7 +4286,7 @@ class StreamConnectionTest extends TestCase
 
         // The application has not read for longer than two heartbeat intervals,
         // while the broker sent a frame that still waits unread in the socket.
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, microtime(true) - 5.0);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, microtime(true) - 5.0);
         fwrite($serverSocket, $this->buildFrame(0x0017, 1));
 
         self::assertSame(1, $connection->readLoop(maxFrames: 1, timeout: 1.0));
@@ -4298,7 +4305,7 @@ class StreamConnectionTest extends TestCase
 
         // The peer closed the socket. The readable end-of-file is a read error,
         // not a silent peer, so the read path must report it.
-        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, microtime(true) - 5.0);
+        (new ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, microtime(true) - 5.0);
         fclose($serverSocket);
 
         try {
@@ -4554,7 +4561,7 @@ class StreamConnectionTest extends TestCase
     public function testAbandonedCorrelationIdsAreClearedByClose(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
-        $property = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
+        $property = new ReflectionProperty($connection, 'abandonedCorrelationIds');
 
         $this->abandonCorrelation($connection, 1);
         $this->assertSame([1 => true], $property->getValue($connection));
@@ -4568,7 +4575,7 @@ class StreamConnectionTest extends TestCase
     public function testAbandonedCorrelationIdsAreBounded(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
-        $property = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
+        $property = new ReflectionProperty($connection, 'abandonedCorrelationIds');
 
         for ($id = 1; $id <= 500; $id++) {
             $this->abandonCorrelation($connection, $id);
@@ -4670,7 +4677,7 @@ class StreamConnectionTest extends TestCase
         }
 
         // The reply to correlation 1 is still in the socket, so only the abandoned set shows the fix.
-        $abandoned = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
+        $abandoned = new ReflectionProperty($connection, 'abandonedCorrelationIds');
         $abandonedIds = $abandoned->getValue($connection);
         $this->assertIsArray($abandonedIds);
         $this->assertArrayHasKey(1, $abandonedIds);
@@ -4681,7 +4688,7 @@ class StreamConnectionTest extends TestCase
 
         $this->assertInstanceOf(CreateResponseV1::class, $response);
         $this->assertSame(2, $response->getCorrelationId());
-        $pendingResponses = new \ReflectionProperty($connection, 'pendingResponses');
+        $pendingResponses = new ReflectionProperty($connection, 'pendingResponses');
         $this->assertSame([], $pendingResponses->getValue($connection));
         $this->assertSame([], $abandoned->getValue($connection));
 
@@ -4715,8 +4722,8 @@ class StreamConnectionTest extends TestCase
         }
 
         // The parked reply is dropped, and its id is not abandoned: the reply is already here.
-        $pendingResponses = new \ReflectionProperty($connection, 'pendingResponses');
-        $abandoned = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
+        $pendingResponses = new ReflectionProperty($connection, 'pendingResponses');
+        $abandoned = new ReflectionProperty($connection, 'abandonedCorrelationIds');
         $this->assertSame([], $pendingResponses->getValue($connection));
         $this->assertSame([], $abandoned->getValue($connection));
 
@@ -4743,7 +4750,7 @@ class StreamConnectionTest extends TestCase
         }
 
         // close() finished its cleanup although a handler threw.
-        $abandoned = new \ReflectionProperty($connection, 'abandonedCorrelationIds');
+        $abandoned = new ReflectionProperty($connection, 'abandonedCorrelationIds');
         $this->assertSame([], $abandoned->getValue($connection));
 
         fclose($serverSocket);
@@ -4940,7 +4947,7 @@ class StreamConnectionTest extends TestCase
     public function testEnsureConnectedNeverReconnectsAfterAServerInitiatedClose(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
-        (new \ReflectionProperty(StreamConnection::class, 'serverCloseCode'))->setValue($connection, 320);
+        (new ReflectionProperty(StreamConnection::class, 'serverCloseCode'))->setValue($connection, 320);
 
         $calls = 0;
         $connection->setReconnectHandler(function () use (&$calls): void {
@@ -4970,9 +4977,9 @@ class StreamConnectionTest extends TestCase
 
         // The state handleServerClose() leaves behind: the socket is gone and
         // the close code is stored.
-        (new \ReflectionProperty(StreamConnection::class, 'connected'))->setValue($connection, false);
-        (new \ReflectionProperty(StreamConnection::class, 'serverCloseCode'))->setValue($connection, 320);
-        (new \ReflectionProperty(StreamConnection::class, 'serverCloseReason'))
+        (new ReflectionProperty(StreamConnection::class, 'connected'))->setValue($connection, false);
+        (new ReflectionProperty(StreamConnection::class, 'serverCloseCode'))->setValue($connection, 320);
+        (new ReflectionProperty(StreamConnection::class, 'serverCloseReason'))
             ->setValue($connection, 'simulated close during recovery');
 
         $calls = 0;

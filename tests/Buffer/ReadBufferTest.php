@@ -8,6 +8,8 @@ use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\VO\KeyValue;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
+use RuntimeException;
 
 class ReadBufferTest extends TestCase
 {
@@ -126,7 +128,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetUint8ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer('');
         $buf->getUint8();
@@ -134,7 +136,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetUint16ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00");
         $buf->getUint16();
@@ -142,7 +144,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetUint32ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00\x00");
         $buf->getUint32();
@@ -150,7 +152,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetUint64ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00\x00\x00\x00");
         $buf->getUint64();
@@ -158,7 +160,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetInt16ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00");
         $buf->getInt16();
@@ -166,7 +168,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetInt32ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00\x00");
         $buf->getInt32();
@@ -174,7 +176,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetInt64ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00\x00\x00\x00");
         $buf->getInt64();
@@ -182,7 +184,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetStringThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer(pack('n', 100));
         $buf->getString();
@@ -190,7 +192,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetBytesThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer(pack('N', 100));
         $buf->getBytes();
@@ -210,7 +212,7 @@ class ReadBufferTest extends TestCase
 
     public function testSkipThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer('abc');
         $buf->skip(10);
@@ -218,7 +220,7 @@ class ReadBufferTest extends TestCase
 
     public function testReadBytesThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer('ab');
         $buf->readBytes(5);
@@ -226,7 +228,7 @@ class ReadBufferTest extends TestCase
 
     public function testPeekUint16ThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00");
         $buf->peekUint16();
@@ -265,7 +267,7 @@ class ReadBufferTest extends TestCase
 
     public function testSequentialReadsThrowOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer("\x00\x01\x00\x02");
         $buf->getUint16();
@@ -292,7 +294,7 @@ class ReadBufferTest extends TestCase
         try {
             $buf->getUint16();
             $this->fail('Expected RuntimeException');
-        } catch (\RuntimeException $e) {
+        } catch (RuntimeException $e) {
             $this->assertStringContainsString('position 2', $e->getMessage());
             $this->assertStringContainsString('need 2 bytes', $e->getMessage());
             $this->assertStringContainsString('0 available', $e->getMessage());
@@ -405,7 +407,7 @@ class ReadBufferTest extends TestCase
         // fail on the bounds check rather than reading past the window.
         $buf = new ReadBuffer(pack('J', 1) . pack('J', 2) . pack('J', 3) . pack('J', 4), 0, 16);
         $this->assertSame([1, 2], $buf->getUint64Array(2));
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf->getUint64Array(1);
     }
@@ -472,7 +474,7 @@ class ReadBufferTest extends TestCase
 
     public function testGetUint64ArrayThrowsOnUnderflow(): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Buffer underflow');
         $buf = new ReadBuffer(pack('J', 1));
         $buf->getUint64Array(2);
@@ -833,7 +835,7 @@ class ReadBufferTest extends TestCase
 
         // position === windowLength is valid (empty remainder); force position
         // past the end via skip() to exercise the underflow branch.
-        $reflection = new \ReflectionProperty($buf, 'position');
+        $reflection = new ReflectionProperty($buf, 'position');
         $reflection->setValue($buf, 5);
 
         $this->expectException(DeserializationException::class);

@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Response\DeclarePublisherResponseV1;
 use CrazyGoat\RabbitStream\Tests\Support\AmqpFixtures;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
+use Exception;
 
 /**
  * The consumer's AMQP decode depth limit, end to end (#450).
@@ -40,7 +41,7 @@ class ConsumerDecodeLimitE2ETest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->stream);
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Already gone.
             }
             $this->connection->close();

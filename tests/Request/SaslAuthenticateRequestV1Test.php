@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Request;
 
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use ReflectionClass;
+use Throwable;
 
 class SaslAuthenticateRequestV1Test extends TestCase
 {
@@ -108,7 +111,7 @@ class SaslAuthenticateRequestV1Test extends TestCase
     {
         $serialized = serialize(new SaslAuthenticateRequestV1('PLAIN', 'guest', 'example-password'));
 
-        $this->expectException(\CrazyGoat\RabbitStream\Exception\DeserializationException::class);
+        $this->expectException(DeserializationException::class);
         unserialize($serialized);
     }
 
@@ -130,7 +133,7 @@ class SaslAuthenticateRequestV1Test extends TestCase
         fclose($pair[1]);
 
         $stream = new StreamConnection('control-host.invalid', 1, new NullLogger());
-        $reflection = new \ReflectionClass($stream);
+        $reflection = new ReflectionClass($stream);
         $reflection->getProperty('stream')->setValue($stream, $pair[0]);
         $reflection->getProperty('connected')->setValue($stream, true);
 
@@ -149,7 +152,7 @@ class SaslAuthenticateRequestV1Test extends TestCase
 
         try {
             $stream->sendMessage(new SaslAuthenticateRequestV1('PLAIN', 'app', 'example-password'));
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             return var_export($e->getTrace(), true) . json_encode($e->getTrace());
         } finally {
             ini_set('zend.exception_ignore_args', (string) $old);
