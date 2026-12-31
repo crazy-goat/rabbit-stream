@@ -579,7 +579,11 @@ if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
   While the stream is still missing it is `false`.
 - It stays `true` for the lifetime of the consumer, also after a later leader move
   or reconnect. A second recreate does not change it, but it logs a new warning.
-- A leader move alone never sets it and logs nothing.
+- A leader move normally does not set it and logs nothing. In rare cases a healthy
+  stream looks shorter than what was consumed, see
+  [`resubscribeIfLost()`](#resubscribeiflost). The consumer then restarts, and this
+  restart also sets the value and logs the warning. Before you delete saved state that
+  you cannot rebuild, check that the stream really is a new one.
 - `false` is not a proof that the stream is the same. See the detection limit under
   [`resubscribeIfLost()`](#resubscribeiflost). Also, a consumer that has processed no
   message (since its creation or its last restart) does not probe the stream: it sees
@@ -622,7 +626,8 @@ replicated stream reports it for a short time after a leader election. The consu
 then retries until the statistics are settled. A stream that is still confirming its
 log, or a new or lagging replica, can in rare cases look shorter than what was
 consumed. The consumer then restarts and delivers messages again, because the opposite
-mistake skips messages. Brokers before RabbitMQ 4.3 do not report `committed_offset`:
+mistake skips messages. This restart also sets `wasStreamRecreated()` and logs the
+warning. Brokers before RabbitMQ 4.3 do not report `committed_offset`:
 only `STREAM_NOT_EXIST` proves a recreate there.
 
 See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).

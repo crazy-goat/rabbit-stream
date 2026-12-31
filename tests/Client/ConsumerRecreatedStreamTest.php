@@ -453,6 +453,9 @@ class ConsumerRecreatedStreamTest extends TestCase
         yield 'nothing committed yet' => [
             ['committed_chunk_id' => -1, 'committed_offset' => -1, 'first_chunk_id' => 0, 'last_chunk_id' => 100],
         ];
+        yield 'nothing committed yet, one chunk in the log' => [
+            ['committed_chunk_id' => -1, 'committed_offset' => -1, 'first_chunk_id' => 0, 'last_chunk_id' => 0],
+        ];
         // A quorum that is still catching up commits the old chunks step by step.
         yield 'commit behind the log' => [
             ['committed_chunk_id' => 40, 'committed_offset' => 49, 'first_chunk_id' => 0, 'last_chunk_id' => 105],
@@ -497,6 +500,20 @@ class ConsumerRecreatedStreamTest extends TestCase
         }
         $this->assertFalse($consumer->resubscribeIfLost(), 'The Subscribe is answered STREAM_NOT_AVAILABLE');
         $this->retryNow($consumer);
+        $this->assertTrue($consumer->resubscribeIfLost());
+
+        $this->assertResumedAfterOffset104($consumer, $logger);
+    }
+
+    public function testALeaderMoveOfAFullyConsumedStreamResumesAfterTheLastMessage(): void
+    {
+        // The usual state at a leader move: everything was read, so
+        // committed_offset is equal to the last processed offset.
+        $stats = ['committed_chunk_id' => 100, 'committed_offset' => 104, 'last_chunk_id' => 100];
+        $logger = new RecordingLogger();
+        [$consumer, $metadataHandler] = $this->consumerWithReplies($logger, [$stats, $stats], []);
+
+        $metadataHandler();
         $this->assertTrue($consumer->resubscribeIfLost());
 
         $this->assertResumedAfterOffset104($consumer, $logger);

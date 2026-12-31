@@ -376,8 +376,13 @@ class Consumer implements ConsumerInterface
      * the application saved for the old stream are no longer valid. The value
      * becomes true when the re-subscribe to the recreated stream succeeds, and
      * it stays true for the lifetime of this consumer, also after a later leader
-     * move or reconnect. While the stream is still missing it is false. A leader
-     * move alone never sets it. Each restart also logs one warning.
+     * move or reconnect. While the stream is still missing it is false. Each
+     * restart also logs one warning.
+     *
+     * A leader move normally gives no signal. In rare cases a healthy stream looks
+     * shorter than what was consumed (a slow quorum after an election, or a new or
+     * lagging replica). The consumer then restarts, and this restart also sets the
+     * value and logs the warning.
      *
      * A recreated stream that already grew past the last processed offset before
      * the client serviced the MetadataUpdate cannot be detected. A consumer that

@@ -735,6 +735,7 @@ recovers on its own:
   while a slow quorum confirms the log again after an election, or when the answer
   comes from a new or lagging replica. The consumer then restarts and delivers
   messages again. This is on purpose, because the opposite mistake skips messages.
+  This restart also sets `wasStreamRecreated()` and logs the warning.
 - Brokers before RabbitMQ 4.3 do not report `committed_offset`. There only
   `STREAM_NOT_EXIST` proves a recreate, and otherwise the consumer resumes after
   the last processed message.
@@ -760,8 +761,10 @@ if ($consumer instanceof Consumer && $consumer->wasStreamRecreated()) {
 It becomes `true` when the consumer has re-subscribed from its initial
 `OffsetSpec`, and it stays `true` for the lifetime of the consumer. Use it to drop
 offsets or deduplication state that you saved for the old stream. The consumer also
-logs one warning per restart to the logger of the connection. A leader move gives
-neither signal. Two recreates also give neither signal: one that hits the limit
+logs one warning per restart to the logger of the connection. A leader move
+normally gives neither signal; the exception is the rare case above, where a healthy
+stream looks shorter than what was consumed. Before you delete saved state that you
+cannot rebuild, check that the stream really is a new one. Two recreates also give neither signal: one that hits the limit
 above, and one that completes before the re-subscribe while the consumer has
 processed no message (since its creation or its last restart). In the second case
 the consumer starts from its initial `OffsetSpec`, as it would on the old stream.
