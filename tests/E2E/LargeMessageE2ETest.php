@@ -44,8 +44,8 @@ class LargeMessageE2ETest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 10;
-        while ($received === [] && time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while ($received === [] && microtime(true) < $deadline) {
             $received = $consumer->read(timeout: 1.0);
         }
 
@@ -127,8 +127,8 @@ class LargeMessageE2ETest extends E2ETestCase
             $consumer = $consumerConnection->createConsumer($this->streamName, OffsetSpec::first());
 
             $received = [];
-            $deadline = time() + 20;
-            while (count($received) < $messageCount && time() < $deadline) {
+            $deadline = microtime(true) + 20;
+            while (count($received) < $messageCount && microtime(true) < $deadline) {
                 $received = array_merge($received, $consumer->read(timeout: 1.0));
             }
 

@@ -78,8 +78,8 @@ class SingleActiveConsumerE2ETest extends E2ETestCase
         // messages; drive both connections' read loops so ConsumerUpdate can
         // be dispatched and answered on either side.
         $receivedA = [];
-        $deadline = time() + 5;
-        while (count($receivedA) < 20 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($receivedA) < 20 && microtime(true) < $deadline) {
             foreach ($consumerA->read(timeout: 0.3) as $msg) {
                 $receivedA[] = $msg->getBody();
             }
@@ -108,8 +108,8 @@ class SingleActiveConsumerE2ETest extends E2ETestCase
 
         /** @var list<string> $receivedB2 */
         $receivedB2 = [];
-        $deadline = time() + 5;
-        while (count($receivedB2) < 10 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($receivedB2) < 10 && microtime(true) < $deadline) {
             foreach ($consumerB->read(timeout: 0.3) as $msg) {
                 $receivedB2[] = $msg->getBody();
             }

@@ -66,8 +66,8 @@ class SuperStreamPublishConsumeTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($targetPartition, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 1 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 1 && microtime(true) < $deadline) {
             $messages = $consumer->read(timeout: 0.5);
             foreach ($messages as $msg) {
                 $received[] = $msg;
