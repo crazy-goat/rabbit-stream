@@ -75,6 +75,10 @@ In `CHANGELOG.md`:
 - Add a fresh empty `## [Unreleased]` above it.
 - Group entries under Added, Changed, Deprecated, Removed, Fixed, Security.
 - Update the compare links at the bottom, if the file has them.
+- Compare the sections of older releases with their tags. An entry that the tag does not have
+  belongs to this release (`git show vA.B.C:CHANGELOG.md`).
+- Add a row to `docs/en/guide/upgrade-notes.md` for each entry of `api-breaks.txt` and for each
+  change of behaviour that can break an application. Do this before you empty `api-breaks.txt`.
 - Bump the version in files that carry it (`composer.json` does not need it, but
   `package.json`, `version.go`, extension headers do). See `AGENTS.md`.
 
@@ -125,6 +129,7 @@ Make sure the next milestone `vX.Y.(Z+1)` (or the next minor) exists.
 
 - [ ] Milestone has no open issues, CI is green
 - [ ] CHANGELOG section `[X.Y.Z] - date` written, `[Unreleased]` is empty
+- [ ] Upgrade notes have a row for each incompatible change, then `api-breaks.txt` is empty
 - [ ] Release PR merged
 - [ ] Annotated tag `vX.Y.Z` pushed
 - [ ] GitHub Release exists with the CHANGELOG notes
