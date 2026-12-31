@@ -327,11 +327,12 @@ Always implement new features on a dedicated branch. Name the branch
 `test` or `chore`:
 
 ```bash
-# Create feature branch
-git checkout -b feat/issue-{number}-{slug}
+# Create the worktree and the feature branch (see docs/workflow.md)
+bin/worktree.sh {issue-number}          # optional 2nd argument: the <type>
+cd <worktree path printed by the script>
 
-# Example:
-git checkout -b feat/issue-9-delete-publisher
+# Example: creates a branch such as feat/issue-9-delete-publisher
+bin/worktree.sh 9 feat
 ```
 
 ## After Merging
