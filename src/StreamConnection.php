@@ -622,6 +622,8 @@ class StreamConnection
      * following one reconnects.
      *
      * @throws ConnectionException If a reconnect is attempted and cannot be completed.
+     * @throws \CrazyGoat\RabbitStream\Exception\ProtocolException If the broker rejects the
+     *                             handshake of the reconnect, for example the credentials.
      */
     public function ensureConnected(): void
     {

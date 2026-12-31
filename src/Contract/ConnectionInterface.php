@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -349,6 +350,25 @@ interface ConnectionInterface
      * @throws TimeoutException If the Close response does not arrive in time.
      */
     public function close(): void;
+
+    /**
+     * Authenticate the open connection again with a new password or token.
+     *
+     * A rejected password closes the socket. Needs RabbitMQ 3.13.0 or later.
+     *
+     * @param string $password New password or token.
+     * @param float $timeout Seconds to wait for the reply.
+     * @throws AuthenticationException If the broker rejects the password.
+     * @throws InvalidArgumentException If an argument is invalid or the
+     *                                 mechanism has no password.
+     * @throws ProtocolException If the broker is older than 3.13.
+     * @throws UnexpectedResponseException If the reply has another type.
+     * @throws ConnectionException If the connection is closed or fails.
+     * @throws DeserializationException If the reply cannot be read.
+     * @throws TimeoutException If the reply does not arrive in time.
+     * @see \CrazyGoat\RabbitStream\Client\Connection::renewCredentials() for the full rules.
+     */
+    public function renewCredentials(#[\SensitiveParameter] string $password, float $timeout = 10.0): void;
 
     /**
      * Whether the underlying socket is still valid.

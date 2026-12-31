@@ -24,7 +24,9 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\Credentials;
 use CrazyGoat\RabbitStream\Internal\HandshakeNegotiation;
+use CrazyGoat\RabbitStream\Internal\ResponseListeners;
 use CrazyGoat\RabbitStream\Request\CloseRequestV1;
 use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\CreateSuperStreamRequestV1;
@@ -129,6 +131,7 @@ class Connection implements ConnectionInterface
         private readonly ?int $advertisedPort = null,
         private readonly int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
         private readonly int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
+        private readonly ?Credentials $credentials = null,
     ) {
     }
 
@@ -225,10 +228,18 @@ class Connection implements ConnectionInterface
      *                                 handshake read, not only the start of an attempt. With an injected
      *                                 $streamConnection the handler is installed on that connection, and a
      *                                 redial uses its own address.
+     * @param (callable(): string)|null $credentialsProvider Returns the SASL password (for OAuth 2, the
+     *                                 token) for $user. It is called once by this method and once by each
+     *                                 attempt of an automatic reconnect, and replaces $password, which must
+     *                                 then be left at its default. Only for PLAIN. An exception it throws
+     *                                 propagates unchanged and is not retried, except a ConnectionException
+     *                                 during a reconnect (#1157).
      * @return self A fully established and authenticated connection.
      * @throws InvalidArgumentException If $requestedFrameMax, $requestedHeartbeat,
      *                                 $maxDeliverFrameSize or $initialFrameMax is negative,
-     *                                 $socketTimeout is not greater than 0, $maxPublishers or
+     *                                 $socketTimeout is not greater than 0, $credentialsProvider comes with
+     *                                 a $password or a mechanism other than PLAIN, or returns anything but
+     *                                 a non-empty string, $maxPublishers or
      *                                 $maxSubscribers is outside its 1..256 range, or $addressResolver
      *                                 returns something other than a non-empty host and a port
      *                                 between 1 and 65535.
@@ -267,8 +278,15 @@ class Connection implements ConnectionInterface
         int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
         int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
         ?string $connectionName = null,
+        #[\SensitiveParameter] ?callable $credentialsProvider = null,
     ): self {
         $mechanism = $saslMechanism ?? SaslMechanismEnum::PLAIN;
+        if ($credentialsProvider !== null && $mechanism !== SaslMechanismEnum::PLAIN) {
+            throw new InvalidArgumentException('credentialsProvider works only with the PLAIN SASL mechanism');
+        }
+        if ($credentialsProvider !== null && $password !== 'guest') {
+            throw new InvalidArgumentException('Pass either password or credentialsProvider, not both');
+        }
         if ($requestedFrameMax !== null && $requestedFrameMax < 0) {
             throw new InvalidArgumentException('requestedFrameMax must not be negative');
         }
@@ -299,6 +317,14 @@ class Connection implements ConnectionInterface
 
         $logger ??= new NullLogger();
         $serializer ??= new PhpBinarySerializer();
+        $credentials = new Credentials(
+            $user,
+            $mechanism,
+            $password,
+            $credentialsProvider === null ? null : \Closure::fromCallable($credentialsProvider),
+        );
+        // Asked before the dial, so a failing provider opens nothing.
+        $firstPassword = $credentials->password();
 
         if (!$streamConnection instanceof \CrazyGoat\RabbitStream\StreamConnection) {
             if ($mechanism === SaslMechanismEnum::EXTERNAL && !$tls instanceof \CrazyGoat\RabbitStream\VO\TlsConfig) {
@@ -321,9 +347,8 @@ class Connection implements ConnectionInterface
         $openResponse = self::handshake(
             $streamConnection,
             $logger,
-            $user,
-            $password,
-            $mechanism,
+            $credentials,
+            $firstPassword,
             $connectionName,
             $vhost,
             $requestedFrameMax,
@@ -339,6 +364,7 @@ class Connection implements ConnectionInterface
             $openResponse->getAdvertisedPort(),
             $maxPublishers,
             $maxSubscribers,
+            $credentials,
         );
         // Metrics (#1156): a weak observer so the StreamConnection does not
         // keep this Connection alive through the closure.
@@ -360,9 +386,8 @@ class Connection implements ConnectionInterface
             $handshake = static fn (float $deadline): OpenResponseV1 => self::handshake(
                 $streamConnection,
                 $logger,
-                $user,
-                $password,
-                $mechanism,
+                $credentials,
+                $credentials->password(),
                 $connectionName,
                 $vhost,
                 $requestedFrameMax,
@@ -393,10 +418,9 @@ class Connection implements ConnectionInterface
      *
      * @param StreamConnection $streamConnection Open socket to handshake on.
      * @param LoggerInterface $logger Logger for the version-exchange record.
-     * @param string $user SASL username.
+     * @param Credentials $credentials User and mechanism selected in create(); EXTERNAL and
+     *                                 ANONYMOUS ignore user and password. Receives the broker version.
      * @param string $password SASL password.
-     * @param SaslMechanismEnum $mechanism Mechanism selected in create(); EXTERNAL and
-     *                                 ANONYMOUS ignore $user/$password.
      * @param string|null $connectionName Sent as the connection_name peer property when non-empty.
      * @param string $vhost Virtual host to open.
      * @param int|null $requestedFrameMax Requested control-frame max in bytes.
@@ -422,9 +446,8 @@ class Connection implements ConnectionInterface
     private static function handshake(
         StreamConnection $streamConnection,
         LoggerInterface $logger,
-        string $user,
+        Credentials $credentials,
         #[\SensitiveParameter] string $password,
-        SaslMechanismEnum $mechanism,
         ?string $connectionName,
         string $vhost,
         ?int $requestedFrameMax,
@@ -455,6 +478,12 @@ class Connection implements ConnectionInterface
         if (!$peerResponse instanceof PeerPropertiesResponseV1) {
             throw UnexpectedResponseException::create(PeerPropertiesResponseV1::class, $peerResponse);
         }
+        $credentials->brokerVersion = null;
+        foreach ($peerResponse->getPeerProperty() as $property) {
+            if ($property->getKey() === 'version') {
+                $credentials->brokerVersion = $property->getValue();
+            }
+        }
 
         // 2. SaslHandshake
         $streamConnection->sendMessage(new SaslHandshakeRequestV1());
@@ -464,6 +493,7 @@ class Connection implements ConnectionInterface
         }
         // Verify the selected mechanism is available; PLAIN keeps its
         // historical failure message, EXTERNAL names itself the same way (#1153).
+        $mechanism = $credentials->mechanism;
         $mechanisms = $handshakeResponse->getMechanisms();
         if (!in_array($mechanism->value, $mechanisms, true)) {
             throw new AuthenticationException($mechanism->value . ' SASL mechanism not supported by server');
@@ -472,7 +502,7 @@ class Connection implements ConnectionInterface
         // 3. SaslAuthenticate
         $streamConnection->sendMessage(new SaslAuthenticateRequestV1(
             $mechanism->value,
-            $mechanism === SaslMechanismEnum::PLAIN ? $user : '',
+            $mechanism === SaslMechanismEnum::PLAIN ? $credentials->user : '',
             $mechanism === SaslMechanismEnum::PLAIN ? $password : ''
         ));
         $authResponse = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
@@ -978,6 +1008,160 @@ class Connection implements ConnectionInterface
             return InstalledVersions::getPrettyVersion($packageName) ?? 'unknown';
         } catch (OutOfBoundsException) {
             return 'unknown';
+        }
+    }
+
+    /**
+     * Authenticate the open connection again with a new password, for example a new
+     * OAuth 2 token before the old one expires.
+     *
+     * The client sends SaslAuthenticate with PLAIN and the username given to create().
+     * Publishers and subscriptions stay, and server-push frames that arrive meanwhile are
+     * dispatched as usual. The library does not schedule renewals: call this from the
+     * application's own loop. It needs RabbitMQ 3.13.0 or later.
+     *
+     * The new password is stored only after the broker accepted it, and a later automatic
+     * reconnect uses it. With a credentialsProvider, a reconnect asks the provider instead.
+     * On a connection that is known to be lost and has ReconnectSettings, the method
+     * reconnects with the new password.
+     *
+     * A rejected password closes the socket. So do a timeout and a transport failure,
+     * because the broker's verdict is then unknown. With ReconnectSettings the next
+     * operation reconnects with the last accepted password, or asks the provider; a
+     * rejection there is not retried. An exception thrown by a server-push handler that
+     * runs during this call propagates and leaves the connection open; the new password
+     * is stored only if the broker's OK was already read.
+     *
+     * Permissions that the new token no longer grants are not reported here: they show
+     * up at the publisher or consumer. A broker in a disk alarm cannot renew.
+     *
+     * @param string $password New password or token.
+     * @param float $timeout Seconds to wait for the reply (> 0). The broker reports a
+     *                                 rejected password only after about 3 seconds.
+     * @throws AuthenticationException If the broker rejects the password; getResponseCode()
+     *                                 returns the broker's code.
+     * @throws InvalidArgumentException If $password is empty, $timeout is not greater than 0,
+     *                                 or the SASL mechanism of the connection is not PLAIN.
+     *                                 Nothing is sent.
+     * @throws ProtocolException If the broker is older than 3.13 (nothing is sent).
+     * @throws ConnectionException If the connection was closed, or a read or write fails.
+     * @throws TimeoutException If the reply does not arrive in time.
+     * @throws UnexpectedResponseException If the server replies with another response type.
+     * @throws DeserializationException If the reply cannot be deserialized.
+     */
+    public function renewCredentials(#[\SensitiveParameter] string $password, float $timeout = 10.0): void
+    {
+        // create() always passes them.
+        $credentials = $this->credentials ?? throw new ConnectionException('No credentials to renew');
+        $mechanism = $credentials->mechanism;
+        if ($mechanism !== SaslMechanismEnum::PLAIN) {
+            throw new InvalidArgumentException(sprintf(
+                'Credentials cannot be renewed: the %s SASL mechanism has no password',
+                $mechanism->value
+            ));
+        }
+        if ($password === '') {
+            throw new InvalidArgumentException('password must not be empty');
+        }
+        if ($timeout <= 0) {
+            throw new InvalidArgumentException('timeout must be greater than 0');
+        }
+        if ($this->closed) {
+            throw new ConnectionException('Cannot renew credentials: the connection was closed explicitly');
+        }
+        // Checked before sending: an older broker closes the connection on this frame.
+        if (!$credentials->supportsRenewal()) {
+            throw new ProtocolException(sprintf(
+                'Renewing credentials needs RabbitMQ 3.13.0 or later; the broker is %s',
+                $credentials->brokerVersion
+            ));
+        }
+
+        if ($this->streamConnection->isReconnectEnabled() && !$this->streamConnection->isConnected()) {
+            $this->renewByReconnect($credentials, $password);
+            // Still down only after a server-initiated Close, which is never
+            // redialled: the request below reports it.
+            if ($this->streamConnection->isConnected()) {
+                return;
+            }
+        }
+
+        $request = new SaslAuthenticateRequestV1($mechanism->value, $credentials->user, $password);
+        // Store the password when the OK is read, even if a handler throws later in this call.
+        $verdict = null;
+        ResponseListeners::listen($request, function (object $result) use (&$verdict): void {
+            $verdict = $result;
+        });
+
+        try {
+            $response = $this->streamConnection->request($request, $timeout);
+            if (!$response instanceof SaslAuthenticateResponseV1) {
+                throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $response);
+            }
+        } catch (\Throwable $exception) {
+            if ($verdict instanceof SaslAuthenticateResponseV1) {
+                $credentials->accept($password);
+            } elseif ($verdict instanceof ProtocolException) {
+                $this->closeAfterFailedRenewal();
+                throw self::renewalRejected($verdict);
+            } elseif ($exception instanceof ConnectionException || $verdict instanceof DeserializationException) {
+                // ConnectionException includes TimeoutException: the verdict is unknown.
+                $this->closeAfterFailedRenewal();
+            }
+
+            throw $exception;
+        }
+
+        $credentials->accept($password);
+    }
+
+    /** Renew on a lost connection: the handshake of the reconnect authenticates with the new password. */
+    private function renewByReconnect(
+        Credentials $credentials,
+        #[\SensitiveParameter] string $password
+    ): void {
+        $credentials->offer($password);
+        try {
+            $this->streamConnection->ensureConnected();
+        } catch (ProtocolException $exception) {
+            $rejections = [
+                ResponseCodeEnum::AUTHENTICATION_FAILURE,
+                ResponseCodeEnum::SASL_ERROR,
+                ResponseCodeEnum::SASL_AUTHENTICATION_FAILURE_LOOPBACK,
+            ];
+            if (in_array($exception->getResponseCode(), $rejections, true)) {
+                throw self::renewalRejected($exception);
+            }
+
+            throw $exception;
+        } finally {
+            $credentials->discard();
+        }
+
+        if ($this->streamConnection->isConnected()) {
+            $credentials->accept($password);
+        }
+    }
+
+    private static function renewalRejected(ProtocolException $reply): AuthenticationException
+    {
+        return new AuthenticationException(
+            'The broker rejected the new credentials: ' . $reply->getMessage(),
+            0,
+            $reply,
+            $reply->getResponseCode()
+        );
+    }
+
+    private function closeAfterFailedRenewal(): void
+    {
+        try {
+            $this->streamConnection->close();
+        } catch (\Throwable $exception) {
+            // The renewal failure is what the caller must get.
+            $this->logger->warning('Failed to close the socket after a failed credential renewal', [
+                'exception' => $exception,
+            ]);
         }
     }
 

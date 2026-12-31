@@ -144,6 +144,7 @@ public static function create(
     int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
     int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
     ?string $connectionName = null,
+    ?callable $credentialsProvider = null,
 ): self
 ```
 
@@ -170,6 +171,7 @@ public static function create(
 | `$maxPublishers` | `int` | No | Maximum simultaneous live publishers on this connection, between 1 and `Connection::MAX_CONCURRENT_PUBLISHERS` (256, the default). Creating a publisher beyond the cap throws `InvalidArgumentException` before any frame is sent; super-stream partition producers count as they open lazily. See [Publisher and subscription ids are a per-connection resource](#publisher-and-subscription-ids-are-a-per-connection-resource) (#1160). |
 | `$maxSubscribers` | `int` | No | Maximum simultaneous live consumers on this connection, between 1 and `Connection::MAX_CONCURRENT_SUBSCRIPTIONS` (256, the default); same failure mode as `$maxPublishers`. A super-stream consumer is checked for its whole partition set before any partition subscribes. |
 | `$connectionName` | `?string` | No | Optional connection name sent as the `connection_name` peer property, visible in the management UI connection details. `null` (default) or empty sends nothing (#1162). |
+| `$credentialsProvider` | `?callable(): string` | No | Returns the password (for OAuth 2, the token). Called by `create()` and by each reconnect attempt. Replaces `$password`; passing both, or using it with `EXTERNAL`/`ANONYMOUS`, throws `InvalidArgumentException`. See [Credentials provider](../guide/security-and-tls.md#credentials-provider). |
 | `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
@@ -1699,6 +1701,36 @@ try {
 - Closes the underlying TCP connection
 - Safe to call multiple times (idempotent)
 - Automatically called in `__destruct()` if not already closed
+
+---
+
+### renewCredentials()
+
+Authenticate the open connection again with a new password or token. RabbitMQ 3.13.0 or later, `PLAIN` only.
+
+```php
+public function renewCredentials(string $password, float $timeout = 10.0): void
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$password` | `string` | Yes | The new password or token, not empty. The username of `create()` is used |
+| `$timeout` | `float` | No | Seconds to wait for the reply, greater than 0. Default: `10.0` |
+
+#### Return Value
+
+`void`
+
+#### Exceptions
+
+- `AuthenticationException` - The broker rejected the password; the socket is closed
+- `InvalidArgumentException` - Empty password, bad timeout, or a mechanism without a password; nothing is sent
+- `ProtocolException` - The broker is older than 3.13; nothing is sent
+- `ConnectionException` / `TimeoutException` - The connection was closed, or the exchange failed; the socket is closed
+
+See [Renew Credentials](../guide/security-and-tls.md#renew-credentials-oauth-2).
 
 ---
 

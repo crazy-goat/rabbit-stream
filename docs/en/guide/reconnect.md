@@ -209,6 +209,10 @@ while (true) {
 Add `storeOffset()` with a consumer name if the process can restart, so the
 resume point survives the process as well as the socket.
 
+## Credentials on a Reconnect
+
+A reconnect uses the password of the last successful [`renewCredentials()`](security-and-tls.md#renew-credentials-oauth-2), or the password given to `create()`. With `credentialsProvider`, each attempt asks the provider.
+
 ## What Happens on Connection Loss
 
 - A call that uses the lost connection throws `ConnectionException`.
