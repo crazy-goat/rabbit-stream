@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-31
+
 ### Fixed
 - A consumer no longer loses messages after a re-subscribe when a server-push handler sends its own request while the Subscribe is waited for (for example a single active consumer on the same connection that queries its offset). The new subscription now counts from the moment its `SubscribeResponse` is read, so the chunks that follow it are kept and their credit is replaced, and `read()`/`readOne()` of `Consumer` and `SuperStreamConsumer` return them without waiting for the timeout. A `MetadataUpdate` that follows the response marks the subscription lost again (`resubscribeIfLost()` then returns `false`); one that a new consumer reads before its first response no longer does. A new consumer also drops a chunk that arrives before its first `SubscribeResponse`: it belongs to an earlier subscription with the same id, for example after a failed Unsubscribe (#1270)
 - **Consumer: a leader election no longer restarts the consumer from the beginning (#1104)** — for a short time after an election, a healthy replicated stream reports `committed_offset` -1. The consumer took that as a deleted and recreated stream and delivered everything again from its initial `OffsetSpec`. It now also checks `last_chunk_id`, and retries with the existing back-off until the statistics are settled. A real recreate is still detected. In rare cases (a slow quorum after an election, or a new or lagging replica) a healthy stream can still look shorter than what was consumed; the consumer then restarts, because the opposite mistake skips messages.
