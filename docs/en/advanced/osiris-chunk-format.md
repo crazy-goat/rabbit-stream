@@ -240,7 +240,7 @@ the same offset and timestamp as a record in a simple entry.
 
 The parser follows these rules:
 1. It adds the `uncompressedSize` of each gzip sub-batch to a total for its chunk.
-2. It throws `DeserializationException` before it inflates anything, if that total is more than `maxUncompressedChunkSize` bytes (default 32 MiB, 33 554 432). The `parse*()` methods take it as the last argument, and `createConsumer()` has the same option. A value below 1 throws `InvalidArgumentException`.
+2. It throws `DeserializationException` before it inflates that sub-batch, if the total is more than `maxUncompressedChunkSize` bytes (default 32 MiB, 33 554 432). The `parse*()` methods take it as the last argument, and `createConsumer()` has the same option. A value below 1 throws `InvalidArgumentException`.
 3. It inflates the body to no more than `uncompressedSize` bytes.
 4. It throws `DeserializationException` if the body is corrupt or inflates to more than `uncompressedSize` bytes.
 5. It throws `DeserializationException` if the inflated size is not exactly `uncompressedSize`.

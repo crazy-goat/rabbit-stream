@@ -76,10 +76,10 @@ $consumer = $connection->createConsumer(
     int $creditWindowBytes = 8 * 1024 * 1024, // Optional: adaptive credit window in bytes (0 = fixed initialCredit)
     int $maxDecodeDepth = 32,         // Optional: max AMQP nesting depth accepted when decoding
     bool $verifyCrc = true,           // Optional: verify CRC-32 for every delivered chunk
-        ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
-        ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
     int $maxBufferSize = 1000,        // Optional: Target buffer bound (message-granular)
-    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
+    ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
+    ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE, // Optional: per chunk
 ): ConsumerInterface
 ```
 

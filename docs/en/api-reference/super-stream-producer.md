@@ -219,6 +219,7 @@ $producer->sendBatchCompressed([
 
 - Messages are grouped by destination partition first, then sent with one compressed `Producer::sendBatchCompressed()` call per partition
 - The per-partition limits apply to each partition batch: at most 65535 messages, `maxUncompressedBatchSize` bytes of uncompressed records (default 32 MiB), ext-zlib required, and the negotiated frame size
+- The partition batches are sent one after another: when the batch of one partition is over a limit, the batches of earlier partitions are already published
 - Empty input array is a no-op
 - If a routing key resolves to more than one partition, the message is queued into every one of them
 

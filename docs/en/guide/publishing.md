@@ -125,6 +125,9 @@ $consumer = $connection->createConsumer(
 - A higher limit means more memory per chunk. PHP needs the inflated data in
   memory, and a publish needs the plain and the compressed batch at the same
   time, so check `memory_limit` too.
+- The consumer limit is not a memory bound for a consumer. Buffered messages
+  keep the inflated data of their chunk in memory, and the consumer can hold
+  messages of several chunks at once (see `maxBufferSize` and credit).
 - A value below 1 throws `InvalidArgumentException`.
 - Frame size limits apply to the compressed bytes and are independent of these
   options. On publish, the negotiated `frame_max` (the broker's default is

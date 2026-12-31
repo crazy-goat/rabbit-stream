@@ -1678,6 +1678,54 @@ class ConnectionTest extends TestCase
 
         $this->assertSame([], $this->consumersOf($connection));
     }
+    public function testFactoriesPassTheUncompressedSizeLimitsOn(): void
+    {
+        $consumer = $this->createConnectionWithMock($this->mockForConsumers())
+            ->createConsumer('stream', OffsetSpec::first(), maxUncompressedChunkSize: 123);
+        $this->assertSame(123, (new \ReflectionProperty($consumer, 'maxUncompressedChunkSize'))->getValue($consumer));
+
+        $producer = $this->createConnectionWithMock($this->mockForProducers())
+            ->createProducer('stream', maxUncompressedBatchSize: 1);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('exceed the 1-byte limit (maxUncompressedBatchSize)');
+        $producer->sendBatchCompressed(['message']);
+    }
+
+    public function testSuperStreamProducerPassesTheUncompressedBatchLimitToItsPartitions(): void
+    {
+        $requests = [];
+        $producer = $this->createConnectionWithMock($this->createSuperStreamMock($requests, ['p0']))
+            ->createSuperStreamProducer('orders', maxUncompressedBatchSize: 1);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('exceed the 1-byte limit (maxUncompressedBatchSize)');
+        $producer->sendBatchCompressed([['message', 'key']]);
+    }
+
+    public function testSuperStreamProducerRejectsALimitBelowOneBeforeThePartitionsRequest(): void
+    {
+        $requests = [];
+        $connection = $this->createConnectionWithMock($this->createSuperStreamMock($requests, ['p0']));
+
+        try {
+            $connection->createSuperStreamProducer('orders', maxUncompressedBatchSize: 0);
+            $this->fail('Expected InvalidArgumentException');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('maxUncompressedBatchSize must be at least 1', $exception->getMessage());
+        }
+
+        $this->assertSame([], $requests);
+    }
+
+    public function testConsumerRejectsAnUncompressedChunkLimitBelowOne(): void
+    {
+        $connection = $this->createConnectionWithMock($this->mockForConsumers());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('maxUncompressedChunkSize must be at least 1');
+        $connection->createConsumer('stream', OffsetSpec::first(), maxUncompressedChunkSize: 0);
+    }
+
     public function testClosingAConsumerReleasesItsIdAndReference(): void
     {
         $connection = $this->createConnectionWithMock($this->mockForConsumers());
