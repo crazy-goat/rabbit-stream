@@ -674,7 +674,11 @@ class Consumer implements ConsumerInterface
                 // This depends on the broker's order: it sends the SubscribeResponse before
                 // any Deliver or ConsumerUpdate of the new subscription
                 // (rabbit_stream_reader.erl, handle_subscription/5). The lost flag is cleared
-                // only after the re-subscribe request() returns, so no live chunk is dropped.
+                // only after the re-subscribe request() returns.
+//
+// Known exception (#1270): when a ConsumerUpdate handler of another subscription
+// makes a nested request() during the re-subscribe, that request can read the
+// SubscribeResponse and then the first live chunk. The chunk is dropped here.
                 if ($this->subscription->isLost()) {
                     return;
                 }
@@ -789,9 +793,11 @@ class Consumer implements ConsumerInterface
         // The broker sends the SubscribeResponse before any Deliver or ConsumerUpdate of
         // the new subscription (rabbit_stream_reader.erl, handle_subscription/5). So a
         // Deliver that the request() below reads belongs to an earlier subscription, and
-        // during a re-subscribe the deliver callback drops it (#993). Nothing needs this
-        // value before the reply. If the request fails without a broker answer, the value
-        // is not used: a lost subscription sends no Credit, and the next attempt sets it again.
+        // during a re-subscribe the deliver callback drops it (#993). The exception is a
+        // nested request(), see the deliver callback (#1270). Apart from that case, nothing
+        // needs this value before the reply. If the request fails without a broker answer,
+        // the value is not used: a lost subscription sends no Credit, and the next attempt
+        // sets it again.
         $this->creditsInFlight = $this->initialCredit;
 
         // request() correlates the reply. The ConsumerUpdate of this subscription comes
