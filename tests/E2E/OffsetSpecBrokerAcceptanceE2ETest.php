@@ -10,6 +10,10 @@ use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
 use CrazyGoat\RabbitStream\Response\SubscribeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
+use ReflectionClass;
+use ReflectionClassConstant;
+use Throwable;
 
 /**
  * #468: every offset type the library can still build must be one the broker
@@ -46,7 +50,7 @@ class OffsetSpecBrokerAcceptanceE2ETest extends E2ETestCase
             try {
                 $this->admin->sendMessage(new DeleteStreamRequestV1($this->streamName));
                 $this->admin->readMessage();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors — the stream may already be gone.
             }
         }
@@ -62,8 +66,8 @@ class OffsetSpecBrokerAcceptanceE2ETest extends E2ETestCase
     {
         $specs = [];
 
-        $constants = (new \ReflectionClass(OffsetSpec::class))
-            ->getConstants(\ReflectionClassConstant::IS_PUBLIC);
+        $constants = (new ReflectionClass(OffsetSpec::class))
+            ->getConstants(ReflectionClassConstant::IS_PUBLIC);
 
         foreach ($constants as $name => $type) {
             // TYPE_NONE is ConsumerUpdate-only and is rejected by Subscribe by
@@ -109,7 +113,7 @@ class OffsetSpecBrokerAcceptanceE2ETest extends E2ETestCase
         } finally {
             try {
                 $connection->close();
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // The broker may already have dropped the connection.
             }
         }

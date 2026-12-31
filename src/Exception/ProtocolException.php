@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Exception;
 
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use Throwable;
 
 /**
  * The broker answered with an error response code, or a frame violated the
@@ -46,7 +47,7 @@ class ProtocolException extends RabbitStreamException
     public function __construct(
         string $message = '',
         int $code = 0,
-        ?\Throwable $previous = null,
+        ?Throwable $previous = null,
         private readonly ?ResponseCodeEnum $responseCode = null
     ) {
         parent::__construct($message, $code, $previous);

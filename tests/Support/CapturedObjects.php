@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Support;
 
+use LogicException;
+
 /**
  * Collects objects a callback was invoked with (e.g. ConfirmationStatus values
  * passed to a Producer's onConfirm), with typed accessors so assertions do not
@@ -29,12 +31,12 @@ final class CapturedObjects
 
     /**
      * @return T
-     * @throws \LogicException when nothing was captured at $index
+     * @throws LogicException when nothing was captured at $index
      */
     public function at(int $index): object
     {
         if (!isset($this->items[$index])) {
-            throw new \LogicException("No object was captured at index {$index}");
+            throw new LogicException("No object was captured at index {$index}");
         }
         return $this->items[$index];
     }

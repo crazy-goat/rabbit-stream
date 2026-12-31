@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
@@ -26,6 +27,7 @@ use CrazyGoat\RabbitStream\VO\PublishedMessageV2;
 use CrazyGoat\RabbitStream\VO\PublishedSubBatch;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Throwable;
 
 /**
  * High-level publisher for one stream.
@@ -117,10 +119,10 @@ class Producer implements ProducerInterface
      */
     private array $drainTimeoutReportedIds = [];
 
-    private readonly ?\Closure $onConfirm;
+    private readonly ?Closure $onConfirm;
 
     /** Called with the publisher id once close() has run, so the owning Connection can reclaim it (#388). */
-    private readonly ?\Closure $onClose;
+    private readonly ?Closure $onClose;
     private bool $closed = false;
 
     /** @var list<string> Messages buffered by send() until the batch size is reached or flush() runs (#1165). */
@@ -268,8 +270,8 @@ class Producer implements ProducerInterface
         if ($this->name !== null) {
             ReferenceLength::assertValid($this->name, 'producer name');
         }
-        $this->onConfirm = $onConfirm !== null ? \Closure::fromCallable($onConfirm) : null;
-        $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
+        $this->onConfirm = $onConfirm !== null ? Closure::fromCallable($onConfirm) : null;
+        $this->onClose = $onClose !== null ? Closure::fromCallable($onClose) : null;
         $this->logger = $logger ?? new NullLogger();
         $this->declaration = new ProducerDeclaration(
             $this->connection,
@@ -287,15 +289,15 @@ class Producer implements ProducerInterface
             $this->declaration->declare();
             $declared = true;
             $this->publishingId = $this->declaration->initializePublishingId() ?? $this->publishingId;
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             try {
                 $this->connection->unregisterPublisher($this->publisherId);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the construction failure.
             }
             try {
                 $this->connection->unregisterConnectionLostHandler($this->publisherId);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the construction failure.
             }
             try {
@@ -303,13 +305,13 @@ class Producer implements ProducerInterface
                     $this->stream,
                     "publisher-{$this->publisherId}"
                 );
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the construction failure.
             }
             if ($declared) {
                 try {
                     $this->connection->request(new DeletePublisherRequestV1($this->publisherId));
-                } catch (\Throwable) {
+                } catch (Throwable) {
                     // The broker-side declaration may remain if it cannot be deleted.
                 }
             }
@@ -358,7 +360,7 @@ class Producer implements ProducerInterface
         }
         try {
             $this->metricsCollector->messagePublished($publishingId);
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->error('Metrics collector failed on messagePublished', [
                 'publishingId' => $publishingId,
                 'exception' => $exception,
@@ -373,7 +375,7 @@ class Producer implements ProducerInterface
         }
         try {
             $this->metricsCollector->messageConfirmed($publishingId);
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->error('Metrics collector failed on messageConfirmed', [
                 'publishingId' => $publishingId,
                 'exception' => $exception,
@@ -391,7 +393,7 @@ class Producer implements ProducerInterface
         }
         try {
             $this->metricsCollector->publishFailed($publishingId, $errorCode, $errorMessage);
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->error('Metrics collector failed on publishFailed', [
                 'publishingId' => $publishingId,
                 'exception' => $exception,
@@ -446,7 +448,7 @@ class Producer implements ProducerInterface
         ]);
 
         $failure = $this->notifyLost($lost, $code, $reason);
-        if ($failure instanceof \Throwable) {
+        if ($failure instanceof Throwable) {
             throw $failure;
         }
     }
@@ -458,24 +460,24 @@ class Producer implements ProducerInterface
      * @param int[] $lost Publishing ids reported lost, in report order.
      * @param int $code Error code put on each failed ConfirmationStatus.
      * @param string $reason Human-readable loss reason for the metrics collector (#1156).
-     * @return \Throwable|null The first callback exception, for the caller to
+     * @return Throwable|null The first callback exception, for the caller to
      *                         rethrow (or ignore, when the loss is not an error
      *                         of the operation that triggered it).
      */
-    private function notifyLost(array $lost, int $code, string $reason): ?\Throwable
+    private function notifyLost(array $lost, int $code, string $reason): ?Throwable
     {
         $failure = null;
         foreach ($lost as $id) {
             $this->notifyPublishFailed($id, $code, $reason);
         }
-        if (!$this->onConfirm instanceof \Closure) {
+        if (!$this->onConfirm instanceof Closure) {
             return null;
         }
 
         foreach ($lost as $id) {
             try {
                 ($this->onConfirm)(new ConfirmationStatus(false, errorCode: $code, publishingId: $id));
-            } catch (\Throwable $exception) {
+            } catch (Throwable $exception) {
                 // A throwing callback must not skip the lost ids after it.
                 $this->logger->error('Lost publish callback failed', [
                     'publisherId' => $this->publisherId,
@@ -526,10 +528,10 @@ class Producer implements ProducerInterface
                         if ($this->metricsCollector instanceof MetricsCollectorInterface) {
                             $this->notifyMessageConfirmed($linkedId);
                         }
-                        if ($this->onConfirm instanceof \Closure) {
+                        if ($this->onConfirm instanceof Closure) {
                             try {
                                 ($this->onConfirm)(new ConfirmationStatus(true, publishingId: $linkedId));
-                            } catch (\Throwable $exception) {
+                            } catch (Throwable $exception) {
                                 // A throwing callback must not skip the confirms
                                 // of the other ids in this frame.
                                 $this->logger->error('Publish confirm callback failed', [
@@ -542,7 +544,7 @@ class Producer implements ProducerInterface
                         }
                     }
                 }
-                if ($failure instanceof \Throwable) {
+                if ($failure instanceof Throwable) {
                     throw $failure;
                 }
             },
@@ -577,14 +579,14 @@ class Producer implements ProducerInterface
                             $error->getCode(),
                             sprintf('broker publish error 0x%04x', $error->getCode())
                         );
-                        if ($this->onConfirm instanceof \Closure) {
+                        if ($this->onConfirm instanceof Closure) {
                             try {
                                 ($this->onConfirm)(new ConfirmationStatus(
                                     false,
                                     errorCode: $error->getCode(),
                                     publishingId: $linkedId
                                 ));
-                            } catch (\Throwable $exception) {
+                            } catch (Throwable $exception) {
                                 // A throwing callback must not skip the errors of
                                 // the other ids in this frame.
                                 $this->logger->error('Publish error callback failed', [
@@ -604,13 +606,13 @@ class Producer implements ProducerInterface
                 if ($fatal !== null && !$this->declaration->isStale()) {
                     try {
                         $this->declaration->markStale($fatal);
-                    } catch (\Throwable $exception) {
+                    } catch (Throwable $exception) {
                         // The lost-publish callbacks have all run. Keep the
                         // first exception, as for the publish error callbacks.
                         $failure ??= $exception;
                     }
                 }
-                if ($failure instanceof \Throwable) {
+                if ($failure instanceof Throwable) {
                     throw $failure;
                 }
             }
@@ -643,7 +645,7 @@ class Producer implements ProducerInterface
         // leave them counted forever.
         try {
             $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, 'the connection was re-established');
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->error('Lost publish callback failed while re-arming after a reconnect', [
                 'publisherId' => $this->publisherId,
                 'exception' => $exception,
@@ -1163,7 +1165,7 @@ class Producer implements ProducerInterface
                 // pendingConfirms raised forever (GitHub #474).
                 try {
                     $this->connection->request(new DeletePublisherRequestV1($this->publisherId));
-                } catch (\Throwable $e) {
+                } catch (Throwable $e) {
                     // The confirms can no longer be drained after a failed
                     // DeletePublisher, so they are reported as lost (GitHub #920).
                     $this->failPendingAfterDeleteFailure($e);
@@ -1171,7 +1173,7 @@ class Producer implements ProducerInterface
                 }
                 try {
                     $this->drainPendingConfirms();
-                } catch (\Throwable $e) {
+                } catch (Throwable $e) {
                     // The drain itself failed (a malformed frame, a protocol
                     // error, or a throwing onConfirm callback): report the
                     // still-unconfirmed publishes as lost before the exception
@@ -1186,7 +1188,7 @@ class Producer implements ProducerInterface
             $this->connection->unregisterMetadataUpdateHandler($this->stream, "publisher-{$this->publisherId}");
             // The id goes back to the pool even when DeletePublisher fails —
             // this producer will never use it again either way (#388).
-            if ($this->onClose instanceof \Closure) {
+            if ($this->onClose instanceof Closure) {
                 ($this->onClose)($this->publisherId);
             }
         }
@@ -1206,26 +1208,26 @@ class Producer implements ProducerInterface
      * failPendingAfterConnectionLoss() leaves an empty pending set, so this
      * is a no-op then and nothing is counted twice.
      */
-    private function failPendingAfterDrainFailure(\Throwable $cause): void
+    private function failPendingAfterDrainFailure(Throwable $cause): void
     {
         try {
             $this->failAllPending(
                 self::CLOSE_DRAIN_FAILED_ERROR_CODE,
                 'close() confirm drain failed: ' . $cause->getMessage()
             );
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // failAllPending() has already logged the callback exception.
         }
     }
 
-    private function failPendingAfterDeleteFailure(\Throwable $cause): void
+    private function failPendingAfterDeleteFailure(Throwable $cause): void
     {
         try {
             $this->failAllPending(
                 self::CONNECTION_LOST_ERROR_CODE,
                 'DeletePublisher failed in close(): ' . $cause->getMessage()
             );
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // failAllPending() has already logged the callback exception.
         }
     }
@@ -1242,7 +1244,7 @@ class Producer implements ProducerInterface
     {
         try {
             $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $cause->getMessage());
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // failAllPending() has already logged the callback exception.
         }
     }

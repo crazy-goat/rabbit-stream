@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
@@ -11,8 +12,10 @@ use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
 use Throwable;
+use WeakMap;
 
 /**
  * Subscription lifecycle of a {@see \CrazyGoat\RabbitStream\Client\Consumer}: the lost/recreated
@@ -79,9 +82,9 @@ final class ConsumerSubscription
      * object to the handlers of every consumer of the stream, so they share one
      * probe (#1105). The entry goes away with the frame.
      *
-     * @var \WeakMap<object, bool>|null
+     * @var WeakMap<object, bool>|null
      */
-    private static ?\WeakMap $probeVerdicts = null;
+    private static ?WeakMap $probeVerdicts = null;
 
     /** A restart on a recreated stream that is not logged yet. */
     private bool $restartUnlogged = false;
@@ -90,8 +93,8 @@ final class ConsumerSubscription
     private float $resubscribeBackoff = self::RESUBSCRIBE_INITIAL_BACKOFF;
     private int $resubscribeCount = 0;
 
-    /** @var \Closure(): void */
-    private readonly \Closure $resetDeliveryState;
+    /** @var Closure(): void */
+    private readonly Closure $resetDeliveryState;
 
     /**
      * @param StreamConnection $connection Connection the consumer subscribes on.
@@ -122,7 +125,7 @@ final class ConsumerSubscription
         callable $resetDeliveryState,
         private readonly LoggerInterface $logger,
     ) {
-        $this->resetDeliveryState = \Closure::fromCallable($resetDeliveryState);
+        $this->resetDeliveryState = Closure::fromCallable($resetDeliveryState);
     }
 
     public function isLost(): bool
@@ -217,7 +220,7 @@ final class ConsumerSubscription
      *
      * @param bool $hasProcessedMessage Whether the consumer already read a message.
      * @param int $lastOffset Offset of the last processed message.
-     * @param callable(OffsetSpec, bool, \Closure(): void): void $sendSubscribe Sends the
+     * @param callable(OffsetSpec, bool, Closure(): void): void $sendSubscribe Sends the
      *        Subscribe frame for the resume offset (Consumer::sendSubscribe()). The flag
      *        is true when the stream was recreated: the caller must first forget its old
      *        position. It must call the closure once, when the broker's acceptance is
@@ -238,7 +241,7 @@ final class ConsumerSubscription
      * @throws \CrazyGoat\RabbitStream\Exception\DeserializationException If a re-subscribe response frame cannot be
      *                            deserialized.
      * @throws \CrazyGoat\RabbitStream\Exception\TimeoutException If a re-subscribe response does not arrive in time.
-     * @throws \InvalidArgumentException If the re-subscribe Subscribe frame exceeds the
+     * @throws InvalidArgumentException If the re-subscribe Subscribe frame exceeds the
      *                            negotiated outgoing frame size.
      */
     public function resubscribeIfLost(bool $hasProcessedMessage, int $lastOffset, callable $sendSubscribe): ?bool
@@ -482,7 +485,7 @@ final class ConsumerSubscription
         if ($update === null) {
             return $this->probeStreamRecreated();
         }
-        self::$probeVerdicts ??= new \WeakMap();
+        self::$probeVerdicts ??= new WeakMap();
 
         return self::$probeVerdicts[$update] ??= $this->probeStreamRecreated();
     }

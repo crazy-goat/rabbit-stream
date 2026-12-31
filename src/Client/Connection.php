@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use Composer\InstalledVersions;
 use CrazyGoat\RabbitStream\Client\Routing\HashRoutingStrategy;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
@@ -75,6 +76,9 @@ use CrazyGoat\RabbitStream\VO\TlsConfig;
 use OutOfBoundsException;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use SensitiveParameter;
+use Throwable;
+use WeakReference;
 
 class Connection implements ConnectionInterface
 {
@@ -119,10 +123,10 @@ class Connection implements ConnectionInterface
     /** True when a reconnect happened before the loss before it was reported (#1156). */
     private bool $reconnectedUnreported = false;
 
-    /** @var array<int, \WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
+    /** @var array<int, WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
     private array $superStreamProducers = [];
 
-    /** @var array<int, \WeakReference<SuperStreamConsumer>> Super-stream consumers to mark partition-stale after a reconnect (#1131) */
+    /** @var array<int, WeakReference<SuperStreamConsumer>> Super-stream consumers to mark partition-stale after a reconnect (#1131) */
     private array $superStreamConsumers = [];
 
     private function __construct(
@@ -262,7 +266,7 @@ class Connection implements ConnectionInterface
         string $host = '127.0.0.1',
         int $port = 5552,
         string $user = 'guest',
-        #[\SensitiveParameter] string $password = 'guest',
+        #[SensitiveParameter] string $password = 'guest',
         string $vhost = '/',
         ?BinarySerializerInterface $serializer = null,
         ?LoggerInterface $logger = null,
@@ -271,7 +275,7 @@ class Connection implements ConnectionInterface
         ?int $maxDeliverFrameSize = null,
         ?StreamConnection $streamConnection = null,
         ?float $socketTimeout = null,
-        #[\SensitiveParameter] ?TlsConfig $tls = null,
+        #[SensitiveParameter] ?TlsConfig $tls = null,
         ?int $initialFrameMax = null,
         ?AddressResolverInterface $addressResolver = null,
         ?ReconnectSettings $reconnect = null,
@@ -279,7 +283,7 @@ class Connection implements ConnectionInterface
         int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
         int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
         ?string $connectionName = null,
-        #[\SensitiveParameter] ?callable $credentialsProvider = null,
+        #[SensitiveParameter] ?callable $credentialsProvider = null,
     ): self {
         $mechanism = $saslMechanism ?? SaslMechanismEnum::PLAIN;
         if ($credentialsProvider !== null && $mechanism !== SaslMechanismEnum::PLAIN) {
@@ -322,13 +326,13 @@ class Connection implements ConnectionInterface
             $user,
             $mechanism,
             $password,
-            $credentialsProvider === null ? null : \Closure::fromCallable($credentialsProvider),
+            $credentialsProvider === null ? null : Closure::fromCallable($credentialsProvider),
         );
         // Asked before the dial, so a failing provider opens nothing.
         $firstPassword = $credentials->password();
 
-        if (!$streamConnection instanceof \CrazyGoat\RabbitStream\StreamConnection) {
-            if ($mechanism === SaslMechanismEnum::EXTERNAL && !$tls instanceof \CrazyGoat\RabbitStream\VO\TlsConfig) {
+        if (!$streamConnection instanceof StreamConnection) {
+            if ($mechanism === SaslMechanismEnum::EXTERNAL && !$tls instanceof TlsConfig) {
                 throw new InvalidArgumentException(
                     'SaslMechanismEnum::EXTERNAL requires a TLS configuration with a client certificate'
                 );
@@ -369,7 +373,7 @@ class Connection implements ConnectionInterface
         );
         // Metrics (#1156): a weak observer so the StreamConnection does not
         // keep this Connection alive through the closure.
-        $connectionRef = \WeakReference::create($connection);
+        $connectionRef = WeakReference::create($connection);
         $streamConnection->setConnectionLostObserver(
             static function (string $reason) use ($connectionRef): void {
                 $target = $connectionRef->get();
@@ -448,7 +452,7 @@ class Connection implements ConnectionInterface
         StreamConnection $streamConnection,
         LoggerInterface $logger,
         Credentials $credentials,
-        #[\SensitiveParameter] string $password,
+        #[SensitiveParameter] string $password,
         ?string $connectionName,
         string $vhost,
         ?int $requestedFrameMax,
@@ -650,7 +654,7 @@ class Connection implements ConnectionInterface
         if ($this->metricsCollector instanceof MetricsCollectorInterface) {
             try {
                 $this->metricsCollector->connectionLost($reason);
-            } catch (\Throwable $exception) {
+            } catch (Throwable $exception) {
                 $this->logger->error('Metrics collector failed on connectionLost', [
                     'exception' => $exception,
                 ]);
@@ -672,7 +676,7 @@ class Connection implements ConnectionInterface
         }
         try {
             $this->metricsCollector->connectionReconnected();
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->error('Metrics collector failed on connectionReconnected', [
                 'exception' => $exception,
             ]);
@@ -715,7 +719,7 @@ class Connection implements ConnectionInterface
      * onConfirm with Producer::CONNECTION_LOST_ERROR_CODE by the
      * connection-lost handler before this method runs; they are never resent.
      *
-     * @param \Closure(float): OpenResponseV1 $handshake Handshake to replay on the new
+     * @param Closure(float): OpenResponseV1 $handshake Handshake to replay on the new
      *                                 socket. It receives the absolute microtime() deadline.
      * @param ReconnectSettings $settings Attempt, wall-clock and back-off limits.
      * @throws ConnectionException If every allowed attempt failed within the budget, or
@@ -726,7 +730,7 @@ class Connection implements ConnectionInterface
      * @throws UnexpectedResponseException If a handshake step receives an unexpected response.
      * @throws TimeoutException If a handshake write does not complete within the socket timeout.
      */
-    private function reconnect(\Closure $handshake, ReconnectSettings $settings): void
+    private function reconnect(Closure $handshake, ReconnectSettings $settings): void
     {
         if ($this->closed) {
             throw new ConnectionException('Cannot reconnect: the connection was closed explicitly');
@@ -736,7 +740,7 @@ class Connection implements ConnectionInterface
         // so free the descriptor before dialing again.
         try {
             $this->streamConnection->close();
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             $this->logger->warning(
                 'Failed to close the lost socket before reconnecting',
                 ['exception' => $exception]
@@ -784,7 +788,7 @@ class Connection implements ConnectionInterface
                     ]);
                     try {
                         $this->streamConnection->close();
-                    } catch (\Throwable $closeFailure) {
+                    } catch (Throwable $closeFailure) {
                         $this->logger->warning(
                             'Failed to close a half-open reconnect attempt',
                             ['exception' => $closeFailure]
@@ -804,13 +808,13 @@ class Connection implements ConnectionInterface
                     $backoff = min($backoff * 2, $settings->maxBackoffSeconds);
 
                     continue;
-                } catch (\Throwable $exception) {
+                } catch (Throwable $exception) {
                     // Not a transport failure, so retrying cannot help (bad
                     // credentials, an unexpected frame). Leave no half-handshaken
                     // socket behind.
                     try {
                         $this->streamConnection->close();
-                    } catch (\Throwable $closeFailure) {
+                    } catch (Throwable $closeFailure) {
                         $this->logger->warning(
                             'Failed to close a rejected reconnect attempt',
                             ['exception' => $closeFailure]
@@ -1056,7 +1060,7 @@ class Connection implements ConnectionInterface
      * @throws UnexpectedResponseException If the server replies with another response type.
      * @throws DeserializationException If the reply cannot be deserialized.
      */
-    public function renewCredentials(#[\SensitiveParameter] string $password, float $timeout = 10.0): void
+    public function renewCredentials(#[SensitiveParameter] string $password, float $timeout = 10.0): void
     {
         // create() always passes them.
         $credentials = $this->credentials ?? throw new ConnectionException('No credentials to renew');
@@ -1111,7 +1115,7 @@ class Connection implements ConnectionInterface
             if (!$response instanceof SaslAuthenticateResponseV1) {
                 throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $response);
             }
-        } catch (\Throwable $exception) {
+        } catch (Throwable $exception) {
             if ($verdict instanceof ProtocolException) {
                 $this->streamConnection->closeAsFailed('The broker rejected the new credentials');
                 throw self::renewalRejected($verdict);
@@ -1133,7 +1137,7 @@ class Connection implements ConnectionInterface
     /** Renew on a lost connection: the handshake of the reconnect authenticates with the new password. */
     private function renewByReconnect(
         Credentials $credentials,
-        #[\SensitiveParameter] string $password
+        #[SensitiveParameter] string $password
     ): void {
         $credentials->offer($password);
         try {
@@ -1626,7 +1630,7 @@ class Connection implements ConnectionInterface
         foreach ($this->consumers as $subscriptionId => $consumer) {
             try {
                 $consumer->close();
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 $this->logger->warning('Failed to close consumer during connection close', [
                     'subscriptionId' => $subscriptionId,
                     'exception' => $e,
@@ -1638,7 +1642,7 @@ class Connection implements ConnectionInterface
         foreach ($this->producers as $publisherId => $producer) {
             try {
                 $producer->close();
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 $this->logger->warning('Failed to close producer during connection close', [
                     'publisherId' => $publisherId,
                     'exception' => $e,
@@ -1657,7 +1661,7 @@ class Connection implements ConnectionInterface
             // never replace an in-flight Close exchange exception (#979, #1115).
             try {
                 $this->streamConnection->close();
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 $this->logger->warning('Failed to close the underlying stream connection during connection close', [
                     'exception' => $e,
                 ]);
@@ -1756,7 +1760,7 @@ class Connection implements ConnectionInterface
         if (!$this->closed) {
             try {
                 $this->close();
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 $this->logger->error('Failed to close connection in destructor', [
                     'exception' => $e,
                 ]);
@@ -2215,15 +2219,15 @@ class Connection implements ConnectionInterface
         $producer = new SuperStreamProducer(
             $partitions,
             $strategy,
-            \Closure::fromCallable($factory),
+            Closure::fromCallable($factory),
             fn(): array => $this->partitions($superStream),
         );
-        $this->superStreamProducers[] = \WeakReference::create($producer);
+        $this->superStreamProducers[] = WeakReference::create($producer);
 
         // A MetadataUpdate on any partition makes the producer re-resolve the
         // topology before its next publish. WeakReference: the handler must not
         // keep a closed producer alive.
-        $ref = \WeakReference::create($producer);
+        $ref = WeakReference::create($producer);
         $handlerId = 'super-stream-producer-' . spl_object_id($producer);
         foreach ($partitions as $partition) {
             $this->streamConnection->registerMetadataUpdateHandler(
@@ -2373,11 +2377,11 @@ class Connection implements ConnectionInterface
         $superConsumer = new SuperStreamConsumer(
             $partitions,
             $consumers,
-            \Closure::fromCallable($readLoop),
+            Closure::fromCallable($readLoop),
             fn(): array => $this->partitions($superStream),
-            \Closure::fromCallable($makeConsumer),
+            Closure::fromCallable($makeConsumer),
         );
-        $this->superStreamConsumers[] = \WeakReference::create($superConsumer);
+        $this->superStreamConsumers[] = WeakReference::create($superConsumer);
 
         return $superConsumer;
     }

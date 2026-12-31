@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal\Compression;
 
+use Closure;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 
 /**
@@ -13,17 +14,17 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
  */
 final class ExtensionCall
 {
-    public static function find(string $function): ?\Closure
+    public static function find(string $function): ?Closure
     {
-        return function_exists($function) ? \Closure::fromCallable($function) : null;
+        return function_exists($function) ? Closure::fromCallable($function) : null;
     }
 
     /**
      * @throws DeserializationException If $function is null.
      */
-    public static function require(?\Closure $function, string $codec, string $extension): \Closure
+    public static function require(?Closure $function, string $codec, string $extension): Closure
     {
-        if (!$function instanceof \Closure) {
+        if (!$function instanceof Closure) {
             throw new DeserializationException(sprintf(
                 'Reading %s sub-batch needs the %s PHP extension (ext-%s), which is not loaded',
                 $codec,
@@ -42,7 +43,7 @@ final class ExtensionCall
      *
      * @throws DeserializationException If the result is not a string.
      */
-    public static function string(string $codec, \Closure $function, mixed ...$arguments): string
+    public static function string(string $codec, Closure $function, mixed ...$arguments): string
     {
         set_error_handler(static fn (): bool => true);
         try {

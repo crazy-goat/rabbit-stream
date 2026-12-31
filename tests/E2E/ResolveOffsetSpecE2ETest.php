@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Throwable;
 
 /**
  * E2E tests for Connection::resolveOffsetSpec().
@@ -33,7 +34,7 @@ class ResolveOffsetSpecE2ETest extends E2ETestCase
                 $connection->getSupportedCommandVersions()[KeyEnum::RESOLVE_OFFSET_SPEC->value]
             );
             $connection->close();
-        } catch (\Throwable) {
+        } catch (Throwable) {
             self::$commandSupported = false;
         }
     }

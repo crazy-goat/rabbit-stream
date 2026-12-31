@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal\Compression;
 
+use Closure;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 
 /**
@@ -22,7 +23,7 @@ final class Lz4FrameDecoder
 {
     private const MAGIC = "\x04\x22\x4d\x18";
 
-    public function __construct(private readonly ?\Closure $uncompress)
+    public function __construct(private readonly ?Closure $uncompress)
     {
     }
 

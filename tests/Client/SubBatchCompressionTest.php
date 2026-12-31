@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Client\ChunkEntry;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\OsirisChunkParser;
@@ -13,6 +14,7 @@ use CrazyGoat\RabbitStream\Internal\Compression\SnappyFramedDecoder;
 use CrazyGoat\RabbitStream\Internal\Compression\ZstdFrameDecoder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 /**
  * SNAPPY, LZ4 and ZSTD sub-batches (#1070).
@@ -166,7 +168,7 @@ class SubBatchCompressionTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{\Closure, string}>
+     * @return iterable<string, array{Closure, string}>
      */
     public static function missingExtensionProvider(): iterable
     {
@@ -185,7 +187,7 @@ class SubBatchCompressionTest extends TestCase
     }
 
     #[DataProvider('missingExtensionProvider')]
-    public function testMissingExtensionIsNamed(\Closure $decode, string $message): void
+    public function testMissingExtensionIsNamed(Closure $decode, string $message): void
     {
         $this->expectException(DeserializationException::class);
         $this->expectExceptionMessage($message);
@@ -303,7 +305,7 @@ class SubBatchCompressionTest extends TestCase
     public function testZstdZeroDictionaryIdMeansNoDictionary(): void
     {
         $decoder = new ZstdFrameDecoder(
-            static fn (): object => new \stdClass(),
+            static fn (): object => new stdClass(),
             static fn (): string => 'abc'
         );
 
@@ -457,7 +459,7 @@ class SubBatchCompressionTest extends TestCase
     public function testZstdGuard(string $body, int $size, string $message): void
     {
         $decoder = new ZstdFrameDecoder(
-            static fn (): object => new \stdClass(),
+            static fn (): object => new stdClass(),
             static fn (): string => str_repeat('a', 10)
         );
 
@@ -489,7 +491,7 @@ class SubBatchCompressionTest extends TestCase
 
             return str_repeat('a', 300);
         };
-        $decoder = new ZstdFrameDecoder(static fn (): object => new \stdClass(), $add);
+        $decoder = new ZstdFrameDecoder(static fn (): object => new stdClass(), $add);
 
         $this->assertSame(str_repeat('a', 300), $decoder->decode(self::bytes(self::ZSTD_RLE), 300));
         $this->assertSame([self::ZSTD_RLE], $slices);
@@ -503,9 +505,9 @@ class SubBatchCompressionTest extends TestCase
     }
 
     /**
-     * @param \Closure(): string $decode
+     * @param Closure(): string $decode
      */
-    private function assertCorruptWithoutWarning(\Closure $decode): void
+    private function assertCorruptWithoutWarning(Closure $decode): void
     {
         $warnings = [];
         set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
@@ -561,7 +563,7 @@ class SubBatchCompressionTest extends TestCase
         };
     }
 
-    private static function neverCalled(): \Closure
+    private static function neverCalled(): Closure
     {
         return static function (): string {
             self::fail('The extension must not be called');

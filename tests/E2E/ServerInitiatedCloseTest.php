@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use Exception;
 
 /**
  * @group destructive
@@ -48,7 +49,7 @@ class ServerInitiatedCloseTest extends E2ETestCase
             $cleanupConn = $this->createConnection();
             $cleanupConn->deleteStream($this->streamName);
             $cleanupConn->close();
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore cleanup errors
         }
 
@@ -58,14 +59,14 @@ class ServerInitiatedCloseTest extends E2ETestCase
                     $cleanupConn = $this->createConnection();
                     $cleanupConn->deleteStream($probeStreamName);
                     $cleanupConn->close();
-                } catch (\Exception) {
+                } catch (Exception) {
                     // Ignore cleanup errors
                 }
             }
 
             try {
                 $this->connection->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors - connection may already be closed
             }
         }

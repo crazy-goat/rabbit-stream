@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Support;
 
+use Closure;
 use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
+use RuntimeException;
 
 /**
  * Records every metrics hook call; can be told to throw after recording (#1156).
@@ -14,8 +16,8 @@ final class RecordingMetricsCollector implements MetricsCollectorInterface
     /** @var list<string> */
     public array $events = [];
 
-    /** @var (\Closure(string): void)|null Runs inside the hook, to call back into the client. */
-    public ?\Closure $onEvent = null;
+    /** @var (Closure(string): void)|null Runs inside the hook, to call back into the client. */
+    public ?Closure $onEvent = null;
 
     public function __construct(private readonly bool $throwing = false)
     {
@@ -54,11 +56,11 @@ final class RecordingMetricsCollector implements MetricsCollectorInterface
     private function record(string $event): void
     {
         $this->events[] = $event;
-        if ($this->onEvent instanceof \Closure) {
+        if ($this->onEvent instanceof Closure) {
             ($this->onEvent)($event);
         }
         if ($this->throwing) {
-            throw new \RuntimeException('collector boom');
+            throw new RuntimeException('collector boom');
         }
     }
 }

@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Tests\Support\RecordingMetricsCollector;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+use Throwable;
 
 /**
  * Opt-in automatic reconnect across a real broker restart (GitHub #916).
@@ -56,7 +57,7 @@ final class ReconnectE2ETest extends E2ETestCase
             }
             try {
                 $connection->close();
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // The plain connection is expected to be dead; close() may throw.
             }
         }
@@ -73,7 +74,7 @@ final class ReconnectE2ETest extends E2ETestCase
                     $cleanup->deleteStream($this->stream);
                 }
                 $cleanup->close();
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Best effort: the broker may be gone, and the next run uses a new name.
             }
         }

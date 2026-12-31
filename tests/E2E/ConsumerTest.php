@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class ConsumerTest extends E2ETestCase
 {
@@ -25,7 +26,7 @@ class ConsumerTest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connection->close();
         }

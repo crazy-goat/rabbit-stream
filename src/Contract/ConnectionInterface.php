@@ -21,6 +21,7 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Response\MetadataResponseV1;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use SensitiveParameter;
 
 /**
  * A connection to a RabbitMQ stream broker: stream and super-stream
@@ -368,7 +369,7 @@ interface ConnectionInterface
      * @throws TimeoutException If the reply does not arrive in time.
      * @see \CrazyGoat\RabbitStream\Client\Connection::renewCredentials() for the full rules.
      */
-    public function renewCredentials(#[\SensitiveParameter] string $password, float $timeout = 10.0): void;
+    public function renewCredentials(#[SensitiveParameter] string $password, float $timeout = 10.0): void;
 
     /**
      * Whether the underlying socket is still valid.

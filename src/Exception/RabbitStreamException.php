@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Exception;
 
+use RuntimeException;
+
 /**
  * Base class for every exception the library throws itself.
  *
@@ -29,6 +31,6 @@ namespace CrazyGoat\RabbitStream\Exception;
  * exceptions, {@see InvalidArgumentException} and {@see LengthException},
  * deliberately do not extend this class and are not caught here.
  */
-class RabbitStreamException extends \RuntimeException implements RabbitStreamExceptionInterface
+class RabbitStreamException extends RuntimeException implements RabbitStreamExceptionInterface
 {
 }

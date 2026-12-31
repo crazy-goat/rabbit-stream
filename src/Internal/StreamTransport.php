@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Internal;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -271,7 +272,7 @@ final class StreamTransport
      */
     public static function writeChunk(
         $stream,
-        #[\SensitiveParameter] string $data,
+        #[SensitiveParameter] string $data,
         array &$warnings,
         bool $isTls
     ): int|false {
@@ -340,7 +341,7 @@ final class StreamTransport
      *                             the TLS handshake fails, or the stream cannot
      *                             be set non-blocking.
      */
-    public static function dial(string $host, int $port, #[\SensitiveParameter] ?TlsConfig $tls, float $socketTimeout)
+    public static function dial(string $host, int $port, #[SensitiveParameter] ?TlsConfig $tls, float $socketTimeout)
     {
         $useTls = $tls instanceof TlsConfig;
         $scheme = $useTls ? 'ssl' : 'tcp';

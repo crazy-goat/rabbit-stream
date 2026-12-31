@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 /**
  * Single active consumer (#496): two consumers sharing the same `name`
@@ -35,14 +36,14 @@ class SingleActiveConsumerE2ETest extends E2ETestCase
         if ($this->connectionA instanceof Connection) {
             try {
                 $this->connectionA->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connectionA->close();
         }
         if ($this->connectionB instanceof Connection) {
             try {
                 $this->connectionB->close();
-            } catch (\Exception) {
+            } catch (Exception) {
             }
         }
     }

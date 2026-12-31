@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal\Compression;
 
+use Closure;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 
 /**
@@ -19,7 +20,7 @@ final class SnappyFramedDecoder
     private const STREAM_IDENTIFIER = "\xff\x06\x00\x00sNaPpY";
     private const MAX_CHUNK_DATA = 65536;
 
-    public function __construct(private readonly ?\Closure $uncompress)
+    public function __construct(private readonly ?Closure $uncompress)
     {
     }
 

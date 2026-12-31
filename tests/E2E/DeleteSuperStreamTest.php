@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateSuperStreamResponseV1;
 use CrazyGoat\RabbitStream\Response\DeleteSuperStreamResponseV1;
 use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
+use Exception;
 
 class DeleteSuperStreamTest extends E2ETestCase
 {
@@ -45,7 +46,7 @@ class DeleteSuperStreamTest extends E2ETestCase
 
         // Verify super stream no longer exists (partitions query should fail)
         $connection->sendMessage(new PartitionsRequestV1($superStreamName));
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $connection->readMessage();
 
         $connection->close();
@@ -58,7 +59,7 @@ class DeleteSuperStreamTest extends E2ETestCase
         $superStreamName = 'test-delete-nonexistent-super-stream-' . uniqid();
 
         // Delete should fail for non-existent super stream
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $connection->sendMessage(new DeleteSuperStreamRequestV1($superStreamName));
         $connection->readMessage();
 

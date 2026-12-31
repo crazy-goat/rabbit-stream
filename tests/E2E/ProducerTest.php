@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use Exception;
 
 class ProducerTest extends E2ETestCase
 {
@@ -26,7 +27,7 @@ class ProducerTest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
             $this->connection->close();

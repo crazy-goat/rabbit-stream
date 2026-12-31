@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
@@ -24,9 +25,13 @@ use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\KeyValue;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use RuntimeException;
+use SensitiveParameter;
 
 /** Renewal of the credentials of an open connection, and the credentials provider (#1157). */
 final class CredentialRenewalTest extends TestCase
@@ -34,10 +39,10 @@ final class CredentialRenewalTest extends TestCase
     /** @var list<string> SASL responses sent, by handshake and by renewal */
     private array $sent = [];
 
-    /** @var (\Closure(SaslAuthenticateRequestV1, float): object)|null */
-    private ?\Closure $reply = null;
+    /** @var (Closure(SaslAuthenticateRequestV1, float): object)|null */
+    private ?Closure $reply = null;
 
-    private ?\Closure $reconnectHandler = null;
+    private ?Closure $reconnectHandler = null;
 
     private bool $connected = true;
 
@@ -50,7 +55,7 @@ final class CredentialRenewalTest extends TestCase
     private ?ProtocolException $handshakeFailure = null;
 
     /** Stands for an application callback that runs at the end of a reconnect. */
-    private ?\Closure $afterReconnect = null;
+    private ?Closure $afterReconnect = null;
 
     public function testRenewalSendsPlainWithTheOriginalUsername(): void
     {
@@ -111,7 +116,7 @@ final class CredentialRenewalTest extends TestCase
 
     public function testProviderExceptionPropagatesUnchanged(): void
     {
-        $failure = new \RuntimeException('token endpoint is down');
+        $failure = new RuntimeException('token endpoint is down');
 
         $this->expectExceptionObject($failure);
         $this->connect(provider: function () use ($failure): never {
@@ -125,7 +130,7 @@ final class CredentialRenewalTest extends TestCase
         $this->connect(
             provider: function () use (&$calls): string {
                 if (++$calls > 1) {
-                    throw new \RuntimeException('token endpoint is down');
+                    throw new RuntimeException('token endpoint is down');
                 }
 
                 return 'token';
@@ -137,7 +142,7 @@ final class CredentialRenewalTest extends TestCase
         try {
             $this->reconnect();
             self::fail('Expected the provider exception');
-        } catch (\RuntimeException $exception) {
+        } catch (RuntimeException $exception) {
             self::assertSame('token endpoint is down', $exception->getMessage());
         }
         self::assertGreaterThan($closes + 1, $this->closes);
@@ -280,13 +285,13 @@ final class CredentialRenewalTest extends TestCase
         $this->reply = static function (SaslAuthenticateRequestV1 $request): never {
             (ResponseListeners::of($request) ?? self::fail('No listener'))(new SaslAuthenticateResponseV1());
 
-            throw new \LogicException('handler failed');
+            throw new LogicException('handler failed');
         };
 
         try {
             $connection->renewCredentials('second');
             self::fail('Expected the handler exception');
-        } catch (\LogicException) {
+        } catch (LogicException) {
         }
         self::assertSame(0, $this->closes);
 
@@ -351,8 +356,8 @@ final class CredentialRenewalTest extends TestCase
     public function testRenewalPasswordIsASensitiveParameter(): void
     {
         foreach ([[Connection::class, 'renewCredentials', 0], [Connection::class, 'create', 20]] as [$c, $m, $i]) {
-            $parameter = (new \ReflectionMethod($c, $m))->getParameters()[$i];
-            self::assertNotEmpty($parameter->getAttributes(\SensitiveParameter::class), $parameter->getName());
+            $parameter = (new ReflectionMethod($c, $m))->getParameters()[$i];
+            self::assertNotEmpty($parameter->getAttributes(SensitiveParameter::class), $parameter->getName());
         }
     }
 
@@ -361,7 +366,7 @@ final class CredentialRenewalTest extends TestCase
         $connection = $this->connect(password: 'first', reconnect: true);
         $outer = null;
         $this->reply = function (SaslAuthenticateRequestV1 $request) use (&$outer, &$connection): object {
-            if (!$outer instanceof \CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1) {
+            if (!$outer instanceof SaslAuthenticateRequestV1) {
                 $outer = $request;
                 // A push handler that runs while the outer call waits.
                 $connection->renewCredentials('inner');
@@ -403,13 +408,13 @@ final class CredentialRenewalTest extends TestCase
         $connection = $this->connect(password: 'first', reconnect: true);
         $this->connected = false;
         $this->afterReconnect = static function (): never {
-            throw new \LogicException('callback failed');
+            throw new LogicException('callback failed');
         };
 
         try {
             $connection->renewCredentials('second');
             self::fail('Expected the callback exception');
-        } catch (\LogicException) {
+        } catch (LogicException) {
         }
         $this->reconnect();
 
@@ -502,7 +507,7 @@ final class CredentialRenewalTest extends TestCase
     private function connect(
         string $user = 'guest',
         string $password = 'guest',
-        ?\Closure $provider = null,
+        ?Closure $provider = null,
         ?SaslMechanismEnum $mechanism = null,
         bool $reconnect = false,
     ): Connection {
@@ -540,7 +545,7 @@ final class CredentialRenewalTest extends TestCase
             }
             $this->sent[] = $this->saslResponse($request);
 
-            if ($this->reply instanceof \Closure) {
+            if ($this->reply instanceof Closure) {
                 return ($this->reply)($request, $timeout);
             }
 
@@ -556,14 +561,14 @@ final class CredentialRenewalTest extends TestCase
         $stream->method('ensureConnected')->willReturnCallback(function (): void {
             $this->reconnect();
             $this->connected = true;
-            if ($this->afterReconnect instanceof \Closure) {
+            if ($this->afterReconnect instanceof Closure) {
                 ($this->afterReconnect)();
             }
         });
         $stream->method('close')->willReturnCallback(function (): void {
             $this->closes++;
         });
-        $stream->method('setReconnectHandler')->willReturnCallback(function (?\Closure $handler): void {
+        $stream->method('setReconnectHandler')->willReturnCallback(function (?Closure $handler): void {
             $this->reconnectHandler = $handler;
         });
 

@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\UnsubscribeResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class UnsubscribeResponseV1Test extends TestCase
@@ -30,7 +31,7 @@ class UnsubscribeResponseV1Test extends TestCase
             . pack('N', 1)
             . pack('n', 0x0010); // Subscription not found
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         UnsubscribeResponseV1::fromStreamBuffer(new ReadBuffer($raw));
     }
 }

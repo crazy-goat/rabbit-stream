@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\VO;
 
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\VO\PublishedSubBatch;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class PublishedSubBatchTest extends TestCase
@@ -67,7 +68,7 @@ class PublishedSubBatchTest extends TestCase
         yield 'negative codec' => [new PublishedSubBatch(0, 1, 4, '', -1), 'out of range for sub-batch codec'];
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('invalidBatchProvider')]
+    #[DataProvider('invalidBatchProvider')]
     public function testRejectsOutOfRangeFields(PublishedSubBatch $batch, string $expectedMessage): void
     {
         $this->expectException(InvalidArgumentException::class);

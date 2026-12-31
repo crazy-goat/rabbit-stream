@@ -7,9 +7,12 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use ReflectionParameter;
+use SensitiveParameter;
+use SensitiveParameterValue;
 use Throwable;
 
 final class CredentialsInTracesTest extends TestCase
@@ -44,7 +47,7 @@ final class CredentialsInTracesTest extends TestCase
         if ($this->traceArgumentsAreAvailable()) {
             self::assertStringNotContainsString(self::PASSWORD, var_export($this->traceArgs($exception), true));
             self::assertArrayHasKey(3, $createFrame['args']);
-            self::assertInstanceOf(\SensitiveParameterValue::class, $createFrame['args'][3]);
+            self::assertInstanceOf(SensitiveParameterValue::class, $createFrame['args'][3]);
         }
     }
 
@@ -57,7 +60,7 @@ final class CredentialsInTracesTest extends TestCase
         $exception = null;
         try {
             Connection::create(password: self::PASSWORD, requestedFrameMax: -1);
-        } catch (\InvalidArgumentException $caught) {
+        } catch (InvalidArgumentException $caught) {
             $exception = $caught;
         }
 
@@ -69,14 +72,14 @@ final class CredentialsInTracesTest extends TestCase
         if ($this->traceArgumentsAreAvailable()) {
             self::assertStringNotContainsString(self::PASSWORD, var_export($this->traceArgs($exception), true));
             self::assertArrayHasKey(3, $createFrame['args']);
-            self::assertInstanceOf(\SensitiveParameterValue::class, $createFrame['args'][3]);
+            self::assertInstanceOf(SensitiveParameterValue::class, $createFrame['args'][3]);
         }
     }
 
     public function testCreatePasswordIsSensitiveParameter(): void
     {
         self::assertNotEmpty(
-            $this->parameter([Connection::class, 'create'], 'password')->getAttributes(\SensitiveParameter::class)
+            $this->parameter([Connection::class, 'create'], 'password')->getAttributes(SensitiveParameter::class)
         );
     }
 
@@ -85,7 +88,7 @@ final class CredentialsInTracesTest extends TestCase
         $attributes = $this->parameter(
             [SaslAuthenticateRequestV1::class, '__construct'],
             'password'
-        )->getAttributes(\SensitiveParameter::class);
+        )->getAttributes(SensitiveParameter::class);
 
         self::assertNotEmpty($attributes);
     }
@@ -93,7 +96,7 @@ final class CredentialsInTracesTest extends TestCase
     public function testTlsPassphraseIsSensitiveParameter(): void
     {
         self::assertNotEmpty(
-            $this->parameter([TlsConfig::class, '__construct'], 'passphrase')->getAttributes(\SensitiveParameter::class)
+            $this->parameter([TlsConfig::class, '__construct'], 'passphrase')->getAttributes(SensitiveParameter::class)
         );
     }
 

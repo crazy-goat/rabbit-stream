@@ -8,6 +8,11 @@ use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Tests\Client\HasReturnDescription;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionEnum;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionType;
 
 /**
  * Guards #419: every public method of every interface in src/Contract/ carries
@@ -602,12 +607,12 @@ class ContractDocblockTest extends TestCase
         $undocumented = [];
 
         foreach ([ResponseCodeEnum::class, KeyEnum::class] as $enum) {
-            $classDocblock = (new \ReflectionClass($enum))->getDocComment();
+            $classDocblock = (new ReflectionClass($enum))->getDocComment();
             if ($classDocblock === false || trim($classDocblock) === '') {
                 $undocumented[] = $enum . ' (class)';
             }
 
-            foreach ((new \ReflectionEnum($enum))->getCases() as $case) {
+            foreach ((new ReflectionEnum($enum))->getCases() as $case) {
                 $label = $enum . '::' . $case->getName();
                 $docblock = $case->getDocComment();
                 if ($docblock === false || trim($docblock) === '') {
@@ -631,7 +636,7 @@ class ContractDocblockTest extends TestCase
      * Every public method declared by every interface file in src/Contract/.
      * Globbing the directory means a new interface is covered automatically.
      *
-     * @return list<\ReflectionMethod>
+     * @return list<ReflectionMethod>
      */
     private function interfaceMethods(): array
     {
@@ -645,7 +650,7 @@ class ContractDocblockTest extends TestCase
                 continue;
             }
 
-            foreach ((new \ReflectionClass($interface))->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            foreach ((new ReflectionClass($interface))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
                 $methods[] = $method;
             }
         }
@@ -657,7 +662,7 @@ class ContractDocblockTest extends TestCase
      * The unqualified name of the class declaring $method, so the pinned
      * EXPECTED_THROWS map can be read without the full namespace.
      */
-    private function shortName(\ReflectionMethod $method): string
+    private function shortName(ReflectionMethod $method): string
     {
         $name = $method->getDeclaringClass()->getName();
 
@@ -730,7 +735,7 @@ class ContractDocblockTest extends TestCase
         return trim(implode(' ', $prose));
     }
 
-    private function needsReturnTag(\ReflectionMethod $method): bool
+    private function needsReturnTag(ReflectionMethod $method): bool
     {
         $name = strtolower($method->getName());
         if ($name === '__construct' || $name === '__destruct') {
@@ -738,11 +743,11 @@ class ContractDocblockTest extends TestCase
         }
 
         $returnType = $method->getReturnType();
-        if (!$returnType instanceof \ReflectionNamedType) {
+        if (!$returnType instanceof ReflectionNamedType) {
             // No declared return type, or a union/intersection type: there is no
             // single `void` to exempt, so a tag is expected whenever a type was
             // declared at all.
-            return $returnType instanceof \ReflectionType;
+            return $returnType instanceof ReflectionType;
         }
 
         return $returnType->getName() !== 'void';

@@ -6,6 +6,10 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 
 use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionMethod;
+use ReflectionNamedType;
+use ReflectionType;
 
 /**
  * Guards SuperStreamConsumer's public API against documentation regressions.
@@ -32,8 +36,8 @@ class SuperStreamConsumerDocblockTest extends TestCase
         $missingParam = [];
         $missingReturn = [];
 
-        $methods = (new \ReflectionClass(SuperStreamConsumer::class))
-            ->getMethods(\ReflectionMethod::IS_PUBLIC);
+        $methods = (new ReflectionClass(SuperStreamConsumer::class))
+            ->getMethods(ReflectionMethod::IS_PUBLIC);
 
         foreach ($methods as $method) {
             $label = SuperStreamConsumer::class . '::' . $method->getName() . '()';
@@ -95,8 +99,8 @@ class SuperStreamConsumerDocblockTest extends TestCase
     {
         $unknown = [];
 
-        $methods = (new \ReflectionClass(SuperStreamConsumer::class))
-            ->getMethods(\ReflectionMethod::IS_PUBLIC);
+        $methods = (new ReflectionClass(SuperStreamConsumer::class))
+            ->getMethods(ReflectionMethod::IS_PUBLIC);
 
         foreach ($methods as $method) {
             $docblock = $method->getDocComment();
@@ -152,7 +156,7 @@ class SuperStreamConsumerDocblockTest extends TestCase
         return trim(implode(' ', $prose));
     }
 
-    private function needsReturnTag(\ReflectionMethod $method): bool
+    private function needsReturnTag(ReflectionMethod $method): bool
     {
         $name = strtolower($method->getName());
         if ($name === '__construct' || $name === '__destruct') {
@@ -160,11 +164,11 @@ class SuperStreamConsumerDocblockTest extends TestCase
         }
 
         $returnType = $method->getReturnType();
-        if (!$returnType instanceof \ReflectionNamedType) {
+        if (!$returnType instanceof ReflectionNamedType) {
             // No declared return type, or a union/intersection type: there is no
             // single `void` to exempt, so a tag is expected whenever a type was
             // declared at all.
-            return $returnType instanceof \ReflectionType;
+            return $returnType instanceof ReflectionType;
         }
 
         return $returnType->getName() !== 'void';

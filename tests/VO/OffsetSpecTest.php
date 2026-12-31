@@ -8,6 +8,8 @@ use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionClassConstant;
 
 class OffsetSpecTest extends TestCase
 {
@@ -64,8 +66,8 @@ class OffsetSpecTest extends TestCase
      */
     public function testThePublicConstantSetIsExactlyTheProtocolTypes(): void
     {
-        $constants = (new \ReflectionClass(OffsetSpec::class))
-            ->getConstants(\ReflectionClassConstant::IS_PUBLIC);
+        $constants = (new ReflectionClass(OffsetSpec::class))
+            ->getConstants(ReflectionClassConstant::IS_PUBLIC);
 
         ksort($constants);
 

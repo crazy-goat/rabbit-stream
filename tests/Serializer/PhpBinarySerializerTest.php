@@ -37,7 +37,9 @@ use CrazyGoat\RabbitStream\ResponseBuilder;
 use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
 use CrazyGoat\RabbitStream\VO\KeyValue;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 class PhpBinarySerializerTest extends TestCase
 {
@@ -229,10 +231,10 @@ class PhpBinarySerializerTest extends TestCase
 
     public function testSerializeThrowsExceptionForNonToStreamBufferInterface(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Request must implement ToStreamBufferInterface');
 
-        $this->serializer->serialize(new \stdClass());
+        $this->serializer->serialize(new stdClass());
     }
 
     public function testDeserializeReturnsSameObjectAsResponseBuilder(): void

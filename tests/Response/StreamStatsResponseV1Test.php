@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\VO\Statistic;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class StreamStatsResponseV1Test extends TestCase
@@ -62,7 +63,7 @@ class StreamStatsResponseV1Test extends TestCase
             . pack('N', 42)                 // correlationId
             . pack('n', 0x0002);            // response code (Stream does not exist)
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $this->expectExceptionMessage('Unexpected response code: 0x0002 (STREAM_NOT_EXIST: Stream does not exist)');
 
         StreamStatsResponseV1::fromStreamBuffer(new ReadBuffer($raw));

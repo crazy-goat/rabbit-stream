@@ -16,6 +16,9 @@ use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
+use RuntimeException;
+use stdClass;
 
 class ConstructionCleanupTest extends TestCase
 {
@@ -33,9 +36,9 @@ class ConstructionCleanupTest extends TestCase
                     throw $timeout;
                 }
                 if ($request instanceof DeletePublisherRequestV1) {
-                    throw new \RuntimeException('Best-effort delete failed');
+                    throw new RuntimeException('Best-effort delete failed');
                 }
-                return new \stdClass();
+                return new stdClass();
             }
         );
 
@@ -71,7 +74,7 @@ class ConstructionCleanupTest extends TestCase
                 if ($request instanceof SubscribeRequestV1) {
                     throw $failure;
                 }
-                return new \stdClass();
+                return new stdClass();
             }
         );
 
@@ -101,7 +104,7 @@ class ConstructionCleanupTest extends TestCase
     /** @return array<mixed> */
     private function property(StreamConnection $connection, string $name): array
     {
-        $value = (new \ReflectionProperty(StreamConnection::class, $name))->getValue($connection);
+        $value = (new ReflectionProperty(StreamConnection::class, $name))->getValue($connection);
         self::assertIsArray($value);
         return $value;
     }

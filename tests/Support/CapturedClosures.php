@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Support;
 
+use Closure;
+use LogicException;
+
 /**
  * Collects closures a mock was handed (e.g. the per-stream MetadataUpdate
  * handler a Producer/Consumer registers on its connection) so a test can fire
@@ -12,10 +15,10 @@ namespace CrazyGoat\RabbitStream\Tests\Support;
  */
 final class CapturedClosures
 {
-    /** @var list<\Closure> */
+    /** @var list<Closure> */
     private array $closures = [];
 
-    public function add(\Closure $closure): void
+    public function add(Closure $closure): void
     {
         $this->closures[] = $closure;
     }
@@ -26,12 +29,12 @@ final class CapturedClosures
     }
 
     /**
-     * @throws \LogicException when the mock never captured a closure at $index
+     * @throws LogicException when the mock never captured a closure at $index
      */
-    public function at(int $index = 0): \Closure
+    public function at(int $index = 0): Closure
     {
         if (!isset($this->closures[$index])) {
-            throw new \LogicException("No closure was captured at index {$index}");
+            throw new LogicException("No closure was captured at index {$index}");
         }
         return $this->closures[$index];
     }

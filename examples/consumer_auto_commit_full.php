@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
@@ -77,7 +78,7 @@ class ConsumerAutoCommitExample
                 'max-length-bytes' => '1000000000',
             ]);
             echo "  ✓ Stream created\n\n";
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ℹ Stream may already exist: {$e->getMessage()}\n\n";
         }
     }
@@ -168,7 +169,7 @@ class ConsumerAutoCommitExample
                     }
                 }
             }
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ✗ Error: {$e->getMessage()}\n";
         }
 
@@ -182,7 +183,7 @@ class ConsumerAutoCommitExample
         return $processed;
     }
 
-    private function simulateProcessing(\CrazyGoat\RabbitStream\Client\Message $message): void
+    private function simulateProcessing(Message $message): void
     {
         // Simulate some processing work
         $message->getBody();

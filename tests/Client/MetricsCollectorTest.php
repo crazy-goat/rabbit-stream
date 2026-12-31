@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use ArrayObject;
+use Closure;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
@@ -28,6 +30,11 @@ use CrazyGoat\RabbitStream\VO\ReconnectSettings;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
+use ReflectionClass;
+use ReflectionMethod;
+use ReflectionProperty;
+use stdClass;
+use Throwable;
 
 /**
  * When each MetricsCollectorInterface hook fires (#1156).
@@ -38,9 +45,9 @@ final class MetricsCollectorTest extends TestCase
     private CapturedClosures $errors;
     private CapturedClosures $losses;
     private CapturedClosures $deliveries;
-    private ?\Throwable $writeFailure = null;
-    /** @var \ArrayObject<int, object> */
-    private \ArrayObject $sent;
+    private ?Throwable $writeFailure = null;
+    /** @var ArrayObject<int, object> */
+    private ArrayObject $sent;
 
     protected function setUp(): void
     {
@@ -48,7 +55,7 @@ final class MetricsCollectorTest extends TestCase
         $this->errors = new CapturedClosures();
         $this->losses = new CapturedClosures();
         $this->deliveries = new CapturedClosures();
-        $this->sent = new \ArrayObject();
+        $this->sent = new ArrayObject();
     }
 
     public function testEveryMessageOfACompressedBatchIsReportedOnceAndConfirmedByTheLeadId(): void
@@ -113,7 +120,7 @@ final class MetricsCollectorTest extends TestCase
     {
         $collector = new RecordingMetricsCollector();
         $connection = $this->createMock(StreamConnection::class);
-        $connection->method('request')->willReturn(new \stdClass());
+        $connection->method('request')->willReturn(new stdClass());
         $connection->method('sendMessage')->willThrowException(new ConnectionException('write failed'));
         $producer = new Producer($connection, 'stream', 1, metricsCollector: $collector);
 
@@ -237,9 +244,9 @@ final class MetricsCollectorTest extends TestCase
     public function testOnlyALostSessionAndASuccessfulReconnectAreReported(): void
     {
         $collector = new RecordingMetricsCollector();
-        /** @var \Closure|null $reconnect */
+        /** @var Closure|null $reconnect */
         $reconnect = null;
-        /** @var \Closure|null $observer */
+        /** @var Closure|null $observer */
         $observer = null;
         $connects = 0;
         $streamConnection = $this->createMock(StreamConnection::class);
@@ -254,17 +261,17 @@ final class MetricsCollectorTest extends TestCase
         $streamConnection->method('readMessage')->willReturnOnConsecutiveCalls(...$responses);
         $streamConnection->method('getSocketTimeout')->willReturn(30.0);
         $streamConnection->method('setReconnectHandler')
-            ->willReturnCallback(function (\Closure $registered) use (&$reconnect): void {
+            ->willReturnCallback(function (Closure $registered) use (&$reconnect): void {
                 $reconnect = $registered;
             });
         $streamConnection->method('setConnectionLostObserver')
-            ->willReturnCallback(function (\Closure $registered) use (&$observer): void {
+            ->willReturnCallback(function (Closure $registered) use (&$observer): void {
                 $observer = $registered;
             });
         $streamConnection->method('connect')->willReturnCallback(function () use (&$connects, &$observer): void {
             if (++$connects === 1) {
                 // The socket of this attempt fails during its handshake.
-                self::assertInstanceOf(\Closure::class, $observer);
+                self::assertInstanceOf(Closure::class, $observer);
                 $observer('attempt socket failed');
                 throw new ConnectionException('broker is down');
             }
@@ -279,8 +286,8 @@ final class MetricsCollectorTest extends TestCase
             ),
         );
         $connection->setMetricsCollector($collector);
-        self::assertInstanceOf(\Closure::class, $observer);
-        self::assertInstanceOf(\Closure::class, $reconnect);
+        self::assertInstanceOf(Closure::class, $observer);
+        self::assertInstanceOf(Closure::class, $reconnect);
 
         $observer('socket gone');
         $reconnect();
@@ -295,8 +302,8 @@ final class MetricsCollectorTest extends TestCase
         $connection = $this->createConnection($this->connection(), $logger);
         $connection->setMetricsCollector(new RecordingMetricsCollector(true));
 
-        (new \ReflectionMethod($connection, 'notifyMetricsConnectionLost'))->invoke($connection, 'gone');
-        (new \ReflectionMethod($connection, 'notifyMetricsReconnected'))->invoke($connection);
+        (new ReflectionMethod($connection, 'notifyMetricsConnectionLost'))->invoke($connection, 'gone');
+        (new ReflectionMethod($connection, 'notifyMetricsReconnected'))->invoke($connection);
 
         self::assertSame([
             'error Metrics collector failed on connectionLost',
@@ -304,7 +311,7 @@ final class MetricsCollectorTest extends TestCase
         ], $logger->records);
     }
 
-    /** @return iterable<string, array{\Closure(Producer): void}> */
+    /** @return iterable<string, array{Closure(Producer): void}> */
     public static function sendPaths(): iterable
     {
         yield 'send' => [static fn(Producer $p) => $p->send('a')];
@@ -313,9 +320,9 @@ final class MetricsCollectorTest extends TestCase
         yield 'compressed' => [static fn(Producer $p) => $p->sendBatchCompressed(['a', 'b'])];
     }
 
-    /** @param \Closure(Producer): void $send */
+    /** @param Closure(Producer): void $send */
     #[DataProvider('sendPaths')]
-    public function testAPublishInsideMessagePublishedUsesTheNextIds(\Closure $send): void
+    public function testAPublishInsideMessagePublishedUsesTheNextIds(Closure $send): void
     {
         $collector = new RecordingMetricsCollector();
         $producer = $this->producer($collector);
@@ -465,9 +472,9 @@ final class MetricsCollectorTest extends TestCase
     public function testAReconnectFromALossHandlerIsReportedAfterTheLoss(): void
     {
         $unreported = true;
-        /** @var \Closure|null $reconnect */
+        /** @var Closure|null $reconnect */
         $reconnect = null;
-        /** @var \Closure|null $observer */
+        /** @var Closure|null $observer */
         $observer = null;
         $stream = $this->createMock(StreamConnection::class);
         $responses = [];
@@ -487,20 +494,20 @@ final class MetricsCollectorTest extends TestCase
             return $unreported;
         });
         $stream->method('setReconnectHandler')->willReturnCallback(
-            function (\Closure $registered) use (&$reconnect): void {
+            function (Closure $registered) use (&$reconnect): void {
                 $reconnect = $registered;
             }
         );
         $stream->method('setConnectionLostObserver')->willReturnCallback(
-            function (\Closure $registered) use (&$observer): void {
+            function (Closure $registered) use (&$observer): void {
                 $observer = $registered;
             }
         );
         $connection = Connection::create(streamConnection: $stream, reconnect: new ReconnectSettings());
         $collector = new RecordingMetricsCollector();
         $connection->setMetricsCollector($collector);
-        self::assertInstanceOf(\Closure::class, $reconnect);
-        self::assertInstanceOf(\Closure::class, $observer);
+        self::assertInstanceOf(Closure::class, $reconnect);
+        self::assertInstanceOf(Closure::class, $observer);
 
         $reconnect();
         self::assertSame([], $collector->events);
@@ -519,8 +526,8 @@ final class MetricsCollectorTest extends TestCase
         $connection->setMetricsCollector($collector);
 
         // What create() and a successful reconnect() do.
-        $lost = new \ReflectionMethod(Connection::class, 'notifyMetricsConnectionLost');
-        $reconnected = new \ReflectionMethod(Connection::class, 'notifyMetricsReconnected');
+        $lost = new ReflectionMethod(Connection::class, 'notifyMetricsConnectionLost');
+        $reconnected = new ReflectionMethod(Connection::class, 'notifyMetricsReconnected');
         $stream->setConnectionLostObserver(static function (string $reason) use ($connection, $lost): void {
             $lost->invoke($connection, $reason);
         });
@@ -530,8 +537,8 @@ final class MetricsCollectorTest extends TestCase
         $dial = static function () use ($stream, &$peers): void {
             $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
             self::assertNotFalse($pair);
-            (new \ReflectionProperty(StreamConnection::class, 'stream'))->setValue($stream, $pair[0]);
-            (new \ReflectionProperty(StreamConnection::class, 'connected'))->setValue($stream, true);
+            (new ReflectionProperty(StreamConnection::class, 'stream'))->setValue($stream, $pair[0]);
+            (new ReflectionProperty(StreamConnection::class, 'connected'))->setValue($stream, true);
             $peers[] = $pair[1];
         };
         $fail = static function () use ($stream, &$peers): void {
@@ -553,7 +560,7 @@ final class MetricsCollectorTest extends TestCase
             $fail
         ): void {
             // A redial that fails, then one that succeeds.
-            $dialing = new \ReflectionProperty(Connection::class, 'dialing');
+            $dialing = new ReflectionProperty(Connection::class, 'dialing');
             $dialing->setValue($connection, true);
             $dial();
             $fail();
@@ -604,27 +611,27 @@ final class MetricsCollectorTest extends TestCase
         $connection->method('request')->willReturnCallback(
             static fn(object $request): object => $request instanceof PartitionsRequestV1
                 ? new PartitionsResponseV1(['super-0'])
-                : new \stdClass()
+                : new stdClass()
         );
         $connection->method('sendMessage')->willReturnCallback(function (object $request): void {
-            if ($this->writeFailure instanceof \Throwable) {
+            if ($this->writeFailure instanceof Throwable) {
                 throw $this->writeFailure;
             }
             $this->sent->append($request);
         });
         $connection->method('registerPublisher')->willReturnCallback(
-            function (int $id, \Closure $onConfirm, \Closure $onError): void {
+            function (int $id, Closure $onConfirm, Closure $onError): void {
                 $this->confirms->add($onConfirm);
                 $this->errors->add($onError);
             }
         );
         $connection->method('registerConnectionLostHandler')->willReturnCallback(
-            function (int $id, \Closure $handler): void {
+            function (int $id, Closure $handler): void {
                 $this->losses->add($handler);
             }
         );
         $connection->method('registerSubscriber')->willReturnCallback(
-            function (int $id, \Closure $callback): void {
+            function (int $id, Closure $callback): void {
                 $this->deliveries->add($callback);
             }
         );
@@ -634,7 +641,7 @@ final class MetricsCollectorTest extends TestCase
 
     private function createConnection(StreamConnection $stream, ?AbstractLogger $logger = null): Connection
     {
-        $reflection = new \ReflectionClass(Connection::class);
+        $reflection = new ReflectionClass(Connection::class);
         $constructor = $reflection->getConstructor();
         self::assertNotNull($constructor);
         $connection = $reflection->newInstanceWithoutConstructor();

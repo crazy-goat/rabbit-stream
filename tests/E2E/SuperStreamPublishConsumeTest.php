@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class SuperStreamPublishConsumeTest extends E2ETestCase
 {
@@ -25,7 +26,7 @@ class SuperStreamPublishConsumeTest extends E2ETestCase
                 if ($this->superStreamName !== '') {
                     $this->connection->deleteSuperStream($this->superStreamName);
                 }
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
             $this->connection->close();

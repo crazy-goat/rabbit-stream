@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
 use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\VO\Secret;
+use SensitiveParameter;
 
 /**
  * The credentials of one Connection: what a handshake or a renewal authenticates with (#1157).
@@ -29,8 +31,8 @@ final class Credentials
     public function __construct(
         public readonly string $user,
         public readonly SaslMechanismEnum $mechanism,
-        #[\SensitiveParameter] string $password,
-        #[\SensitiveParameter] private readonly ?\Closure $provider = null,
+        #[SensitiveParameter] string $password,
+        #[SensitiveParameter] private readonly ?Closure $provider = null,
     ) {
         $this->password = new Secret($password);
     }
@@ -45,7 +47,7 @@ final class Credentials
         if ($this->candidate instanceof Secret) {
             return $this->candidate->reveal();
         }
-        if (!$this->provider instanceof \Closure) {
+        if (!$this->provider instanceof Closure) {
             return $this->password->reveal();
         }
 
@@ -58,7 +60,7 @@ final class Credentials
     }
 
     /** Make the next handshake use this password, until discard(). */
-    public function offer(#[\SensitiveParameter] string $password): void
+    public function offer(#[SensitiveParameter] string $password): void
     {
         $this->candidate = new Secret($password);
     }
@@ -69,7 +71,7 @@ final class Credentials
     }
 
     /** Store a password that the broker accepted. It ends an offer(). */
-    public function accept(#[\SensitiveParameter] string $password): void
+    public function accept(#[SensitiveParameter] string $password): void
     {
         $this->password = new Secret($password);
         $this->candidate = null;

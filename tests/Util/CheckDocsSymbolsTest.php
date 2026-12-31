@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\Util;
 
 use CrazyGoat\RabbitStream\Bin\DocsFenceChecker;
+use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;
+use CrazyGoat\RabbitStream\Request\DeleteSuperStreamRequestV1;
 use FilesystemIterator;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -152,7 +154,7 @@ class CheckDocsSymbolsTest extends TestCase
         $this->assertSame(1, $exit);
         $this->assertStringContainsString(
             'guide/example.md:4: unknown named argument superStream for '
-            . \CrazyGoat\RabbitStream\Request\DeleteSuperStreamRequestV1::class,
+            . DeleteSuperStreamRequestV1::class,
             $stderr
         );
     }
@@ -436,7 +438,7 @@ class CheckDocsSymbolsTest extends TestCase
                 "\$declare = new DeclarePublisherRequestV1(1, 'my-stream');",
             ],
             'guide/example.md:3: missing required argument $stream for '
-            . \CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1::class
+            . DeclarePublisherRequestV1::class
         );
     }
 

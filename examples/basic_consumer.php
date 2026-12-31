@@ -72,7 +72,7 @@ class BasicConsumerExample
                 'max-length-bytes' => '1000000000',
             ]);
             echo "  ✓ Stream created\n\n";
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             // Stream may already exist, which is fine
             echo "  ℹ Stream may already exist: {$e->getMessage()}\n\n";
         }
@@ -130,7 +130,7 @@ class BasicConsumerExample
                     }
                 }
             }
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ✗ Error: {$e->getMessage()}\n";
         }
 

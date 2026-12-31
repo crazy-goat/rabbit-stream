@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
@@ -42,11 +43,11 @@ use Throwable;
  */
 final class StreamPushDispatcher
 {
-    /** @var \Closure(string): void */
-    private readonly \Closure $sendFrame;
+    /** @var Closure(string): void */
+    private readonly Closure $sendFrame;
 
-    /** @var \Closure(string): ?Throwable */
-    private readonly \Closure $closeAfterFailure;
+    /** @var Closure(string): ?Throwable */
+    private readonly Closure $closeAfterFailure;
 
     /**
      * @param LoggerInterface $logger PSR-3 logger of the connection.
@@ -63,17 +64,17 @@ final class StreamPushDispatcher
         callable $sendFrame,
         callable $closeAfterFailure,
     ) {
-        $this->sendFrame = \Closure::fromCallable($sendFrame);
-        $this->closeAfterFailure = \Closure::fromCallable($closeAfterFailure);
+        $this->sendFrame = Closure::fromCallable($sendFrame);
+        $this->closeAfterFailure = Closure::fromCallable($closeAfterFailure);
     }
 
-    public function handleHeartbeat(ReadBuffer $frame, ?\Closure $heartbeatCallback): void
+    public function handleHeartbeat(ReadBuffer $frame, ?Closure $heartbeatCallback): void
     {
         HeartbeatRequestV1::fromStreamBuffer($frame);
         $heartbeat = new HeartbeatRequestV1();
         $content = $this->serializer->serialize($heartbeat);
         ($this->sendFrame)($content);
-        if ($heartbeatCallback instanceof \Closure) {
+        if ($heartbeatCallback instanceof Closure) {
             ($heartbeatCallback)();
         }
     }
@@ -249,7 +250,7 @@ final class StreamPushDispatcher
     public function handleMetadataUpdate(
         ReadBuffer $frame,
         array $metadataUpdateHandlers,
-        ?\Closure $metadataUpdateCallback
+        ?Closure $metadataUpdateCallback
     ): void {
         $update = MetadataUpdateResponseV1::fromStreamBuffer($frame);
         if (!$update instanceof MetadataUpdateResponseV1) {
@@ -261,7 +262,7 @@ final class StreamPushDispatcher
         ]);
         // Copy: a handler may (un)register handlers for this stream while we iterate.
         $callbacks = $metadataUpdateHandlers[$update->getStream()] ?? [];
-        if ($metadataUpdateCallback instanceof \Closure) {
+        if ($metadataUpdateCallback instanceof Closure) {
             $callbacks[] = $metadataUpdateCallback;
         }
         // A throwing handler does not stop the others. The first exception is
@@ -287,7 +288,7 @@ final class StreamPushDispatcher
     public function handleConsumerUpdate(
         ReadBuffer $frame,
         array $consumerUpdateHandlers,
-        ?\Closure $consumerUpdateCallback
+        ?Closure $consumerUpdateCallback
     ): void {
         $query = ConsumerUpdateResponseV1::fromStreamBuffer($frame);
         if (!$query instanceof ConsumerUpdateResponseV1) {
@@ -310,7 +311,7 @@ final class StreamPushDispatcher
                 if ($offsetSpec instanceof OffsetSpec) {
                     [$offsetType, $offset] = [$offsetSpec->getType(), $offsetSpec->getValue() ?? 0];
                 }
-            } elseif ($consumerUpdateCallback instanceof \Closure) {
+            } elseif ($consumerUpdateCallback instanceof Closure) {
                 [$offsetType, $offset] = $this->resolveGlobalConsumerUpdateReply(($consumerUpdateCallback)($query));
             }
 

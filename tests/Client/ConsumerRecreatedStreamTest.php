@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
@@ -20,6 +21,8 @@ use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
+use stdClass;
 
 /**
  * How a consumer picks its resume offset after a MetadataUpdate dropped the
@@ -39,8 +42,8 @@ class ConsumerRecreatedStreamTest extends TestCase
     /** @var list<int> Offsets stored by the consumer of consumerWithReplies(). */
     private array $storedOffsets = [];
     /** Runs while the first re-subscribe waits for its reply. */
-    private ?\Closure $duringResubscribe = null;
-    private ?\Closure $consumerUpdateHandler = null;
+    private ?Closure $duringResubscribe = null;
+    private ?Closure $consumerUpdateHandler = null;
 
     public function testResumeOffsetRestartsFromOriginalSpecWhenMetadataUpdateFindsTheStreamDeleted(): void
     {
@@ -83,7 +86,7 @@ class ConsumerRecreatedStreamTest extends TestCase
     {
         $this->assertResumeOffsetWithProbe(
             104,
-            static fn(): object => new \stdClass(),
+            static fn(): object => new stdClass(),
             109,
             OffsetSpec::offset(105)
         );
@@ -123,35 +126,35 @@ class ConsumerRecreatedStreamTest extends TestCase
                     if (count($subscribes) === 2) {
                         throw new ProtocolException('gone', responseCode: ResponseCodeEnum::STREAM_NOT_EXIST);
                     }
-                    return new \stdClass();
+                    return new stdClass();
                 }
                 if ($request instanceof StreamStatsRequestV1) {
                     // The probe sees the stream before the delete reaches it, so the
                     // only evidence of the recreate is the STREAM_NOT_EXIST answer.
                     return new StreamStatsResponseV1([new Statistic('committed_offset', 109)]);
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
         $this->assertIsCallable($metadataHandler);
         $metadataHandler();
 
         $this->assertFalse($consumer->resubscribeIfLost(), 'The re-subscribe must be retried after STREAM_NOT_EXIST');
-        $subscription = (new \ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
+        $subscription = (new ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
         $this->assertInstanceOf(ConsumerSubscription::class, $subscription);
-        (new \ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
+        (new ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
         $this->assertTrue($consumer->resubscribeIfLost());
 
         $this->assertCount(3, $subscribes);
-        $firstAttempt = (new \ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
+        $firstAttempt = (new ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
         $this->assertInstanceOf(OffsetSpec::class, $firstAttempt);
         $this->assertSame(OffsetSpec::TYPE_OFFSET, $firstAttempt->getType());
         $this->assertSame(105, $firstAttempt->getValue());
 
-        $secondAttempt = (new \ReflectionProperty($subscribes[2], 'offsetSpec'))->getValue($subscribes[2]);
+        $secondAttempt = (new ReflectionProperty($subscribes[2], 'offsetSpec'))->getValue($subscribes[2]);
         $this->assertInstanceOf(OffsetSpec::class, $secondAttempt);
         $this->assertSame(OffsetSpec::TYPE_FIRST, $secondAttempt->getType());
     }
@@ -180,12 +183,12 @@ class ConsumerRecreatedStreamTest extends TestCase
                         responseCode: ResponseCodeEnum::STREAM_NOT_AVAILABLE
                     );
                 }
-                return new \stdClass();
+                return new stdClass();
             });
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
         $this->assertIsCallable($metadataHandler);
 
         // The second frame is dispatched while the subscription is already lost
@@ -415,7 +418,7 @@ class ConsumerRecreatedStreamTest extends TestCase
             options: ['name' => 'app', 'autoCommit' => 1000, 'singleActiveConsumer' => true]
         );
         $this->duringResubscribe = function (): void {
-            $this->assertInstanceOf(\Closure::class, $this->consumerUpdateHandler);
+            $this->assertInstanceOf(Closure::class, $this->consumerUpdateHandler);
             ($this->consumerUpdateHandler)(new ConsumerUpdateResponseV1(1, false));
         };
         $metadataHandler();
@@ -662,7 +665,7 @@ class ConsumerRecreatedStreamTest extends TestCase
             );
         $connection->method('registerConsumerUpdateHandler')
             ->willReturnCallback(function (int $id, callable $handler): void {
-                $this->consumerUpdateHandler = \Closure::fromCallable($handler);
+                $this->consumerUpdateHandler = Closure::fromCallable($handler);
             });
         $connection->method('isConnected')->willReturn(true);
         $connection->method('sendMessage')->willReturnCallback(function (object $request): void {
@@ -690,10 +693,10 @@ class ConsumerRecreatedStreamTest extends TestCase
                     return new QueryOffsetResponseV1();
                 }
                 if ($request instanceof SubscribeRequestV1) {
-                    $offsetSpec = (new \ReflectionProperty($request, 'offsetSpec'))->getValue($request);
+                    $offsetSpec = (new ReflectionProperty($request, 'offsetSpec'))->getValue($request);
                     $this->assertInstanceOf(OffsetSpec::class, $offsetSpec);
                     $this->subscribedOffsets[] = $offsetSpec;
-                    if ($subscribed && $this->duringResubscribe instanceof \Closure) {
+                    if ($subscribed && $this->duringResubscribe instanceof Closure) {
                         $callback = $this->duringResubscribe;
                         $this->duringResubscribe = null;
                         $callback();
@@ -704,7 +707,7 @@ class ConsumerRecreatedStreamTest extends TestCase
                         throw new ProtocolException('rejected', responseCode: $error);
                     }
                 }
-                return new \stdClass();
+                return new stdClass();
             }
         );
 
@@ -719,16 +722,16 @@ class ConsumerRecreatedStreamTest extends TestCase
 
     private function setProgress(Consumer $consumer, int $lastOffset): void
     {
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
-        (new \ReflectionProperty($consumer, 'messagesProcessed'))->setValue($consumer, 1);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'messagesProcessed'))->setValue($consumer, 1);
     }
 
     /** Make the next re-subscribe attempt due now instead of after the back-off. */
     private function retryNow(Consumer $consumer): void
     {
         $subscription = $this->subscriptionOf($consumer);
-        (new \ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
+        (new ReflectionProperty($subscription, 'nextResubscribeAt'))->setValue($subscription, 0.0);
     }
 
     private function nextResubscribeAt(Consumer $consumer): float
@@ -738,7 +741,7 @@ class ConsumerRecreatedStreamTest extends TestCase
 
     private function subscriptionOf(Consumer $consumer): ConsumerSubscription
     {
-        $subscription = (new \ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
+        $subscription = (new ReflectionProperty($consumer, 'subscription'))->getValue($consumer);
         $this->assertInstanceOf(ConsumerSubscription::class, $subscription);
         return $subscription;
     }
@@ -779,7 +782,7 @@ class ConsumerRecreatedStreamTest extends TestCase
                 ): object {
                     if ($request instanceof SubscribeRequestV1) {
                         $subscribes[] = $request;
-                        return new \stdClass();
+                        return new stdClass();
                     }
                     if ($request instanceof StreamStatsRequestV1) {
                         if (!$probeAnswered) {
@@ -788,20 +791,20 @@ class ConsumerRecreatedStreamTest extends TestCase
                         }
                         return new StreamStatsResponseV1([new Statistic('committed_offset', $committedOffset)]);
                     }
-                    return new \stdClass();
+                    return new stdClass();
                 }
             );
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
-        (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
-        (new \ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
+        (new ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, $lastOffset);
+        (new ReflectionProperty($consumer, 'hasProcessedMessage'))->setValue($consumer, true);
 
         $this->assertIsCallable($metadataHandler);
         $metadataHandler();
         $this->assertTrue($consumer->resubscribeIfLost());
 
         $this->assertCount(2, $subscribes);
-        $resumedSpec = (new \ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
+        $resumedSpec = (new ReflectionProperty($subscribes[1], 'offsetSpec'))->getValue($subscribes[1]);
         $this->assertInstanceOf(OffsetSpec::class, $resumedSpec);
         $this->assertSame($expected->getType(), $resumedSpec->getType());
         $this->assertSame($expected->getValue(), $resumedSpec->getValue());

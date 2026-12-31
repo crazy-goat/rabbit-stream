@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
@@ -36,19 +37,19 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param list<string> $partitions Partition stream names.
      * @param array<string, ConsumerInterface> $consumers Partition stream name => Consumer.
-     * @param \Closure(float): int $readLoop Runs exactly one bounded readLoop() pass
+     * @param Closure(float): int $readLoop Runs exactly one bounded readLoop() pass
      *                                        on the underlying connection.
-     * @param (\Closure(): list<string>)|null $partitionsResolver re-resolves the partition
+     * @param (Closure(): list<string>)|null $partitionsResolver re-resolves the partition
      *        list after a reconnect; null keeps the initial list forever
-     * @param (\Closure(string): ConsumerInterface)|null $consumerFactory creates the
+     * @param (Closure(string): ConsumerInterface)|null $consumerFactory creates the
      *        consumer for a partition that appears during a refresh
      */
     public function __construct(
         private array $partitions,
         private array $consumers,
-        private readonly \Closure $readLoop,
-        private readonly ?\Closure $partitionsResolver = null,
-        private readonly ?\Closure $consumerFactory = null,
+        private readonly Closure $readLoop,
+        private readonly ?Closure $partitionsResolver = null,
+        private readonly ?Closure $consumerFactory = null,
     ) {
     }
 
@@ -81,7 +82,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      */
     public function refreshPartitions(): void
     {
-        if ($this->partitionsResolver instanceof \Closure && $this->consumerFactory instanceof \Closure) {
+        if ($this->partitionsResolver instanceof Closure && $this->consumerFactory instanceof Closure) {
             $newPartitions = ($this->partitionsResolver)();
             foreach ($this->consumers as $partition => $consumer) {
                 if (!in_array($partition, $newPartitions, true)) {

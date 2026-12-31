@@ -14,6 +14,7 @@ use CrazyGoat\RabbitStream\Response\DeclarePublisherResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryPublisherSequenceResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
+use Exception;
 
 class QueryPublisherSequenceTest extends E2ETestCase
 {
@@ -30,7 +31,7 @@ class QueryPublisherSequenceTest extends E2ETestCase
                 $this->connection->sendMessage(new DeleteStreamRequestV1($this->streamName));
                 $this->connection->readMessage();
             }
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore cleanup errors — stream may already be deleted
         } finally {
             $this->connection->close();

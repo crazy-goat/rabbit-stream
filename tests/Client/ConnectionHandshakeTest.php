@@ -37,6 +37,8 @@ use CrazyGoat\RabbitStream\VO\KeyValue;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use ReflectionMethod;
+use RuntimeException;
+use Throwable;
 
 class ConnectionHandshakeTest extends TestCase
 {
@@ -834,7 +836,7 @@ class ConnectionHandshakeTest extends TestCase
             ->willReturnCallback(function () use (&$queue, &$events): object {
                 $response = array_shift($queue);
                 if ($response === null) {
-                    throw new \RuntimeException('readMessage() called more times than canned responses');
+                    throw new RuntimeException('readMessage() called more times than canned responses');
                 }
                 $events[] = ['readMessage', $response::class];
                 return $response;
@@ -1150,7 +1152,7 @@ class ConnectionHandshakeTest extends TestCase
     }
 
     /**
-     * @return array<string, array{\Throwable}>
+     * @return array<string, array{Throwable}>
      */
     public static function commandVersionFallbackFailures(): array
     {
@@ -1169,7 +1171,7 @@ class ConnectionHandshakeTest extends TestCase
      *
      * @dataProvider commandVersionFallbackFailures
      */
-    public function testCreateFallsBackToV1WhenCommandVersionExchangeFails(\Throwable $failure): void
+    public function testCreateFallsBackToV1WhenCommandVersionExchangeFails(Throwable $failure): void
     {
         $streamConnection = $this->createMock(StreamConnection::class);
         $streamConnection->method('request')
@@ -1191,7 +1193,7 @@ class ConnectionHandshakeTest extends TestCase
                     3 => new SaslAuthenticateResponseV1(),
                     4 => new TuneRequestV1(131072, 60),
                     5 => new OpenResponseV1(),
-                    default => throw new \RuntimeException('readMessage() called more times than expected'),
+                    default => throw new RuntimeException('readMessage() called more times than expected'),
                 };
             });
         $streamConnection->method('sendMessage');
@@ -1369,7 +1371,7 @@ class ConnectionHandshakeTest extends TestCase
                     3 => new SaslAuthenticateResponseV1(),
                     4 => new TuneRequestV1(131072, 60),
                     5 => new OpenResponseV1(),
-                    default => throw new \RuntimeException('readMessage() called more times than expected'),
+                    default => throw new RuntimeException('readMessage() called more times than expected'),
                 };
             });
         $streamConnection->method('setMaxFrameSize');
@@ -1499,7 +1501,7 @@ class ConnectionHandshakeTest extends TestCase
      */
     public function testClientCommandVersionsAdvertisesOnlyImplementedMultiVersionCommands(): void
     {
-        $method = new \ReflectionMethod(HandshakeNegotiation::class, 'clientCommandVersions');
+        $method = new ReflectionMethod(HandshakeNegotiation::class, 'clientCommandVersions');
         /** @var list<CommandVersion> $ranges */
         $ranges = $method->invoke(null);
 

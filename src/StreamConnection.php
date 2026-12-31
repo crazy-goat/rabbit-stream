@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream;
 
+use Closure;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Contract\CorrelationInterface;
@@ -31,9 +32,11 @@ use CrazyGoat\RabbitStream\VO\TlsConfig;
 use Error;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use SensitiveParameter;
 use Throwable;
 use TypeError;
 use ValueError;
+use WeakReference;
 
 class StreamConnection
 {
@@ -110,8 +113,8 @@ class StreamConnection
     private array $pendingResponses = [];
     private bool $running = false;
     private bool $stopRequested = false;
-    /** @var \WeakReference<Throwable>|null The latest exception of a server-push handler. */
-    private ?\WeakReference $handlerFailure = null;
+    /** @var WeakReference<Throwable>|null The latest exception of a server-push handler. */
+    private ?WeakReference $handlerFailure = null;
     private readonly bool $debugLogging;
 
     /** @var array<int, array{onConfirm: callable, onError: callable}> */
@@ -138,9 +141,9 @@ class StreamConnection
      * @var array<string, array<string, callable>>
      */
     private array $metadataUpdateHandlers = [];
-    private ?\Closure $metadataUpdateCallback = null;
-    private ?\Closure $heartbeatCallback = null;
-    private ?\Closure $consumerUpdateCallback = null;
+    private ?Closure $metadataUpdateCallback = null;
+    private ?Closure $heartbeatCallback = null;
+    private ?Closure $consumerUpdateCallback = null;
 
     /** Server-push handlers moved to {@see StreamPushDispatcher} (#917 stage 7); registries stay here. */
     private readonly StreamPushDispatcher $pushDispatcher;
@@ -148,7 +151,7 @@ class StreamConnection
      * Opt-in reconnect hook registered by \CrazyGoat\RabbitStream\Client\Connection
      * ({@see setReconnectHandler()}); null keeps the socket single-use.
      */
-    private ?\Closure $reconnectHandler = null;
+    private ?Closure $reconnectHandler = null;
 
     /**
      * Keyed by protocol key for O(1) isset() lookup instead of in_array()'s
@@ -348,7 +351,7 @@ class StreamConnection
      */
     private array $inFlightCorrelationIds = [];
 
-    /** @var array<int, \Closure(object): void> Told when the reply of an in-flight request is read. */
+    /** @var array<int, Closure(object): void> Told when the reply of an in-flight request is read. */
     private array $responseListeners = [];
 
     /**
@@ -381,7 +384,7 @@ class StreamConnection
         private readonly LoggerInterface $logger = new NullLogger(),
         private readonly BinarySerializerInterface $serializer = new PhpBinarySerializer(),
         float $socketTimeout = self::DEFAULT_SOCKET_TIMEOUT,
-        #[\SensitiveParameter] private readonly ?TlsConfig $tls = null,
+        #[SensitiveParameter] private readonly ?TlsConfig $tls = null,
     ) {
         $this->setSocketTimeout($socketTimeout);
         // Resolve once at construction so the frame metadata path is skipped
@@ -390,14 +393,14 @@ class StreamConnection
         // WeakReference: the dispatcher's callables must not keep this
         // connection alive in a cycle, or __destruct would be deferred to
         // the garbage collector instead of running at unset().
-        $weakThis = \WeakReference::create($this);
+        $weakThis = WeakReference::create($this);
         $this->pushDispatcher = new StreamPushDispatcher(
             $this->logger,
             $this->serializer,
             static function (string $content) use ($weakThis): void {
                 $weakThis->get()?->sendWrappedFrame($content);
             },
-            static fn(string $reason): ?\Throwable => $weakThis->get()?->closeAfterFailure($reason),
+            static fn(string $reason): ?Throwable => $weakThis->get()?->closeAfterFailure($reason),
         );
     }
 
@@ -511,7 +514,7 @@ class StreamConnection
         if ($this->stream !== null && is_resource($this->stream)) {
             try {
                 fclose($this->stream);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Stream may already be closed, ignore
             }
         }
@@ -596,7 +599,7 @@ class StreamConnection
      */
     public function setReconnectHandler(?callable $handler): void
     {
-        $this->reconnectHandler = $handler === null ? null : \Closure::fromCallable($handler);
+        $this->reconnectHandler = $handler === null ? null : Closure::fromCallable($handler);
     }
 
     /**
@@ -606,7 +609,7 @@ class StreamConnection
      */
     public function isReconnectEnabled(): bool
     {
-        return $this->reconnectHandler instanceof \Closure;
+        return $this->reconnectHandler instanceof Closure;
     }
 
     /**
@@ -629,7 +632,7 @@ class StreamConnection
      */
     public function ensureConnected(): void
     {
-        if (!$this->reconnectHandler instanceof \Closure || $this->isConnected()) {
+        if (!$this->reconnectHandler instanceof Closure || $this->isConnected()) {
             return;
         }
         // The broker closed this session on purpose; reconnect would hide that.
@@ -1172,7 +1175,7 @@ class StreamConnection
      */
     public function onMetadataUpdate(callable $callback): void
     {
-        $this->metadataUpdateCallback = \Closure::fromCallable($callback);
+        $this->metadataUpdateCallback = Closure::fromCallable($callback);
     }
 
     /**
@@ -1212,7 +1215,7 @@ class StreamConnection
      */
     public function onHeartbeat(?callable $callback = null): void
     {
-        $this->heartbeatCallback = $callback !== null ? \Closure::fromCallable($callback) : null;
+        $this->heartbeatCallback = $callback !== null ? Closure::fromCallable($callback) : null;
     }
 
     /**
@@ -1230,7 +1233,7 @@ class StreamConnection
      */
     public function onConsumerUpdate(callable $callback): void
     {
-        $this->consumerUpdateCallback = \Closure::fromCallable($callback);
+        $this->consumerUpdateCallback = Closure::fromCallable($callback);
     }
 
     /**
@@ -1257,7 +1260,7 @@ class StreamConnection
      * @throws TimeoutException         If the write times out; a polled TLS connection throws
      *                                  ConnectionException instead, see {@see sendFrame()}
      */
-    public function sendMessage(#[\SensitiveParameter] object $request, ?float $timeout = null): void
+    public function sendMessage(#[SensitiveParameter] object $request, ?float $timeout = null): void
     {
         $this->ensureConnected();
         if ($request instanceof CorrelationInterface) {
@@ -1305,7 +1308,7 @@ class StreamConnection
      *                                  TLS connection (a descriptor at or above FD_SETSIZE) both
      *                                  cases close the connection and throw ConnectionException
      */
-    public function sendFrame(#[\SensitiveParameter] string $frame, ?float $timeout = null): int
+    public function sendFrame(#[SensitiveParameter] string $frame, ?float $timeout = null): int
     {
         if ($this->outgoingMaxFrameSize > 0) {
             // $frame includes the 4-byte length prefix added by wrapFrame(); the
@@ -1393,7 +1396,7 @@ class StreamConnection
      * @throws TimeoutException    If nothing at all could be written before the deadline expired, and
      *                             the connection is not a polled TLS one with a pending record
      */
-    private function writeAll(#[\SensitiveParameter] string $frame, ?float $readyTimeout = null): int
+    private function writeAll(#[SensitiveParameter] string $frame, ?float $readyTimeout = null): int
     {
         $stream = $this->requireStream();
 
@@ -1566,7 +1569,7 @@ class StreamConnection
         $correlationId = $request->getCorrelationId();
         $this->inFlightCorrelationIds[$correlationId] = true;
         $listener = ResponseListeners::of($request);
-        if ($listener instanceof \Closure) {
+        if ($listener instanceof Closure) {
             $this->responseListeners[$correlationId] = $listener;
         }
 
@@ -1781,7 +1784,7 @@ class StreamConnection
                 $this->lastWriteAt,
                 $this->lastReadAt
             ));
-            if (!$frame instanceof \CrazyGoat\RabbitStream\Buffer\ReadBuffer) {
+            if (!$frame instanceof ReadBuffer) {
                 $this->maintainHeartbeat();
                 if ($timeout <= 0 || ($deadline !== null && microtime(true) >= $deadline)) {
                     throw new TimeoutException("Read timeout");
@@ -1795,7 +1798,7 @@ class StreamConnection
                 try {
                     $this->dispatchServerPush($frame);
                 } catch (Throwable $exception) {
-                    $this->handlerFailure = \WeakReference::create($exception);
+                    $this->handlerFailure = WeakReference::create($exception);
                     // The caller gets this exception, not the reply it waits for.
                     // Drop that reply when it arrives, as for a timed-out request.
                     if ($expectedCorrelationId !== null) {
@@ -2081,7 +2084,7 @@ class StreamConnection
                 // stream_select() already confirmed the stream is readable above;
                 // avoid a second, redundant select per frame (see readFrameNoWait()).
                 $frame = $this->readFrameNoWait();
-                if (!$frame instanceof \CrazyGoat\RabbitStream\Buffer\ReadBuffer) {
+                if (!$frame instanceof ReadBuffer) {
                     continue;
                 }
 
@@ -2188,12 +2191,12 @@ class StreamConnection
         );
     }
 
-    private function sendWrappedFrame(#[\SensitiveParameter] string $content): void
+    private function sendWrappedFrame(#[SensitiveParameter] string $content): void
     {
         $this->sendFrame($this->wrapFrame($content));
     }
 
-    private function wrapFrame(#[\SensitiveParameter] string $content): string
+    private function wrapFrame(#[SensitiveParameter] string $content): string
     {
         // Direct pack()+concat instead of a WriteBuffer object: this runs once
         // per outgoing message (and once per heartbeat/close-response reply).
@@ -2379,7 +2382,7 @@ class StreamConnection
      *                          4-byte length prefix, in readFrame it does not
      * @param int    $keyOffset Byte offset of the uint16 command key within $frame
      */
-    private function debugFrame(string $prefix, #[\SensitiveParameter] string $frame, int $keyOffset): void
+    private function debugFrame(string $prefix, #[SensitiveParameter] string $frame, int $keyOffset): void
     {
         if (!$this->debugLogging) {
             return;
