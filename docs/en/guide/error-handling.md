@@ -184,9 +184,12 @@ try {
 
 #### AuthenticationException
 
-Specialized `ProtocolException` thrown when the broker's SASL handshake does
-not advertise `PLAIN`, the only mechanism this client implements. The client
-aborts before sending credentials:
+Specialized `ProtocolException` thrown in two cases. `Connection::renewCredentials()`
+throws it when the broker rejects the new password: `getResponseCode()` returns the
+code and the socket is closed, see [Renew Credentials](security-and-tls.md#renew-credentials-oauth-2).
+`Connection::create()` throws it when the broker's SASL handshake does not advertise
+the selected mechanism (`PLAIN` by default). The client then aborts before sending
+credentials:
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
@@ -206,7 +209,7 @@ try {
 }
 ```
 
-Wrong credentials are **not** this exception. The broker answers a bad SASL
+Wrong credentials at `create()` are **not** this exception. The broker answers a bad SASL
 authenticate with `AUTHENTICATION_FAILURE`, which surfaces as a
 `ProtocolException` carrying that `ResponseCodeEnum` — catch it explicitly to
 tell "bad password" apart from "the server cannot authenticate us at all":

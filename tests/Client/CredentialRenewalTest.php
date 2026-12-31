@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Enum\SaslMechanismEnum;
 use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
@@ -43,6 +44,13 @@ final class CredentialRenewalTest extends TestCase
     private int $closes = 0;
 
     private ?string $brokerVersion = '4.1.0';
+
+    private bool $thrownByHandler = false;
+
+    private ?ProtocolException $handshakeFailure = null;
+
+    /** Stands for an application callback that runs at the end of a reconnect. */
+    private ?\Closure $afterReconnect = null;
 
     public function testRenewalSendsPlainWithTheOriginalUsername(): void
     {
@@ -326,6 +334,143 @@ final class CredentialRenewalTest extends TestCase
         }
     }
 
+    public function testNestedRenewalWinsOverTheOuterOne(): void
+    {
+        $connection = $this->connect(password: 'first', reconnect: true);
+        $outer = null;
+        $this->reply = function (SaslAuthenticateRequestV1 $request) use (&$outer, &$connection): object {
+            if (!$outer instanceof \CrazyGoat\RabbitStream\Request\SaslAuthenticateRequestV1) {
+                $outer = $request;
+                // A push handler that runs while the outer call waits.
+                $connection->renewCredentials('inner');
+
+                return new SaslAuthenticateResponseV1();
+            }
+            // The wire order: the outer OK is read before the inner one.
+            $this->ok($outer);
+
+            return $this->ok($request);
+        };
+
+        $connection->renewCredentials('outer');
+        $this->reconnect();
+
+        self::assertSame("\0guest\0inner", $this->sent[3]);
+    }
+
+    public function testRenewalByACallbackOfTheReconnectWins(): void
+    {
+        $connection = $this->connect(password: 'first', reconnect: true);
+        $this->connected = false;
+        $this->afterReconnect = function () use (&$connection): void {
+            $connection->renewCredentials('newest');
+            // Lost again while the outer call is still reconnecting.
+            $this->reconnect();
+        };
+
+        $connection->renewCredentials('second');
+
+        self::assertSame(
+            ["\0guest\0first", "\0guest\0second", "\0guest\0newest", "\0guest\0newest"],
+            $this->sent
+        );
+    }
+
+    public function testRenewalByReconnectStoresThePasswordEvenIfACallbackThrows(): void
+    {
+        $connection = $this->connect(password: 'first', reconnect: true);
+        $this->connected = false;
+        $this->afterReconnect = static function (): never {
+            throw new \LogicException('callback failed');
+        };
+
+        try {
+            $connection->renewCredentials('second');
+            self::fail('Expected the callback exception');
+        } catch (\LogicException) {
+        }
+        $this->reconnect();
+
+        self::assertSame("\0guest\0second", $this->sent[2]);
+    }
+
+    public function testRejectedRenewalByReconnectStoresNothing(): void
+    {
+        $connection = $this->connect(password: 'first', reconnect: true);
+        $this->connected = false;
+        $this->handshakeFailure = new ProtocolException(
+            'Unexpected response code: 0x0008',
+            responseCode: ResponseCodeEnum::AUTHENTICATION_FAILURE
+        );
+
+        try {
+            $connection->renewCredentials('wrong');
+            self::fail('Expected AuthenticationException');
+        } catch (AuthenticationException $exception) {
+            self::assertSame(ResponseCodeEnum::AUTHENTICATION_FAILURE, $exception->getResponseCode());
+        }
+        $this->reconnect();
+
+        self::assertSame("\0guest\0first", $this->sent[2]);
+    }
+
+    public function testOtherProtocolFailureOfARenewalByReconnectIsNotWrapped(): void
+    {
+        $connection = $this->connect(reconnect: true);
+        $this->connected = false;
+        $this->handshakeFailure = $failure = new ProtocolException(
+            'No access to the virtual host',
+            responseCode: ResponseCodeEnum::VIRTUAL_HOST_ACCESS_FAILURE
+        );
+
+        $this->expectExceptionObject($failure);
+        $connection->renewCredentials('second');
+    }
+
+    public function testUnreadableReplyClosesTheSocket(): void
+    {
+        $connection = $this->connect();
+        $this->reply = static function (SaslAuthenticateRequestV1 $request): never {
+            $failure = new DeserializationException('broken reply');
+            (ResponseListeners::of($request) ?? self::fail('No listener'))($failure);
+
+            throw $failure;
+        };
+
+        try {
+            $connection->renewCredentials('second');
+            self::fail('Expected DeserializationException');
+        } catch (DeserializationException) {
+        }
+        self::assertSame(1, $this->closes);
+    }
+
+    #[DataProvider('lostReplies')]
+    public function testHandlerExceptionOfAnyClassLeavesTheConnectionOpen(ConnectionException $failure): void
+    {
+        $connection = $this->connect();
+        $this->thrownByHandler = true;
+        $this->reply = static function () use ($failure): never {
+            throw $failure;
+        };
+
+        try {
+            $connection->renewCredentials('second');
+            self::fail('Expected the handler exception');
+        } catch (ConnectionException $exception) {
+            self::assertSame($failure, $exception);
+        }
+        self::assertSame(0, $this->closes);
+    }
+
+    private function ok(SaslAuthenticateRequestV1 $request): SaslAuthenticateResponseV1
+    {
+        $response = new SaslAuthenticateResponseV1();
+        (ResponseListeners::of($request) ?? self::fail('No listener'))($response);
+
+        return $response;
+    }
+
     private function reconnect(): void
     {
         self::assertNotNull($this->reconnectHandler);
@@ -352,6 +497,14 @@ final class CredentialRenewalTest extends TestCase
             new OpenResponseV1(),
         ];
         $stream->method('readMessage')->willReturnCallback(function () use (&$step, $handshake): object {
+            if ($step % 5 === 2 && $this->handshakeFailure instanceof ProtocolException) {
+                $failure = $this->handshakeFailure;
+                $this->handshakeFailure = null;
+                $step = 0;
+
+                throw $failure;
+            }
+
             return $handshake()[$step++ % 5];
         });
         $stream->method('sendMessage')->willReturnCallback(function (object $request): void {
@@ -365,16 +518,23 @@ final class CredentialRenewalTest extends TestCase
             }
             $this->sent[] = $this->saslResponse($request);
 
-            return $this->reply instanceof \Closure
-                ? ($this->reply)($request, $timeout)
-                : new SaslAuthenticateResponseV1();
+            if ($this->reply instanceof \Closure) {
+                return ($this->reply)($request, $timeout);
+            }
+
+            return $this->ok($request);
         });
+        $stream->method('closeAsFailed')->willReturnCallback(function (): void {
+            $this->closes++;
+        });
+        $stream->method('wasThrownByHandler')->willReturnCallback(fn (): bool => $this->thrownByHandler);
         $stream->method('getSocketTimeout')->willReturn(30.0);
         $stream->method('isConnected')->willReturnCallback(fn (): bool => $this->connected);
         $stream->method('isReconnectEnabled')->willReturn($reconnect);
         $stream->method('ensureConnected')->willReturnCallback(function (): void {
             $this->reconnect();
             $this->connected = true;
+            ($this->afterReconnect ?? static fn (): null => null)();
         });
         $stream->method('close')->willReturnCallback(function (): void {
             $this->closes++;

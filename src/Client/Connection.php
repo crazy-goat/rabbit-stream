@@ -509,6 +509,9 @@ class Connection implements ConnectionInterface
         if (!$authResponse instanceof SaslAuthenticateResponseV1) {
             throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $authResponse);
         }
+        // Stored as soon as the OK is read, so that a renewal made later (for example by a
+        // callback of this reconnect) is not overwritten with this older password (#1157).
+        $credentials->accept($password);
 
         // 4. Tune (server sends TuneRequestV1)
         $tune = $streamConnection->readMessage(self::handshakeReadTimeout($deadline));
@@ -1026,18 +1029,21 @@ class Connection implements ConnectionInterface
      * reconnects with the new password.
      *
      * A rejected password closes the socket. So do a timeout and a transport failure,
-     * because the broker's verdict is then unknown. With ReconnectSettings the next
-     * operation reconnects with the last accepted password, or asks the provider; a
-     * rejection there is not retried. An exception thrown by a server-push handler that
-     * runs during this call propagates and leaves the connection open; the new password
-     * is stored only if the broker's OK was already read.
+     * because the broker's verdict is then unknown. The connection counts as failed, not
+     * as closed by the application: the metrics collector gets connectionLost(). With
+     * ReconnectSettings the next operation reconnects with the last accepted password, or
+     * asks the provider; a rejection there is not retried. An exception thrown by a
+     * server-push handler that runs during this call, of any class, propagates and leaves
+     * the connection open; the new password is stored only if the broker accepts it and
+     * its reply is read by this or by a nested call.
      *
      * Permissions that the new token no longer grants are not reported here: they show
      * up at the publisher or consumer. A broker in a disk alarm cannot renew.
      *
      * @param string $password New password or token.
      * @param float $timeout Seconds to wait for the reply (> 0). The broker reports a
-     *                                 rejected password only after about 3 seconds.
+     *                                 rejected password only after about 3 seconds. Not used
+     *                                 when the method reconnects: ReconnectSettings limit that.
      * @throws AuthenticationException If the broker rejects the password; getResponseCode()
      *                                 returns the broker's code.
      * @throws InvalidArgumentException If $password is empty, $timeout is not greater than 0,
@@ -1087,10 +1093,14 @@ class Connection implements ConnectionInterface
         }
 
         $request = new SaslAuthenticateRequestV1($mechanism->value, $credentials->user, $password);
-        // Store the password when the OK is read, even if a handler throws later in this call.
+        // Stored when the OK is read, not when request() returns: replies arrive in the order
+        // of the requests, so a renewal made by a handler during this call stays the last one.
         $verdict = null;
-        ResponseListeners::listen($request, function (object $result) use (&$verdict): void {
+        ResponseListeners::listen($request, function (object $result) use (&$verdict, $credentials, $password): void {
             $verdict = $result;
+            if ($result instanceof SaslAuthenticateResponseV1) {
+                $credentials->accept($password);
+            }
         });
 
         try {
@@ -1099,20 +1109,22 @@ class Connection implements ConnectionInterface
                 throw UnexpectedResponseException::create(SaslAuthenticateResponseV1::class, $response);
             }
         } catch (\Throwable $exception) {
-            if ($verdict instanceof SaslAuthenticateResponseV1) {
-                $credentials->accept($password);
-            } elseif ($verdict instanceof ProtocolException) {
-                $this->closeAfterFailedRenewal();
+            if ($verdict instanceof ProtocolException) {
+                $this->streamConnection->closeAsFailed('The broker rejected the new credentials');
                 throw self::renewalRejected($verdict);
-            } elseif ($exception instanceof ConnectionException || $verdict instanceof DeserializationException) {
-                // ConnectionException includes TimeoutException: the verdict is unknown.
-                $this->closeAfterFailedRenewal();
+            }
+            // ConnectionException includes TimeoutException: the verdict is unknown. One that
+            // a handler of the application threw says nothing about this connection.
+            if (
+                $verdict instanceof DeserializationException
+                || ($exception instanceof ConnectionException
+                    && !$this->streamConnection->wasThrownByHandler($exception))
+            ) {
+                $this->streamConnection->closeAsFailed('Credential renewal failed');
             }
 
             throw $exception;
         }
-
-        $credentials->accept($password);
     }
 
     /** Renew on a lost connection: the handshake of the reconnect authenticates with the new password. */
@@ -1137,10 +1149,6 @@ class Connection implements ConnectionInterface
         } finally {
             $credentials->discard();
         }
-
-        if ($this->streamConnection->isConnected()) {
-            $credentials->accept($password);
-        }
     }
 
     private static function renewalRejected(ProtocolException $reply): AuthenticationException
@@ -1151,18 +1159,6 @@ class Connection implements ConnectionInterface
             $reply,
             $reply->getResponseCode()
         );
-    }
-
-    private function closeAfterFailedRenewal(): void
-    {
-        try {
-            $this->streamConnection->close();
-        } catch (\Throwable $exception) {
-            // The renewal failure is what the caller must get.
-            $this->logger->warning('Failed to close the socket after a failed credential renewal', [
-                'exception' => $exception,
-            ]);
-        }
     }
 
     /**

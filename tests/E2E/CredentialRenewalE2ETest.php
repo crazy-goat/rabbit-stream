@@ -6,8 +6,10 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\AuthenticationException;
+use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
 
@@ -79,6 +81,38 @@ final class CredentialRenewalE2ETest extends E2ETestCase
             self::assertSame(ResponseCodeEnum::AUTHENTICATION_FAILURE, $exception->getResponseCode());
         }
         self::assertFalse($connection->isConnected());
+    }
+
+    public function testRejectionIsReportedAsALostConnection(): void
+    {
+        $connection = $this->createConnection();
+        $metrics = $this->createMock(MetricsCollectorInterface::class);
+        $metrics->expects($this->once())->method('connectionLost');
+        $connection->setMetricsCollector($metrics);
+
+        $this->expectException(AuthenticationException::class);
+        $connection->renewCredentials('wrong-password');
+    }
+
+    public function testHandlerTimeoutDuringARenewalLeavesTheConnectionOpen(): void
+    {
+        $connection = $this->createConnection();
+        $failure = new TimeoutException('from the handler');
+        $producer = $connection->createProducer($this->stream, onConfirm: static function () use ($failure): never {
+            throw $failure;
+        });
+        $producer->send('message');
+
+        try {
+            // The confirm was sent before the renewal reply, so the handler runs inside the call.
+            $connection->renewCredentials('guest');
+            self::fail('Expected the handler exception');
+        } catch (TimeoutException $exception) {
+            self::assertSame($failure, $exception);
+        }
+
+        self::assertTrue($connection->streamExists($this->stream));
+        $connection->close();
     }
 
     public function testReconnectAfterARenewalAndAfterARejection(): void

@@ -23,7 +23,6 @@ The library does not schedule renewals, because PHP has no background thread. Ca
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
-use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 /** Your code: ask the identity provider for a token and its expiry time. */
@@ -40,12 +39,8 @@ $consumer = $connection->createConsumer('orders', OffsetSpec::next());
 while (true) {
     if (time() >= $current['expiresAt'] - 60) {
         $current = fetchToken();
-        try {
-            $connection->renewCredentials($current['token']);
-        } catch (AuthenticationException $e) {
-            // The broker rejected the token. The socket is closed.
-            throw $e;
-        }
+        // Throws AuthenticationException when the broker rejects the token.
+        $connection->renewCredentials($current['token']);
     }
 
     foreach ($consumer->read(timeout: 1.0) as $message) {
@@ -69,7 +64,7 @@ $connection = Connection::create(
 );
 ```
 
-- Passing both `password` and `credentialsProvider` throws `InvalidArgumentException`. So does a provider with `EXTERNAL` or `ANONYMOUS`, and a provider result that is not a non-empty string.
+- Passing both `password` and `credentialsProvider` throws `InvalidArgumentException`. One exception: `password: 'guest'` is the default value, so the client cannot see that you passed it, and it uses the provider. `InvalidArgumentException` is also thrown for a provider with `EXTERNAL` or `ANONYMOUS`, and a provider result that is not a non-empty string.
 - An exception of the provider propagates unchanged. During a reconnect only a `ConnectionException` is retried; its run time counts against `maxElapsedSeconds`.
 - The provider does not renew an open connection. Call `renewCredentials()` for that.
 
@@ -78,13 +73,15 @@ $connection = Connection::create(
 | Case | Result |
 |---|---|
 | The broker rejects the password (wrong, expired, another user) | `AuthenticationException` with the broker's code. The socket is closed. The broker answers after about 3 seconds. |
-| No reply within `$timeout` (default 10 seconds), or the socket fails | `TimeoutException` or `ConnectionException`. The socket is closed. |
+| No reply within `$timeout` (default 10 seconds), the reply cannot be read, or the socket fails | `TimeoutException`, `DeserializationException` or `ConnectionException`. The socket is closed. |
 | Broker older than 3.13 | `ProtocolException`. Nothing is sent and the connection stays open. |
 | `EXTERNAL`, `ANONYMOUS` or an empty password | `InvalidArgumentException`. Nothing is sent. |
 
-A closed socket reports the unconfirmed publishes as lost, as every connection loss does. With `ReconnectSettings`, the next operation reconnects with the last accepted password, or asks the provider. If the broker rejects that too, the operation throws a `ProtocolException` and the client does not retry it. The next operation tries once again. A rejected token is never stored.
+An exception that your own handler (for example `onConfirm`) throws during the call propagates and leaves the connection open, whatever its class.
 
-If the connection is already lost and has `ReconnectSettings`, `renewCredentials()` reconnects with the new password.
+A closed socket counts as a lost connection, so a [metrics collector](metrics.md) gets `connectionLost()`. It reports the unconfirmed publishes as lost, as every connection loss does. With `ReconnectSettings`, the next operation reconnects with the last accepted password, or asks the provider. If the broker rejects that too, the operation throws a `ProtocolException` and the client does not retry it. The next operation tries once again. A rejected token is never stored.
+
+If the connection is already lost and has `ReconnectSettings`, `renewCredentials()` reconnects with the new password. `$timeout` is not used then: `ReconnectSettings` limit the reconnect.
 
 ### Limitations
 

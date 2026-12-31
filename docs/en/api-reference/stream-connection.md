@@ -954,6 +954,25 @@ observer has not been told about the failure yet.
 public function isLossUnreported(): bool
 ```
 
+### closeAsFailed()
+
+Internal. Closes the socket because an established connection failed: unlike `close()`,
+the connection-lost observer gets the reason. `Connection` calls it when a credential
+renewal fails. A throwing connection-lost handler is logged and does not propagate.
+
+```php
+public function closeAsFailed(string $reason): void
+```
+
+### wasThrownByHandler()
+
+Internal. `true` when the latest exception that left a server-push handler is
+`$exception`. `Connection` uses it to tell such an exception from a transport failure.
+
+```php
+public function wasThrownByHandler(Throwable $exception): bool
+```
+
 ### registerConnectionLostHandler()
 
 Register a handler called with the reason when the connection can no longer carry frames.

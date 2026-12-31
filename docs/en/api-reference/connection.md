@@ -1717,7 +1717,7 @@ public function renewCredentials(string $password, float $timeout = 10.0): void
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `$password` | `string` | Yes | The new password or token, not empty. The username of `create()` is used |
-| `$timeout` | `float` | No | Seconds to wait for the reply, greater than 0. Default: `10.0` |
+| `$timeout` | `float` | No | Seconds to wait for the reply, greater than 0. Default: `10.0`. Not used when the method reconnects a lost connection: `ReconnectSettings` limit that |
 
 #### Return Value
 

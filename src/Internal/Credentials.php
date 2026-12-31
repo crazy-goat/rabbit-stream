@@ -68,10 +68,11 @@ final class Credentials
         $this->candidate = null;
     }
 
-    /** Store a password that the broker accepted. */
+    /** Store a password that the broker accepted. It ends an offer(). */
     public function accept(#[\SensitiveParameter] string $password): void
     {
         $this->password = new Secret($password);
+        $this->candidate = null;
     }
 
     /**
