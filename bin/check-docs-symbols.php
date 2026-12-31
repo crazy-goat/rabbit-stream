@@ -1,14 +1,33 @@
 <?php
 
 /**
- * Check project class references and constructor named arguments in docs PHP fences.
+ * Check project class references, constructor calls and method calls in docs PHP fences.
  *
  * Usage: php bin/check-docs-symbols.php [docs-root [composer-json]]
  * Mark an intentionally illustrative PHP fence with `<!-- docs-lint: ignore -->`
  * immediately before its opening fence, or add `docs-lint-ignore` to the fence tag.
+ *
+ * Constructor calls are checked for unknown named arguments, missing required arguments
+ * and a constructor that is not public. Method calls are checked for a public method.
+ *
+ * Limits. The check does not guess, so it skips a call when the fence does not show the type:
+ * - A receiver has a type only from `new`, a declared return type of a project method, a typed
+ *   parameter or a `catch`, all in the same fence. A variable that the fence only assumes
+ *   (`$connection->...`), a property (`$this->x->...`) and a function call give no type.
+ * - Scopes are not separated: a variable name with two types, or with one unknown binding,
+ *   `foreach`, destructuring, `instanceof`, `&` or `global`, is skipped in the whole fence.
+ *   A by-reference argument of a function is not seen.
+ * - `self`, `static`, `parent`, `$this` and classes that the fence declares are skipped.
+ * - A class with `__call` or `__callStatic` accepts every method name.
+ * - A constructor call with `...` (spread, or a comment that holds it) is not checked for
+ *   required arguments. Argument types and method arguments are not checked.
  */
 
 declare(strict_types=1);
+
+use CrazyGoat\RabbitStream\Bin\DocsFenceChecker;
+
+require_once __DIR__ . '/lib/DocsFenceChecker.php';
 
 $repositoryRoot = dirname(__DIR__);
 // The default scope is docs/en on purpose: docs/archive/ is deliberately excluded (#766).
@@ -45,28 +64,57 @@ if (!is_array($composerConfig)) {
 }
 $autoloadDev = $composerConfig['autoload-dev'] ?? null;
 $testPsr4 = is_array($autoloadDev) ? ($autoloadDev['psr-4'] ?? null) : null;
-$testPrefix = is_array($testPsr4) ? array_key_first($testPsr4) : null;
-if (!is_string($testPrefix) || $testPrefix === '') {
+$testNamespaces = [];
+foreach (is_array($testPsr4) ? array_keys($testPsr4) : [] as $prefix) {
+    if (is_string($prefix) && $prefix !== '') {
+        $testNamespaces[] = rtrim($prefix, '\\');
+    }
+}
+if ($testNamespaces === []) {
     fwrite(STDERR, "composer file has no autoload-dev PSR-4 prefix for the test namespace: $composerFile\n");
     exit(2);
 }
-$testNamespace = rtrim($testPrefix, '\\');
+$autoloadMain = $composerConfig['autoload'] ?? null;
+$sourcePsr4 = is_array($autoloadMain) ? ($autoloadMain['psr-4'] ?? null) : null;
+$sourceNamespace = '';
+foreach (is_array($sourcePsr4) ? $sourcePsr4 : [] as $prefix => $directories) {
+    foreach ((array) $directories as $directory) {
+        if (is_string($prefix) && is_string($directory) && rtrim($directory, '/') === 'src') {
+            $sourceNamespace = rtrim($prefix, '\\');
+        }
+    }
+}
+if ($sourceNamespace === '') {
+    fwrite(STDERR, "composer file has no autoload PSR-4 prefix for src/: $composerFile\n");
+    exit(2);
+}
+// Matches a fully qualified project name in prose or code.
+$symbolPattern = '/\\\\?' . preg_quote($sourceNamespace, '/') . '(?:\\\\[A-Za-z_][A-Za-z0-9_]*)+/';
+// A gate that cannot read its input must not report success.
+$readInput = static function (string $path, string $what): string {
+    $contents = is_readable($path) ? file_get_contents($path) : false;
+    if ($contents === false) {
+        fwrite(STDERR, "Cannot read $what: $path\n");
+        exit(2);
+    }
+    return $contents;
+};
 
 /** @var array<string, array{file: string, parameters: list<string>, parent: ?string}> $classes */
 $classes = [];
 /** @var array<string, true> $sourceDirectories */
-$sourceDirectories = [$testNamespace => true];
+$sourceDirectories = array_fill_keys($testNamespaces, true);
 // Register every src/ directory as a namespace, even one with no PHP file yet:
 // docs may name a planned namespace before its first class lands (#1137).
-$namespaceForDirectory = static function (string $directory) use ($sourceRoot): string {
+$namespaceForDirectory = static function (string $directory) use ($sourceRoot, $sourceNamespace): string {
     $relativeDirectory = substr($directory, strlen($sourceRoot));
     while ($relativeDirectory !== '' && $relativeDirectory[0] === DIRECTORY_SEPARATOR) {
         $relativeDirectory = substr($relativeDirectory, 1);
     }
     $directoryNamespace = str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDirectory);
     return $directoryNamespace === ''
-        ? 'CrazyGoat\\RabbitStream'
-        : 'CrazyGoat\\RabbitStream\\' . $directoryNamespace;
+        ? $sourceNamespace
+        : $sourceNamespace . '\\' . $directoryNamespace;
 };
 if (is_dir($sourceRoot)) {
     $sourceDirectoriesWalk = new RecursiveIteratorIterator(
@@ -92,10 +140,7 @@ foreach ($sourceFiles as $sourceFile) {
         continue;
     }
 
-    $source = file_get_contents($sourceFile->getPathname());
-    if ($source === false) {
-        continue;
-    }
+    $source = $readInput($sourceFile->getPathname(), 'source file');
 
     $tokens = token_get_all($source);
     $namespace = '';
@@ -317,50 +362,42 @@ foreach ($classes as $className => $class) {
     }
 }
 
+/** @var list<class-string> $projectTypes */
+$projectTypes = [];
+/** @var array<string, list<class-string>> $shortNames */
+$shortNames = [];
+foreach (array_keys($classes) as $className) {
+    if (class_exists($className) || interface_exists($className)) {
+        $projectTypes[] = $className;
+        $shortNames[strtolower((new ReflectionClass($className))->getShortName())][] = $className;
+    }
+}
+
 $errors = [];
 // Bare class names that a PHP fence may use without a use statement. The checker does not
 // check the named arguments of a constructor call to one of these names. Names are compared
 // case-insensitively. To allow a new name, add it to this list. Prefer a use statement in the fence.
 $allowedUnqualifiedClasses = array_fill_keys([
-    'BasicConsumerExample',
-    'BasicProducerExample',
     'ChunkEntry',
     'ConnectionException',
-    'ConnectionPool',
-    'Consumer',
-    'ConsumerAutoCommitExample',
-    'ConsumerWithOffsetHandling',
     'CreditRequestV1',
-    'CustomLogger',
-    'DebugLogger',
     'DeclarePublisherRequestV1',
     'DeserializationException',
-    'FilteringLogger',
-    'HeartbeatRequestV1',
     'InvalidArgumentException',
-    'JsonSerializer',
     'KeyValue',
     'Logger',
     'LogicException',
-    'LowLevelConnectionExample',
     'Message',
     'MetadataRequestV1',
-    'MyRequest',
-    'NamedProducerResumeExample',
     'NullLogger',
-    'OffsetResumeExample',
     'OpenRequestV1',
     'PhpBinarySerializer',
     'Producer',
     'ProtocolException',
-    'PublisherWithErrorHandling',
     'ReadBuffer',
     'ReflectionClass',
-    'RobustStreamClient',
-    'SimpleFileLogger',
     'StreamConnection',
     'StreamHandler',
-    'StreamManager',
     'SubscribeRequestV1',
     'TuneResponseV1',
     'WriteBuffer',
@@ -369,6 +406,13 @@ $allowedUnqualifiedClasses = array_fill_keys(
     array_map(strtolower(...), array_keys($allowedUnqualifiedClasses)),
     true
 );
+// An allow-listed name that is the short name of one project class is checked as that class.
+$bareNames = [];
+foreach (array_keys($allowedUnqualifiedClasses) as $name) {
+    if (count($shortNames[$name] ?? []) === 1) {
+        $bareNames[$name] = $shortNames[$name][0];
+    }
+}
 $markdownFiles = new RecursiveIteratorIterator(
     new RecursiveDirectoryIterator($docsRoot, FilesystemIterator::SKIP_DOTS)
 );
@@ -380,10 +424,7 @@ foreach ($markdownFiles as $markdownFile) {
     ) {
         continue;
     }
-    $markdown = file_get_contents($markdownFile->getPathname());
-    if ($markdown === false) {
-        continue;
-    }
+    $markdown = $readInput($markdownFile->getPathname(), 'docs page');
 
     $relativePath = str_starts_with($markdownFile->getPathname(), $repositoryRoot . DIRECTORY_SEPARATOR)
         ? ltrim(substr($markdownFile->getPathname(), strlen($repositoryRoot)), DIRECTORY_SEPARATOR)
@@ -401,9 +442,15 @@ foreach ($markdownFiles as $markdownFile) {
         array $classes,
         array $sourceDirectories,
         array $allowedUnqualifiedClasses
-    ) use ($testNamespace): void {
+    ) use (
+        $testNamespaces,
+        $sourceNamespace,
+        $symbolPattern,
+        $bareNames,
+        $projectTypes
+    ): void {
         $code = implode("\n", $block);
-        $knownNamespace = static function (string $name) use ($sourceDirectories, $testNamespace): bool {
+        $knownNamespace = static function (string $name) use ($sourceDirectories, $testNamespaces): bool {
             if (isset($sourceDirectories[$name])) {
                 return true;
             }
@@ -412,7 +459,7 @@ foreach ($markdownFiles as $markdownFile) {
                     return true;
                 }
                 if (
-                    $directory === $testNamespace
+                    in_array($directory, $testNamespaces, true)
                     && str_starts_with($name, $directory . '\\')
                 ) {
                     return true;
@@ -448,7 +495,7 @@ foreach ($markdownFiles as $markdownFile) {
                     $alias = $parts[2] ?? substr($fqcn, (int) strrpos('\\' . $fqcn, '\\'));
                     $imports[strtolower($alias)] = $fqcn;
                     if (
-                        str_starts_with($fqcn, 'CrazyGoat\\RabbitStream\\')
+                        str_starts_with($fqcn, $sourceNamespace . '\\')
                         && !isset($classes[$fqcn])
                         && !$knownNamespace($fqcn)
                     ) {
@@ -461,7 +508,7 @@ foreach ($markdownFiles as $markdownFile) {
 
         if (
             preg_match_all(
-                '/\\\\?CrazyGoat\\\\RabbitStream(?:\\\\[A-Za-z_][A-Za-z0-9_]*)+/',
+                $symbolPattern,
                 $code,
                 $symbolMatches,
                 PREG_OFFSET_CAPTURE
@@ -476,6 +523,17 @@ foreach ($markdownFiles as $markdownFile) {
                 $errors[] = sprintf('%s:%d: unknown class %s', $path, $line, $fqcn);
             }
         }
+
+        $checker = new DocsFenceChecker(
+            $code,
+            $startLine,
+            $path,
+            $imports,
+            $bareNames,
+            $projectTypes,
+            $sourceNamespace
+        );
+        array_push($errors, ...$checker->check());
 
         if (
             !preg_match_all(
@@ -493,14 +551,15 @@ foreach ($markdownFiles as $markdownFile) {
             if (str_starts_with($classToken, '\\')) {
                 $fqcn = ltrim($classToken, '\\');
             } elseif (str_contains($classToken, '\\')) {
-                $fqcn = 'CrazyGoat\\RabbitStream\\' . $classToken;
+                $fqcn = $sourceNamespace . '\\' . $classToken;
             } else {
-                $fqcn = $imports[strtolower($classToken)] ?? '';
+                $fqcn = $imports[strtolower($classToken)] ?? $bareNames[strtolower($classToken)] ?? '';
             }
             if ($fqcn === '') {
                 if (
                     !in_array(strtolower($classToken), ['class', 'self', 'parent', 'static'], true)
                     && !isset($allowedUnqualifiedClasses[strtolower($classToken)])
+                    && !preg_match('/\b(?:class|enum)\s+' . $classToken . '\b/i', $code)
                 ) {
                     $line = $startLine + substr_count(substr($code, 0, $offset), "\n");
                     $errors[] = sprintf(
@@ -579,7 +638,7 @@ foreach ($markdownFiles as $markdownFile) {
 
     foreach ($lines as $lineIndex => $line) {
         if ($fence === null) {
-            if (preg_match_all('/\\\\?CrazyGoat\\\\RabbitStream(?:\\\\[A-Za-z_][A-Za-z0-9_]*)+/', $line, $symbols)) {
+            if (preg_match_all($symbolPattern, $line, $symbols)) {
                 foreach ($symbols[0] as $symbol) {
                     $fqcn = rtrim(ltrim($symbol, '\\'), '\\');
                     $isNamespace = isset($sourceDirectories[$fqcn]);
