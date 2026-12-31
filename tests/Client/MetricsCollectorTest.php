@@ -37,6 +37,7 @@ final class MetricsCollectorTest extends TestCase
     private CapturedClosures $errors;
     private CapturedClosures $losses;
     private CapturedClosures $deliveries;
+    private ?\Throwable $writeFailure = null;
     /** @var \ArrayObject<int, object> */
     private \ArrayObject $sent;
 
@@ -509,6 +510,93 @@ final class MetricsCollectorTest extends TestCase
         self::assertSame(['lost socket gone', 'reconnected', 'lost gone again'], $collector->events);
     }
 
+    public function testAFailureNestedInALossHandlerDoesNotReportTheReconnectEarly(): void
+    {
+        $stream = new StreamConnection('127.0.0.1');
+        $connection = $this->createConnection($stream);
+        $collector = new RecordingMetricsCollector();
+        $connection->setMetricsCollector($collector);
+
+        // What create() and a successful reconnect() do.
+        $lost = new \ReflectionMethod(Connection::class, 'notifyMetricsConnectionLost');
+        $reconnected = new \ReflectionMethod(Connection::class, 'notifyMetricsReconnected');
+        $stream->setConnectionLostObserver(static function (string $reason) use ($connection, $lost): void {
+            $lost->invoke($connection, $reason);
+        });
+
+        /** @var list<resource> $peers */
+        $peers = [];
+        $dial = static function () use ($stream, &$peers): void {
+            $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+            self::assertNotFalse($pair);
+            (new \ReflectionProperty(StreamConnection::class, 'stream'))->setValue($stream, $pair[0]);
+            (new \ReflectionProperty(StreamConnection::class, 'connected'))->setValue($stream, true);
+            $peers[] = $pair[1];
+        };
+        $fail = static function () use ($stream, &$peers): void {
+            fclose($peers[count($peers) - 1]);
+            try {
+                $stream->readMessage(1.0);
+                self::fail('The closed peer must fail the read');
+            } catch (ConnectionException) {
+            }
+        };
+
+        $dial();
+        $stream->registerConnectionLostHandler(1, static function () use (
+            $stream,
+            $connection,
+            $reconnected,
+            $collector,
+            $dial,
+            $fail
+        ): void {
+            // A redial that fails, then one that succeeds.
+            $dialing = new \ReflectionProperty(Connection::class, 'dialing');
+            $dialing->setValue($connection, true);
+            $dial();
+            $fail();
+            // The deliberate close() of the next attempt keeps the flag too.
+            $dial();
+            $stream->close();
+            self::assertTrue($stream->isLossUnreported());
+            $dial();
+            $dialing->setValue($connection, false);
+            $reconnected->invoke($connection);
+            self::assertTrue($stream->isLossUnreported());
+            self::assertSame([], $collector->events);
+        });
+
+        $fail();
+
+        self::assertSame(['lost Connection closed by peer', 'reconnected'], $collector->events);
+        self::assertFalse($stream->isLossUnreported());
+    }
+
+    public function testAChunkIsReportedWhenTheCreditWriteFails(): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $consumer = new Consumer(
+            $this->connection(),
+            'stream',
+            1,
+            OffsetSpec::first(),
+            metricsCollector: $collector,
+        );
+        $this->writeFailure = new ConnectionException('credit write failed');
+
+        try {
+            $this->deliveries->at()($this->deliver(3, 0));
+            self::fail('The credit write failure must reach the caller');
+        } catch (ConnectionException $exception) {
+            self::assertSame($this->writeFailure, $exception);
+        }
+
+        self::assertSame(['delivered 0', 'delivered 1', 'delivered 2'], $collector->events);
+        $this->writeFailure = null;
+        self::assertCount(3, $consumer->read(0.0));
+    }
+
     private function connection(): StreamConnection
     {
         $connection = $this->createMock(StreamConnection::class);
@@ -518,6 +606,9 @@ final class MetricsCollectorTest extends TestCase
                 : new \stdClass()
         );
         $connection->method('sendMessage')->willReturnCallback(function (object $request): void {
+            if ($this->writeFailure instanceof \Throwable) {
+                throw $this->writeFailure;
+            }
             $this->sent->append($request);
         });
         $connection->method('registerPublisher')->willReturnCallback(

@@ -765,14 +765,16 @@ class Consumer implements ConsumerInterface
                         if (!$parseException instanceof Throwable) {
                             throw $creditException;
                         }
-                    }
-                }
-
-                // Last, when the chunk is buffered and its credit is counted: the
-                // collector may read frames or close this consumer.
-                foreach ($delivered as $message) {
-                    if ($this->metricsCollector instanceof MetricsCollectorInterface) {
-                        $this->notifyMessageDelivered($message->getOffset());
+                    } finally {
+                        // Last, when the chunk is buffered and its credit is
+                        // counted: the collector may read frames or close this
+                        // consumer. A failed credit write leaves the chunk
+                        // readable, so it is still reported.
+                        foreach ($delivered as $message) {
+                            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                                $this->notifyMessageDelivered($message->getOffset());
+                            }
+                        }
                     }
                 }
             },

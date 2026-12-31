@@ -557,7 +557,8 @@ class StreamConnection
      * escape: a query method must answer the question it was asked, and the
      * caller's next read or write reports the failure (GitHub #979).
      *
-     * @return bool True if the underlying stream resource is still valid
+     * @return bool True if the underlying stream resource is still valid, or if
+     *              a connection-lost handler reconnected during this call
      */
     public function isConnected(): bool
     {
@@ -1050,8 +1051,10 @@ class StreamConnection
         // Set on a failure only: a deliberate close() is not a lost connection.
         $lost = $this->failureReason;
         $this->failureReason = null;
-        $this->lossUnreported = $lost !== null;
-
+        // Restored, not reset: a failure nested inside a loss handler must not
+        // clear the flag of the loss that is still being handled.
+        $outerUnreported = $this->lossUnreported;
+        $this->lossUnreported = $outerUnreported || $lost !== null;
 
         $handlers = $this->connectionLostHandlers;
         $this->connectionLostHandlers = [];
@@ -1068,7 +1071,7 @@ class StreamConnection
         }
         // After the handlers: the observer may call back into the client.
         if ($lost !== null) {
-            $this->lossUnreported = false;
+            $this->lossUnreported = $outerUnreported;
             $this->observeConnectionLost($lost);
         }
         if ($failure instanceof Throwable) {
