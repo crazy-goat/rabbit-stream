@@ -1003,79 +1003,14 @@ try {
 With automatic reconnect enabled
 ([`Connection::create(reconnect: ...)`](connection.md#automatic-reconnect)),
 a `read()`/`readOne()` that meets a lost socket redials and re-subscribes
-within its own timeout, so the loop below is only needed for the default,
+within its own timeout, so a manual loop is only needed for the default,
 non-reconnecting connection. The manual pattern is also the place to add
 back-off and a retry limit when reconnect is disabled.
 
-The function opens a new connection for each attempt, because a lost `Connection`
-must not be used again. It returns, without an error, when `readOne()` returns `null`,
-that is, when no message arrives for 5 seconds. For a consumer that never stops,
-replace the inner loop with `while (true)` and skip the `null` results. A broker
-restart can take longer than a few seconds, so size `$maxRetries` for it (see
-[Reconnect](../guide/reconnect.md#what-happens-on-connection-loss)).
-
-```php
-use CrazyGoat\RabbitStream\Client\Connection;
-use CrazyGoat\RabbitStream\Client\Message;
-use CrazyGoat\RabbitStream\Exception\ConnectionException;
-use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
-use CrazyGoat\RabbitStream\VO\OffsetSpec;
-
-/**
- * @param callable(): Connection $connect opens a new connection on each call
- */
-function consumeWithRetry(
-    callable $connect,
-    string $stream,
-    string $consumerName,
-    callable $processor,
-    int $maxRetries = 30
-): void {
-    $retries = 0;
-
-    while ($retries < $maxRetries) {
-        $connection = null;
-        try {
-            $connection = $connect();
-
-            // Resume one past the stored offset. queryOffset() returns null
-            // when nothing is stored for this name and stream.
-            $stored = $connection->queryOffset($consumerName, $stream);
-            $offset = $stored === null ? OffsetSpec::first() : OffsetSpec::offset($stored + 1);
-            $consumer = $connection->createConsumer($stream, $offset, name: $consumerName);
-
-            // Ends when no message arrives for 5 seconds.
-            while ($message = $consumer->readOne()) {
-                $processor($message);
-                $consumer->storeOffset($message->getOffset());
-            }
-
-            return;
-        } catch (RabbitStreamExceptionInterface $e) {
-            $retries++;
-            echo "Error: {$e->getMessage()}. Retry {$retries}/{$maxRetries}\n";
-            sleep(1);
-        } finally {
-            try {
-                $connection?->close();
-            } catch (ConnectionException) {
-                // close() throws when the connection is already lost.
-            }
-        }
-    }
-
-    throw new ConnectionException("Failed to consume after {$maxRetries} retries");
-}
-
-consumeWithRetry(
-    fn (): Connection => Connection::create('127.0.0.1'),
-    'my-stream',
-    'my-consumer',
-    function (Message $message): void {
-        echo $message->getOffset(), "\n";
-    },
-);
-```
+See the `consumeWithRetry()` function in
+[Consuming → Consumer Recovery Pattern](../guide/consuming.md#consumer-recovery-pattern).
+It opens a new connection for each attempt, resumes from the stored offset, and
+delivers at least once.
 
 ---
 

@@ -220,7 +220,7 @@ resume point survives the process as well as the socket.
 
 While the broker starts, `Connection::create()` fails with `ConnectionException`. Shortly after it succeeds, `queryOffset()`, `createProducer()` and `createConsumer()` can still throw `ProtocolException` with the response code `ResponseCodeEnum::STREAM_NOT_AVAILABLE`, because the stream is not ready yet. The snippets below retry this code and stop on any other `ProtocolException`.
 
-This was checked by hand on a single RabbitMQ 4.4.2 node, with a stream that holds data, across `docker restart`, `docker kill` and `rabbitmqctl stop_app`/`start_app`. `connect()` threw only `ConnectionException`. `streamStatus()` and `streamExists()` answered `OK` and `true` on every connection that opened. It has no automated test, and a cluster was not checked.
+This was checked by hand on a single RabbitMQ 4.4.2 node, with a stream that holds data, across `docker restart`, `docker kill` and `rabbitmqctl stop_app`/`start_app`. `Connection::create()` threw only `ConnectionException`. `streamStatus()` and `streamExists()` answered `OK` and `true` on every connection that opened. It has no automated test, and a cluster was not checked.
 
 ## Rules
 
