@@ -14,6 +14,7 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\PollingSocket;
 use CrazyGoat\RabbitStream\Internal\ResponseListeners;
 use CrazyGoat\RabbitStream\Internal\StreamPushDispatcher;
 use CrazyGoat\RabbitStream\Internal\StreamTransport;
@@ -35,6 +36,10 @@ class StreamConnection
 {
     private bool $connected = false;
     private ?string $lastSelectErrorMessage = null;
+    /** Set when stream_select() cannot wait on the current socket (FD_SETSIZE); null uses stream_select(). */
+    private ?PollingSocket $polling = null;
+    /** Counts stop() calls, so that a polling wait can end when one arrives. */
+    private int $stopCount = 0;
     private int $heartbeatInterval = 0;
     private float $lastReadAt = 0.0;
     private float $lastWriteAt = 0.0;
@@ -423,6 +428,7 @@ class StreamConnection
         $this->abandonedCorrelationIds = [];
         $this->stopRequested = false;
         $this->lastSelectErrorMessage = null;
+        $this->polling = null;
         $stream = StreamTransport::dial($this->host, $this->port, $this->tls, $this->socketTimeout);
         $this->connected = true;
         $this->stream = $stream;
@@ -499,6 +505,7 @@ class StreamConnection
             }
         }
         $this->stream = null;
+        $this->polling = null;
         $this->connected = false;
         // A closed connection cannot read a late reply, so the abandoned-id set
         // has no further use and must not be carried by a reused instance (R2-3).
@@ -1140,6 +1147,7 @@ class StreamConnection
     {
         $this->running = false;
         $this->stopRequested = true;
+        $this->stopCount++;
     }
 
     /**
@@ -1227,25 +1235,12 @@ class StreamConnection
             // with whatever is left of it, so the caller sees the TimeoutException
             // it asked for instead of a ConnectionException it would reconnect on.
             while (true) {
-                $read = null;
-                $write = [$stream];
-                $except = null;
-
                 $remaining = $deadline - microtime(true);
                 if ($remaining <= 0) {
                     throw new TimeoutException("Write timeout: connection not ready for writing");
                 }
 
-                [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($remaining);
-
-                $ready = StreamTransport::selectStreams(
-                    $read,
-                    $write,
-                    $except,
-                    $timeoutSec,
-                    $timeoutUsec,
-                    $this->lastSelectErrorMessage
-                );
+                $ready = $this->wait($stream, true, $remaining);
 
                 if ($ready === false) {
                     if (!StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -1273,7 +1268,7 @@ class StreamConnection
             }
         }
 
-        $written = $this->writeAll($frame);
+        $written = $this->writeAll($frame, $timeout !== null && $timeout > 0 ? $timeout : null);
         $this->lastWriteAt = microtime(true);
 
         return $written;
@@ -1296,34 +1291,34 @@ class StreamConnection
      * @throws ConnectionException If the write fails or a partial frame cannot be completed
      * @throws TimeoutException    If nothing at all could be written before the $socketTimeout deadline expired
      */
-    private function writeAll(#[\SensitiveParameter] string $frame): int
+    private function writeAll(#[\SensitiveParameter] string $frame, ?float $readyTimeout = null): int
     {
         $stream = $this->requireStream();
 
         $total = strlen($frame);
         $sent = 0;
         $deadline = microtime(true) + $this->socketTimeout;
+        // Used by the polling mode only, which has no wait for write readiness:
+        // the sendFrame() timeout then bounds the time until the first byte is accepted.
+        $readyDeadline = $readyTimeout === null ? null : microtime(true) + $readyTimeout;
+        $tlsRecordPending = false;
+        if ($this->polling instanceof PollingSocket && $readyDeadline !== null) {
+            $deadline = $readyDeadline;
+        }
 
         while ($sent < $total) {
-            $write = [$stream];
-            $read = null;
-            $except = null;
-
             $remaining = $deadline - microtime(true);
             if ($remaining <= 0) {
-                $this->writeTimeout($sent, $total);
+                if (
+                    $this->polling instanceof PollingSocket
+                    && $readyDeadline !== null && $sent === 0 && !$tlsRecordPending
+                ) {
+                    throw new TimeoutException("Write timeout: connection not ready for writing");
+                }
+                $this->writeTimeout($sent, $total, $tlsRecordPending);
             }
 
-            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($remaining);
-
-            $ready = StreamTransport::selectStreams(
-                $read,
-                $write,
-                $except,
-                $timeoutSec,
-                $timeoutUsec,
-                $this->lastSelectErrorMessage
-            );
+            $ready = $this->wait($stream, true, $remaining);
 
             if ($ready === false) {
                 if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -1343,9 +1338,25 @@ class StreamConnection
                 $this->writeTimeout($sent, $total);
             }
 
-            // select() said writable, so on a non-blocking stream fwrite() will
-            // accept at least one byte and never block.
-            $written = @fwrite($stream, $sent === 0 ? $frame : substr($frame, $sent));
+            $data = $sent === 0 ? $frame : substr($frame, $sent);
+            if (!$this->polling instanceof \CrazyGoat\RabbitStream\Internal\PollingSocket) {
+                // select() said writable, so on a non-blocking stream fwrite() will
+                // accept at least one byte and never block.
+                $written = @fwrite($stream, $data);
+            } else {
+                $written = $this->polling->write($stream, $data, max(0.0, $deadline - microtime(true)));
+                if ($written === 0) {
+                    // Nothing was accepted. A TLS stream may keep an encrypted record of
+                    // these bytes, so only the same bytes may follow on this connection.
+                    $tlsRecordPending = $this->tls instanceof TlsConfig;
+                    continue;
+                }
+                if ($sent === 0 && $written !== false && $readyDeadline !== null) {
+                    // As after a select: the socketTimeout budget starts when the socket is ready.
+                    $deadline = microtime(true) + $this->socketTimeout;
+                }
+                $tlsRecordPending = false;
+            }
 
             if ($written === false || $written === 0) {
                 $failure = $this->closeAfterFailure();
@@ -1368,11 +1379,12 @@ class StreamConnection
     /**
      * Report a write timeout: TimeoutException when the frame was never started
      * (the caller may retry it), ConnectionException plus close() when a partial
-     * frame is already on the wire (GitHub #389).
+     * frame is already on the wire (GitHub #389). A TLS write that the polling mode
+     * still has to repeat counts as a partial frame.
      */
-    private function writeTimeout(int $sent, int $total): void
+    private function writeTimeout(int $sent, int $total, bool $tlsRecordPending = false): void
     {
-        if ($sent === 0) {
+        if ($sent === 0 && !$tlsRecordPending) {
             throw new TimeoutException(sprintf(
                 'Write timed out after %.1fs: no bytes of a %d byte frame could be sent',
                 $this->socketTimeout,
@@ -1522,13 +1534,73 @@ class StreamConnection
      */
     private function hasUnreadInbound(): bool
     {
-        $read = [$this->requireStream()];
-        $write = null;
-        $except = null;
-
-        $ready = StreamTransport::selectStreams($read, $write, $except, 0, 0, $this->lastSelectErrorMessage);
+        $ready = $this->wait($this->requireStream(), false, 0.0);
 
         return is_int($ready) && $ready > 0;
+    }
+
+    /**
+     * Wait until the socket is ready, with stream_select() or, when it cannot wait
+     * on this socket, with a {@see PollingSocket} (GitHub #1061).
+     *
+     * The switch happens once per socket, when stream_select() reports FD_SETSIZE.
+     * In polling mode a wait for writing returns at once: writeAll() sleeps when
+     * the socket accepts nothing. A read wait also ends on stop().
+     *
+     * @param resource $stream
+     * @param float    $timeout Non-negative seconds
+     * @return int|false As stream_select()
+     */
+    private function wait($stream, bool $forWrite, float $timeout): int|false
+    {
+        if (!$this->polling instanceof \CrazyGoat\RabbitStream\Internal\PollingSocket) {
+            $read = $forWrite ? null : [$stream];
+            $write = $forWrite ? [$stream] : null;
+            $except = null;
+            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($timeout);
+
+            try {
+                $ready = StreamTransport::selectStreams(
+                    $read,
+                    $write,
+                    $except,
+                    $timeoutSec,
+                    $timeoutUsec,
+                    $this->lastSelectErrorMessage
+                );
+            } catch (Throwable $exception) {
+                // An application error handler may turn the FD_SETSIZE warning into an exception.
+                if (!StreamTransport::cannotSelect($stream, $this->lastSelectErrorMessage)) {
+                    throw $exception;
+                }
+                $ready = false;
+            }
+
+            if (
+                $this->lastSelectErrorMessage === null
+                || !StreamTransport::cannotSelect($stream, $this->lastSelectErrorMessage)
+            ) {
+                return $ready;
+            }
+
+            $this->lastSelectErrorMessage = null;
+            $this->polling = new PollingSocket($this->tls instanceof TlsConfig);
+            $this->logger->notice(
+                'The socket descriptor is at or above FD_SETSIZE; polling the socket instead of stream_select()'
+            );
+        }
+
+        if ($forWrite) {
+            return 1;
+        }
+
+        $stopCount = $this->stopCount;
+
+        return $this->polling->waitReadable(
+            $stream,
+            $timeout,
+            fn(): bool => $this->stopCount !== $stopCount
+        );
     }
 
     private function readResponse(float $timeout, ?int $expectedCorrelationId): object
@@ -1793,10 +1865,6 @@ class StreamConnection
                     break;
                 }
 
-                $read = [$stream];
-                $write = null;
-                $except = null;
-
                 // Calculate remaining timeout for stream_select().
                 // Cap $remaining BEFORE the split and hand the capped value to the
                 // helper: select(2) rejects tv_usec >= 1_000_000 with EINVAL (e.g.
@@ -1817,16 +1885,8 @@ class StreamConnection
                     $this->lastWriteAt,
                     $this->lastReadAt
                 );
-                [$selectTimeoutSec, $selectTimeoutUsec] = StreamTransport::splitSelectTimeout($selectTimeout);
 
-                $ready = StreamTransport::selectStreams(
-                    $read,
-                    $write,
-                    $except,
-                    $selectTimeoutSec,
-                    $selectTimeoutUsec,
-                    $this->lastSelectErrorMessage
-                );
+                $ready = $this->wait($stream, false, $selectTimeout);
 
                 if ($ready === false) {
                     // A signal that lands inside select(2) fails it with EINTR, not
@@ -2041,20 +2101,7 @@ class StreamConnection
                 return null;
             }
 
-            $read = [$stream];
-            $write = null;
-            $except = null;
-
-            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout(min(max(0.0, $remaining), 1.0));
-
-            $ready = StreamTransport::selectStreams(
-                $read,
-                $write,
-                $except,
-                $timeoutSec,
-                $timeoutUsec,
-                $this->lastSelectErrorMessage
-            );
+            $ready = $this->wait($stream, false, min(max(0.0, $remaining), 1.0));
 
             if ($ready === false) {
                 if (!StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -2285,10 +2332,6 @@ class StreamConnection
         $deadline = $now + $budget;
 
         while ($remaining > 0) {
-            $read = [$stream];
-            $write = null;
-            $except = null;
-
             // Mid-frame, the heartbeat runs during the wait: it sends an idle
             // heartbeat when one is due and closes the connection when no byte
             // has arrived for two intervals. A boundary read has no frame in
@@ -2336,16 +2379,8 @@ class StreamConnection
                     $this->lastReadAt
                 );
             }
-            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($waitTime);
 
-            $ready = StreamTransport::selectStreams(
-                $read,
-                $write,
-                $except,
-                $timeoutSec,
-                $timeoutUsec,
-                $this->lastSelectErrorMessage
-            );
+            $ready = $this->wait($stream, false, $waitTime);
 
             if ($ready === false) {
                 if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -2378,7 +2413,11 @@ class StreamConnection
             // incomplete), so an empty read here is retried until the deadline
             // rather than treated as EOF.
             $warnings = [];
-            $chunk = StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
+            if ($this->polling instanceof PollingSocket) {
+                $chunk = $this->polling->read($stream, $remaining, $warnings);
+            } else {
+                $chunk = StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
+            }
 
             if ($chunk === false || $chunk === '') {
                 $meta = stream_get_meta_data($stream);

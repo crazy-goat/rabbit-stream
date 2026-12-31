@@ -132,6 +132,21 @@ final class StreamTransport
     }
 
     /**
+     * Whether a select warning means that stream_select() can never wait on this
+     * stream, and that {@see PollingSocket} can: the descriptor is at or above
+     * FD_SETSIZE and the stream is a socket.
+     *
+     * @param resource $stream
+     */
+    public static function cannotSelect($stream, ?string $lastSelectErrorMessage): bool
+    {
+        return $lastSelectErrorMessage !== null
+            && stripos($lastSelectErrorMessage, 'FD_SETSIZE') !== false
+            && is_resource($stream)
+            && str_contains(stream_get_meta_data($stream)['stream_type'], 'socket');
+    }
+
+    /**
      * Run stream_select() while capturing its warning without bypassing the
      * application's error handler. The temporary handler records the warning
      * before delegating; if the application handler swallows it, the result is
@@ -233,6 +248,31 @@ final class StreamTransport
         self::installWarningCollector($warnings, E_WARNING, forward: true);
         try {
             return @fread($stream, $length);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * One non-blocking fwrite(), with the warnings handled as in {@see readChunk()}.
+     *
+     * @param resource     $stream
+     * @param list<string> $warnings Filled with the PHP warnings that the write emitted
+     * @return int|false The bytes accepted, or false on failure
+     */
+    public static function writeChunk(
+        $stream,
+        #[\SensitiveParameter] string $data,
+        array &$warnings,
+        bool $isTls
+    ): int|false {
+        if (!$isTls) {
+            return @fwrite($stream, $data);
+        }
+
+        self::installWarningCollector($warnings, E_WARNING, forward: true);
+        try {
+            return @fwrite($stream, $data);
         } finally {
             restore_error_handler();
         }

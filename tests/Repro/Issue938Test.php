@@ -5,15 +5,19 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\Repro;
 
 use CrazyGoat\RabbitStream\Internal\StreamTransport;
+use CrazyGoat\RabbitStream\Tests\Support\PollingScenario;
+use CrazyGoat\RabbitStream\Tests\Support\RunsHighDescriptorProbe;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Regression tests for GitHub #938: a socket whose descriptor number is at or above
- * FD_SETSIZE cannot be waited on by select(2). The ConnectionException then names the
- * descriptor limit instead of a bare "stream_select failed".
+ * FD_SETSIZE cannot be waited on by select(2). A socket is then polled (#1061); where a
+ * select still fails with that warning, the message names the descriptor limit.
  */
 final class Issue938Test extends TestCase
 {
+    use RunsHighDescriptorProbe;
+
     /** Warning text that PHP 8.5 emits for a stream_select() on a descriptor at or above FD_SETSIZE. */
     private const FD_SETSIZE_WARNING = "stream_select(): You MUST recompile PHP with a larger value of FD_SETSIZE.\n"
         . "It is set to 1024, but you have descriptors numbered at least as high as 1104.\n"
@@ -49,36 +53,12 @@ final class Issue938Test extends TestCase
         self::assertSame(self::SUMMARY, $this->buildFailureMessage(null, self::SUMMARY));
     }
 
-    public function testSocketAboveFdSetsizeFailsWithMessageNamingDescriptorLimit(): void
+    public function testSocketAboveFdSetsizeIsPolledInsteadOfFailing(): void
     {
-        if (!function_exists('proc_open')) {
-            self::markTestSkipped('proc_open() is required to run the high-descriptor probe.');
-        }
+        // Since #1061 the socket is polled, so the probe reads and writes on it.
+        [$stdout] = $this->runHighDescriptorProbe(__DIR__ . '/../Support/HighDescriptorProbe.php');
 
-        // The probe runs in its own process so that the raised open file limit and the
-        // 1100 held descriptors do not leak into the rest of the test run.
-        $probe = __DIR__ . '/../Support/HighDescriptorProbe.php';
-        [$exitCode, $stdout, $stderr] = $this->runProbe($probe);
-
-        if ($exitCode === 77) {
-            self::markTestSkipped('The open file limit cannot be raised to 4096 on this system.');
-        }
-        if ($exitCode === 78) {
-            self::markTestSkipped('The probe cannot open 1100 descriptors on this system.');
-        }
-        if ($exitCode === 79) {
-            self::markTestSkipped('The probe cannot create a loopback listener on this system.');
-        }
-
-        self::assertSame(
-            1,
-            $exitCode,
-            "The probe must fail with a ConnectionException. stdout: $stdout stderr: $stderr"
-        );
-        self::assertStringContainsString(
-            'stream_select failed while writing: the socket descriptor is at or above FD_SETSIZE',
-            $stdout
-        );
+        self::assertSame(PollingScenario::EXPECTED, json_decode($stdout, true));
     }
 
     /**
@@ -87,28 +67,5 @@ final class Issue938Test extends TestCase
     private function buildFailureMessage(?string $recordedWarning, string $summary): string
     {
         return StreamTransport::selectFailureMessage($summary, $recordedWarning);
-    }
-
-    /**
-     * @return array{int, string, string} Exit code, stdout and stderr of the probe
-     */
-    private function runProbe(string $probe): array
-    {
-        // ulimit runs in the shell, so the child inherits the raised soft limit.
-        // The shell exits 77 when the limit cannot be raised, and the probe skips the test
-        // when it cannot open 1100 descriptors or create the loopback listener.
-        $command = ['/bin/sh', '-c', 'ulimit -n 4096 || exit 77; exec "$0" "$@"', PHP_BINARY, $probe];
-        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        if ($process === false) {
-            self::fail('proc_open() failed to start the probe.');
-        }
-
-        $stdout = (string) stream_get_contents($pipes[1]);
-        $stderr = (string) stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        $exitCode = proc_close($process);
-
-        return [$exitCode, $stdout, $stderr];
     }
 }

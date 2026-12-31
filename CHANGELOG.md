@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **StreamConnection: connections work with a socket descriptor of 1024 or higher (#1061)** — `stream_select()` cannot wait on such a socket, so the client closed the connection (#938). It now switches that socket once to polling: non-blocking reads and writes with a sleep that grows from 50 µs to 10 ms and resets after progress. No extension is needed, and `stream_select()` stays the default. A polled connection that waits idle uses about 0.2% of one core and can notice data up to 10 ms late. On TLS, an expired `sendFrame()` timeout on a socket that accepts nothing closes the polled connection with a `ConnectionException`.
+
 ### Added (BREAKING)
 - **Configurable limits for the uncompressed size of compressed data (#1069)** — the fixed 32 MiB limits are now options with the same default. `Consumer`, `createConsumer()` and `createSuperStreamConsumer()` gain an appended optional `$maxUncompressedChunkSize` (per chunk, also the last argument of `OsirisChunkParser::parse*()`); `Producer`, `createProducer()` and `createSuperStreamProducer()` gain `$maxUncompressedBatchSize` (per batch). A value below 1 throws `InvalidArgumentException`. A higher limit means more memory per chunk. Implementers of `ConnectionInterface` must add the parameters (recorded in `api-breaks.txt`). The error messages of both limits now name the option.
 - **AMQP 1.0 decimal decoding (#1206)** — `AmqpDecoder` now decodes decimal32 (0x74), decimal64 (0x84) and decimal128 (0x94) (IEEE 754-2008, BID) to an exact string such as `1.00`, `-0` or `1E+3`, instead of throwing an unsupported-type `DeserializationException`. No float and no new extension is used. The format is described in the AMQP message decoding guide. A decimal in a Data section is still rejected.

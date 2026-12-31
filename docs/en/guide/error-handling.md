@@ -294,20 +294,29 @@ Catch order matters: `TimeoutException` extends `ConnectionException`.
 #### A socket with a descriptor number of 1024 or higher
 
 The client waits for I/O with `stream_select()`. The `select(2)` system call
-cannot wait on a socket whose descriptor number is at or above `FD_SETSIZE`.
-On the tested builds, `FD_SETSIZE` is 1024. An application that keeps about
-1023 or more files and sockets open can reach this limit.
+cannot wait on a socket whose descriptor number is at or above `FD_SETSIZE`
+(1024 on the tested builds). An application that keeps about 1023 or more files
+and sockets open reaches this number. No error follows: such a connection works,
+and no extension is needed.
 
-When this happens, the client closes the connection and throws
-`ConnectionException`. The message names the descriptor limit and includes the
-PHP warning:
+When `stream_select()` reports the limit, the connection switches once, for the
+life of that socket, to polling: it tries the non-blocking read or write and
+sleeps between the tries. The sleep grows from 50 µs to 10 ms and returns to
+50 µs after progress. A reconnect decides again for the new socket. The client
+logs one `notice`, and your error handler receives the PHP warning of the first
+failed `stream_select()` once per socket.
 
-```text
-stream_select failed while writing: the socket descriptor is at or above FD_SETSIZE (select(2) limit, usually 1024); lower the number of open descriptors in the process. PHP warning: stream_select(): You MUST recompile PHP with a larger value of FD_SETSIZE. ...
-```
+Polling costs more than `stream_select()`:
 
-To fix this, close the files and sockets that the process does not need. Then
-connect again.
+- **CPU:** a connection that waits idle uses about 0.2% of one core.
+- **Latency:** after an idle stretch, data can be noticed up to 10 ms late.
+
+Exceptions, heartbeats, `socketTimeout` and the other timeouts stay as they are,
+with one difference on TLS: when the `sendFrame()` timeout expires while the
+socket accepts nothing, the client closes the connection and throws
+`ConnectionException`, not `TimeoutException`, because a part of the frame can
+already be in an encrypted record. To avoid polling, keep the number of open
+descriptors low, or connect before the application opens many files.
 
 #### Server-initiated close
 

@@ -212,16 +212,16 @@ flaky (#1071). Run each path in a child process and read
 `memory_limit`. `tests/Repro/FrameSizeReadTest.php` shows the pattern. See also
 #940.
 
-### `stream_select()` fails above FD_SETSIZE: the process has too many descriptors
+### `stream_select()` fails above FD_SETSIZE: sockets are polled
 <!-- id=FAQ-015 date=2026-11-06 tags=socket trigger="when stream_select() reports 'You MUST recompile PHP with a larger value of FD_SETSIZE'" hits=0 status=active -->
 
 `stream_select()` cannot wait on a descriptor at or above `FD_SETSIZE` (usually
 1024). PHP then emits the warning "You MUST recompile PHP with a larger value of
 FD_SETSIZE". The number of the descriptor depends on how many descriptors the
-process has open, not on the library. The library reports the limit in the
-`ConnectionException` message (`src/StreamConnection.php`, #938). That message
-does not avoid the limit. Close the descriptors that the process does not use,
-or run fewer connections in one process.
+process has open, not on the library. `StreamConnection` then polls the socket
+(`src/Internal/PollingSocket.php`, #1061). A test that needs a `stream_select()`
+failure must inject a stream that is not a socket. Code that calls
+`stream_select()` itself must handle the limit.
 
 ### A size that a peer declares is not a cap: check it before you allocate
 <!-- id=FAQ-016 date=2026-11-06 tags=protocol,security trigger="when a parser allocates, reads or inflates a buffer whose size a broker or peer declares" hits=0 status=active -->

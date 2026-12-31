@@ -3096,8 +3096,14 @@ class StreamConnectionTest extends TestCase
                 $write = null;
                 $except = null;
                 if (@stream_select($read, $write, $except, 0, 0) === false) {
-                    $selectedStream = $pair[0];
-                    $probeFailed = true;
+                    // A socket there is polled instead (#1061), so a select failure
+                    // needs a stream that is not a socket; it gets a higher number.
+                    $file = fopen('/dev/null', 'r');
+                    if ($file !== false) {
+                        $streams[] = $file;
+                        $selectedStream = $file;
+                        $probeFailed = true;
+                    }
                     break;
                 }
             }
