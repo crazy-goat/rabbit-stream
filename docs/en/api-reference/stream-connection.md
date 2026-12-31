@@ -32,7 +32,7 @@ public function __construct(
 | `$port` | `int` | `5552` | RabbitMQ Stream protocol port |
 | `$logger` | `LoggerInterface` | `NullLogger` | PSR-3 logger for debug output |
 | `$serializer` | `BinarySerializerInterface` | `PhpBinarySerializer` | Binary serializer for frame encoding |
-| `$socketTimeout` | `float` | `30.0` | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline. Must be > 0 |
+| `$socketTimeout` | `float` | `30.0` | Per-I/O-call timeout in seconds, enforced by a non-blocking `stream_select()` deadline. With heartbeats on, each received byte restarts the read deadline, so it limits the silence in the middle of a frame. With heartbeats off, it is the total budget for the read. See [setSocketTimeout()](#setsockettimeout). Must be > 0 |
 
 **Throws:**
 - `InvalidArgumentException` - If `$socketTimeout` is not positive
@@ -111,9 +111,17 @@ the negotiated heartbeat is retained: active library I/O sends an idle heartbeat
 once per interval and closes the connection after two intervals without inbound
 data. Inbound data is any byte received, so a slow frame that keeps arriving is
 not a silent peer. A read that waits in the middle of a frame also applies this
-rule, and it sends an idle heartbeat while it waits. The read still ends at
-`socketTimeout`. Heartbeats are not maintained while application code runs outside
-a library call. A negotiated interval of zero disables heartbeat handling.
+rule, and it sends an idle heartbeat while it waits. Each received byte also
+restarts the `socketTimeout` read deadline, so a stalled frame closes the
+connection after `socketTimeout` or two heartbeat intervals without a byte,
+whichever is shorter. Heartbeats are not maintained while application code runs outside
+a library call. A negotiated interval of zero disables heartbeat handling, and
+`socketTimeout` is then the total budget for the read (#1000).
+
+On a TLS connection only decrypted bytes count as received. PHP does not report
+the bytes of an incomplete TLS record (up to 16 KiB). A link that needs longer
+than `socketTimeout` or two heartbeat intervals for one record is therefore
+closed as silent, although raw bytes arrive.
 
 ### setReconnectHandler()
 
@@ -272,7 +280,7 @@ public function readFrame(float $timeout = 30.0): ?ReadBuffer
 **Throws:**
 - `ConnectionException` - If socket error occurs
 - `ConnectionException` - If frame size exceeds `maxFrameSize`
-- `ConnectionException` - If the peer stopped mid-frame (the `$socketTimeout` read deadline expired with part of a frame consumed). The connection is closed: the consumed bytes cannot be pushed back, so a retry would read payload as framing
+- `ConnectionException` - If the peer stopped mid-frame (the `$socketTimeout` read deadline expired with part of a frame consumed; see [setSocketTimeout()](#setsockettimeout)). The connection is closed: the consumed bytes cannot be pushed back, so a retry would read payload as framing
 
 ## Server-Push Registration Methods
 
@@ -562,10 +570,24 @@ public function setSocketTimeout(float $socketTimeout): void
 **Throws:**
 - `InvalidArgumentException` - If the value is not positive
 
-**Note:** This is not an operation timeout. It bounds how long a single read or
-write may wait with no progress (the `stream_select()` deadline in
-`readBytes()`/`writeAll()`); per-call timeouts stay the ones the caller passes
-to `readFrame()`, `readLoop()` and friends.
+**Note:** This is not an operation timeout. It limits a single low-level read or
+write (the `stream_select()` deadline in `readBytes()`/`writeAll()`); per-call
+timeouts stay the ones the caller passes to `readFrame()`, `readLoop()` and friends.
+
+The rule for a read depends on the heartbeat:
+
+- Heartbeats on (interval > 0): each received byte restarts the deadline.
+  `$socketTimeout` limits the silence in the middle of a frame, not the time for
+  the whole frame.
+- Heartbeats off (interval 0): received bytes do not restart the deadline.
+  `$socketTimeout` is the total budget for the read, so it must be longer than the
+  time to receive the largest frame.
+
+A per-call timeout is not checked in the middle of a frame. A call that started to
+read a slow frame can therefore return after its own timeout.
+
+On a TLS connection only decrypted bytes restart the deadline. The bytes of an
+incomplete TLS record (up to 16 KiB) do not.
 
 ### getSocketTimeout()
 

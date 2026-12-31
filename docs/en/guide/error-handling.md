@@ -271,7 +271,8 @@ try {
 #### A connection closed mid-frame cannot be retried
 
 Every read and write is driven by a non-blocking `stream_select()` with a
-deadline (the `socketTimeout` of `Connection::create()`, 30 s by default). When
+deadline (the `socketTimeout` of `Connection::create()`, 30 s by default). With
+heartbeats on, each received byte restarts the read deadline. When
 the deadline expires with **part of a frame** already read or written, the
 client closes the connection and throws `ConnectionException` — the consumed
 bytes cannot be put back on the socket, and the peer cannot resynchronise

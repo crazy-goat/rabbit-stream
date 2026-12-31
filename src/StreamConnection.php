@@ -422,10 +422,11 @@ class StreamConnection
      * Set the per-I/O-call timeout.
      *
      * Applies immediately when the connection is already open. This is not an
-     * operation timeout: it bounds how long one read/write may wait with no
-     * progress (enforced by the stream_select() loops in readBytes()/writeAll()),
-     * which is what keeps a stalled peer from hanging the client forever
-     * (GitHub #402).
+     * operation timeout: it is the total budget of one low-level read or write
+     * (enforced by the stream_select() loops in readBytes()/writeAll()), which is
+     * what keeps a stalled peer from hanging the client forever (GitHub #402).
+     * With heartbeats on, each received byte restarts the read budget, so it
+     * limits the silence and not the whole frame (GitHub #1000).
      *
      * @param float $socketTimeout Seconds; must be > 0
      * @throws InvalidArgumentException If $socketTimeout is not positive
@@ -2183,7 +2184,12 @@ class StreamConnection
      * With heartbeats on, a mid-frame read also ends when no byte has arrived
      * for two heartbeat intervals, and it sends an idle heartbeat when one is
      * due. Each received byte resets that silence window, so a slow frame that
-     * keeps arriving is not cut off. The read still ends at $socketTimeout.
+     * keeps arriving is not cut off.
+     *
+     * With heartbeats on, each received byte also restarts the $socketTimeout
+     * deadline, so $socketTimeout limits the silence and not the whole read
+     * (GitHub #1000). With heartbeats off, $socketTimeout is the total budget
+     * for this read, so a peer that sends single bytes cannot hold it (GitHub #402).
      *
      * On a receive timeout (bounded by $socketTimeout via the stream_select()
      * loops, see {@see self::DEFAULT_SOCKET_TIMEOUT}) the outcome depends on
@@ -2344,6 +2350,9 @@ class StreamConnection
             // A received byte is inbound activity, so a slow frame that keeps
             // sending is not treated as a silent peer (see maintainHeartbeat()).
             $this->lastReadAt = microtime(true);
+            if ($this->heartbeatInterval > 0) {
+                $deadline = $this->lastReadAt + $this->socketTimeout;
+            }
         }
 
         return $data;
@@ -2362,9 +2371,10 @@ class StreamConnection
         }
         $failure = $this->closeAfterFailure();
         throw new ConnectionException(sprintf(
-            'Read timed out after %.1fs with an incomplete frame (%d of %d bytes); ' .
+            'Read timed out after %.1fs%s with an incomplete frame (%d of %d bytes); ' .
             'connection closed because the byte stream can no longer be resynchronised',
             $this->socketTimeout,
+            $this->heartbeatInterval > 0 ? ' without inbound data' : '',
             strlen($data),
             $length
         ), 0, $failure);

@@ -2637,6 +2637,98 @@ class StreamConnectionTest extends TestCase
         fclose($serverSocket);
     }
 
+    public function testSlowFrameLongerThanSocketTimeoutIsReadWithHeartbeatsOn(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+        $connection->setHeartbeatInterval(5);
+        $connection->setSocketTimeout(1.0);
+        $now = microtime(true);
+        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+
+        // 14 chunks, 0.2 s apart: 2.6 s in total, but each gap is far below the
+        // socket timeout. The first gap splits the 4-byte length prefix.
+        $frame = $this->buildFrame(0x0003, 1, str_repeat('a', 32));
+        $pid = $this->forkSlowWriter($serverSocket, str_split($frame, 3), 0.2);
+
+        $start = microtime(true);
+        try {
+            $read = $connection->readFrame(6.0);
+        } finally {
+            pcntl_waitpid($pid, $status);
+        }
+
+        self::assertInstanceOf(ReadBuffer::class, $read);
+        self::assertSame(substr($frame, 4), $read->getRemainingBytes());
+        self::assertGreaterThan(2.0, microtime(true) - $start);
+        self::assertTrue($connection->isConnected());
+
+        fclose($serverSocket);
+    }
+
+    public function testSocketTimeoutBoundsSilenceMidFrameWithHeartbeatsOn(): void
+    {
+        // The last byte arrives at 0.8 s, so 1.0 s of silence ends at 1.8 s, long
+        // before two heartbeat intervals (10 s).
+        [$elapsed, $message] = $this->readFrameThatStopsAfterThreeChunks(heartbeatInterval: 5);
+
+        self::assertStringContainsString('1.0s without inbound data', $message);
+        self::assertGreaterThanOrEqual(1.7, $elapsed);
+        self::assertLessThan(4.0, $elapsed);
+    }
+
+    public function testSocketTimeoutBoundsTheWholeReadWithHeartbeatsOff(): void
+    {
+        // The chunks at 0.4 s and 0.8 s do not extend the 1.0 s budget.
+        [$elapsed, $message] = $this->readFrameThatStopsAfterThreeChunks(heartbeatInterval: 0);
+
+        self::assertStringContainsString('Read timed out after 1.0s with an incomplete frame', $message);
+        self::assertGreaterThanOrEqual(0.9, $elapsed);
+        self::assertLessThan(1.6, $elapsed);
+    }
+
+    /**
+     * Read a 64-byte frame with a socket timeout of 1.0 s from a peer that sends
+     * chunks at 0 s, 0.4 s and 0.8 s and then stops. The read must close the connection.
+     *
+     * @return array{float, string} Elapsed seconds and the exception message
+     */
+    private function readFrameThatStopsAfterThreeChunks(int $heartbeatInterval): array
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+        $connection->setHeartbeatInterval($heartbeatInterval);
+        $connection->setSocketTimeout(1.0);
+        $now = microtime(true);
+        (new \ReflectionProperty($connection, 'lastReadAt'))->setValue($connection, $now);
+        (new \ReflectionProperty($connection, 'lastWriteAt'))->setValue($connection, $now);
+
+        $chunks = [pack('N', 64) . pack('n', 0x0003), 'aaaa', 'aaaa'];
+        $pid = $this->forkSlowWriter($serverSocket, $chunks, 0.4);
+
+        $start = microtime(true);
+        try {
+            $connection->readFrame(8.0);
+            self::fail('A peer that stops mid-frame must close the connection');
+        } catch (ConnectionException $exception) {
+            $elapsed = microtime(true) - $start;
+        } finally {
+            pcntl_waitpid($pid, $status);
+        }
+
+        self::assertStringContainsString('incomplete frame (10 of 64 bytes)', $exception->getMessage());
+        self::assertFalse($connection->isConnected());
+
+        fclose($serverSocket);
+
+        return [$elapsed, $exception->getMessage()];
+    }
+
     public function testOutboundHeartbeatIsSentDuringSlowMidFrameRead(): void
     {
         [$serverSocket, $clientSocket] = $this->createSocketPair();
