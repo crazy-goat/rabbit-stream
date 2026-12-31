@@ -1446,9 +1446,11 @@ public function readLoop(?int $maxFrames = null, ?float $timeout = null): int
   - a frame is incomplete and its read times out. The connection then closes.
   - a heartbeat write times out during an incomplete frame. The connection then closes.
   - a frame is larger than the maximum frame size. The connection then closes.
-- `DeserializationException` - If a server-push frame cannot be deserialized
+- `DeserializationException` - If a frame cannot be deserialized
+- `ProtocolException` - If a server-push frame has an unexpected version, or a `ConsumerUpdate` handler or an automatic reconnect fails with a broker error
+- `UnexpectedResponseException` - If a `ConsumerUpdate` handler or an automatic reconnect gets a reply of the wrong type
 - `InvalidArgumentException` - If a registered `ConsumerUpdate` callback or handler returns an invalid reply, for example an offset type outside 0 to 5
-- `TimeoutException` - If a reply this loop must send (a heartbeat echo, a server-close acknowledgement or a ConsumerUpdate reply) cannot be written within the socket timeout
+- `TimeoutException` - If a reply this loop must send (a heartbeat echo, a server-close acknowledgement or a ConsumerUpdate reply) cannot be written within the socket timeout, or a request of a handler gets no reply
 
 An exception that a callback throws (publish confirm, publish error, deliver or metadata update) reaches the caller of `readLoop()`. An exception that a `ConsumerUpdate` callback or handler throws also reaches the caller, after the loop sends a `none` reply. For example, a single-active-consumer handler of a `Consumer` can raise `ProtocolException` or `UnexpectedResponseException` from its `queryOffset()` call.
 

@@ -624,18 +624,20 @@ interface ConnectionInterface
      *                                 the connection closes or the socket is stopped.
      * @return int Number of frames dispatched; 0 means the loop ended on timeout, stop or
      *                                 disconnect without handling a frame.
-     * @throws ConnectionException If the socket is not connected, `stream_select()` fails, or
-     *                                 a read fails.
-     * @throws DeserializationException If a server-push frame cannot be deserialized.
-     * @throws ProtocolException If a registered ConsumerUpdate handler's nested offset
-     *                                 query fails with a non-OK broker response.
-     * @throws UnexpectedResponseException If a registered ConsumerUpdate handler's nested
-     *                                 offset query gets a reply of the wrong type.
-     * @throws InvalidArgumentException If a registered ConsumerUpdate handler returns
-     *                                 an offset type outside the protocol's reply range (0-5).
-     * @throws TimeoutException If a reply this loop must send (a heartbeat echo, a
-     *                                 server-close acknowledgement or a ConsumerUpdate reply)
-     *                                 cannot be written within the socket timeout.
+     * @throws ConnectionException If the socket is not connected, a select, read or write fails, the
+     *                                  peer closes the connection or sends nothing for two heartbeat
+     *                                  intervals, an incomplete frame times out (also on its heartbeat
+     *                                  write), a frame is over the size limit, or signal interruptions
+     *                                  outrun StreamConnection::readLoop()'s retry bound.
+     * @throws DeserializationException If a frame cannot be deserialized.
+     * @throws ProtocolException If a server-push frame has an unexpected version, or a
+     *                                  ConsumerUpdate handler or reconnect fails with a broker error.
+     * @throws UnexpectedResponseException If a ConsumerUpdate handler or reconnect gets a reply of
+     *                                  the wrong type.
+     * @throws InvalidArgumentException If a ConsumerUpdate callback or handler returns an invalid reply.
+     * @throws TimeoutException If a reply this loop must send (heartbeat echo, server-close
+     *                                  acknowledgement, ConsumerUpdate reply) cannot be written in
+     *                                  time, or a handler request gets no reply.
      */
     public function readLoop(?int $maxFrames = null, ?float $timeout = null): int;
 

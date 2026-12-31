@@ -203,7 +203,7 @@ public function read(float $timeout = 5.0): array
 
 #### Exceptions
 
-- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, or if the `queryOffset()` call of a single-active-consumer handler fails. The handler runs inside the read loop, so its exception reaches this call.
+- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
 - `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response
 - `ConnectionException` - If the socket is not connected, or a read or write fails while the consumer sends one of these frames:
   - credit
@@ -212,9 +212,9 @@ public function read(float $timeout = 5.0): array
   - a server-close acknowledgement
   - a ConsumerUpdate reply
   - a re-subscribe request
-- `DeserializationException` - If a delivered chunk or server-push frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe request gets no reply in time
-- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame exceeds the negotiated outgoing frame size
+- `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
+- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe or offset query request gets no reply in time
+- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame or the auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
 
 A `$timeout` that elapses is not an exception. The method returns an empty array.
 
@@ -263,7 +263,7 @@ public function readOne(float $timeout = 5.0): ?Message
 
 #### Exceptions
 
-- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, or if the `queryOffset()` call of a single-active-consumer handler fails. The handler runs inside the read loop, so its exception reaches this call.
+- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
 - `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response
 - `ConnectionException` - If the socket is not connected, or a read or write fails while the consumer sends one of these frames:
   - credit
@@ -272,9 +272,9 @@ public function readOne(float $timeout = 5.0): ?Message
   - a server-close acknowledgement
   - a ConsumerUpdate reply
   - a re-subscribe request
-- `DeserializationException` - If a delivered chunk or server-push frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe request gets no reply in time
-- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame exceeds the negotiated outgoing frame size
+- `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
+- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe or offset query request gets no reply in time
+- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame or the auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
 
 A `$timeout` that elapses is not an exception. The method returns `null`.
 
@@ -685,7 +685,7 @@ None
 - `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code
 - `ConnectionException` - If the socket is not connected or the exchange fails
 - `DeserializationException` - If the Unsubscribe response frame cannot be deserialized
-- `TimeoutException` - If the Unsubscribe response does not arrive in time
+- `TimeoutException` - If a write does not start within the socket timeout, or the Unsubscribe response does not arrive in time
 - `InvalidArgumentException` - If the auto-commit `StoreOffset` frame or the Unsubscribe frame exceeds the negotiated outgoing frame size
 
 #### Example

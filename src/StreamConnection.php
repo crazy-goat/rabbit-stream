@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Internal\StreamPushDispatcher;
 use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use CrazyGoat\RabbitStream\Request\HeartbeatRequestV1;
@@ -1743,9 +1744,17 @@ class StreamConnection
      * @return int Number of frames processed (dispatched server-push frames plus any
      *             discarded non-server-push frames); 0 means the loop ended
      *             on timeout, stop() or disconnect without handling any frame
-     * @throws ConnectionException If the socket is not connected, if a select fails
-     *                             and is not a signal interruption, or if signal
-     *                             interruptions outrun the retry bound above
+     * @throws ConnectionException If the socket is not connected, a select, read or write fails, the
+     *                              peer closes the connection or sends nothing for two heartbeat
+     *                              intervals, an incomplete frame times out (also on its heartbeat
+     *                              write), a frame is over the size limit, or signal interruptions
+     *                              outrun the retry bound above
+     * @throws DeserializationException If a frame cannot be deserialized
+     * @throws ProtocolException If a server-push frame has an unexpected version, or a handler or
+     *                              reconnect fails with a broker error
+     * @throws UnexpectedResponseException If a handler or reconnect gets a reply of the wrong type
+     * @throws InvalidArgumentException If a ConsumerUpdate callback or handler returns an invalid reply
+     * @throws TimeoutException If a write cannot start in time, or a handler request gets no reply
      */
     public function readLoop(?int $maxFrames = null, ?float $timeout = null): int
     {

@@ -105,9 +105,8 @@ $consumer = $connection->createSuperStreamConsumer(
 ### read()
 
 Return whatever messages are already buffered across all partitions without
-blocking; only if nothing is buffered anywhere does this run a single
-bounded read against the connection and then collect whatever became
-buffered.
+blocking; only if nothing is buffered anywhere does this wait, until a message
+arrives or `$timeout` elapses, and then collect whatever became buffered.
 
 ```php
 /** @return Message[] */
@@ -118,11 +117,22 @@ public function read(float $timeout = 5.0): array
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `$timeout` | `float` | No | Maximum time for the one bounded read pass, in seconds. Default: `5.0` |
+| `$timeout` | `float` | No | Maximum time to wait for a message, in seconds. Default: `5.0` |
 
 #### Return Value
 
 `Message[]` - messages from every partition that had data, in no particular cross-partition order. Use `Message::getStream()` to tell which partition each one came from.
+
+#### Exceptions
+
+- `ProtocolException` - If a partition refresh or a re-subscribe fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version
+- `UnexpectedResponseException` - If a Partitions, StreamStats or QueryOffset reply has the wrong type
+- `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
+- `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
+- `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time
+- `InvalidArgumentException` - If a frame exceeds the negotiated outgoing frame size, or a partition refresh would exceed `maxSubscribers`
+
+A `$timeout` that elapses is not an exception. The method returns an empty array.
 
 #### Example
 
@@ -136,7 +146,7 @@ foreach ($consumer->read(timeout: 5.0) as $message) {
 #### Notes
 
 - If any partition already has buffered messages, this call does not read frames from the socket. It drains every partition's buffer. The drain can write withheld credit and auto-commit `StoreOffset` frames.
-- Otherwise it performs exactly one bounded read-loop pass, then drains whatever arrived
+- Otherwise it reads frames until a message arrives or `$timeout` elapses. Frames without messages (heartbeats, confirms, `ConsumerUpdate`) do not end the wait
 - May return an empty array if the timeout expires with no messages anywhere
 
 ---
@@ -154,11 +164,22 @@ public function readOne(float $timeout = 5.0): ?Message
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `$timeout` | `float` | No | Maximum time for the one bounded read pass, in seconds. Default: `5.0` |
+| `$timeout` | `float` | No | Maximum time to wait for a message, in seconds. Default: `5.0` |
 
 #### Return Value
 
 `?Message` - a single message, or `null` if nothing arrived within the timeout
+
+#### Exceptions
+
+- `ProtocolException` - If a partition refresh or a re-subscribe fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, if the broker rejected a credit grant of the partition that is read from, or if a server-push frame has an unexpected version
+- `UnexpectedResponseException` - If a Partitions, StreamStats or QueryOffset reply has the wrong type
+- `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
+- `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
+- `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time
+- `InvalidArgumentException` - If a frame exceeds the negotiated outgoing frame size, or a partition refresh would exceed `maxSubscribers`
+
+A `$timeout` that elapses is not an exception. The method returns `null`.
 
 #### Example
 

@@ -35,18 +35,18 @@ interface ConsumerInterface
      *                       does not poll the socket.
      * @return Message[] Every buffered unread message, oldest first; an empty
      *                            array when none arrived within $timeout.
-     * @throws ProtocolException If re-establishing a lost subscription fails with a
-     *                            non-retryable broker error.
-     * @throws UnexpectedResponseException If the StreamStats reply used while
-     *                            re-subscribing is not a StreamStats response.
-     * @throws ConnectionException If the socket is not connected or a read/write fails.
-     * @throws DeserializationException If a delivered chunk or server-push frame cannot
-     *                            be deserialized.
-     * @throws TimeoutException If a credit or heartbeat frame cannot be written within
-     *                            the socket timeout, or a re-subscribe request does not get
-     *                            a reply in time.
-     * @throws InvalidArgumentException If re-establishing a lost subscription builds a
-     *                            Subscribe frame that exceeds the negotiated outgoing frame size.
+     * @throws ProtocolException If a re-subscribe fails with a non-retryable broker error, the broker
+     *                             rejected a credit grant, the offset query of a single-active-consumer
+     *                             handover fails, or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe or the
+     *                             QueryOffset reply of a handover has the wrong type.
+     * @throws ConnectionException If the socket is not connected, or a read or write fails.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
+     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or a
+     *                             re-subscribe or offset query request gets no reply.
+     * @throws InvalidArgumentException If a re-subscribe or auto-commit StoreOffset frame exceeds the
+     *                             negotiated outgoing frame size.
      */
     public function read(float $timeout = 5.0): array;
 
@@ -61,18 +61,18 @@ interface ConsumerInterface
      *                       buffered and does not poll the socket.
      * @return Message|null The oldest unread message, or null when none arrived
      *                            within $timeout.
-     * @throws ProtocolException If re-establishing a lost subscription fails with a
-     *                            non-retryable broker error.
-     * @throws UnexpectedResponseException If the StreamStats reply used while
-     *                            re-subscribing is not a StreamStats response.
-     * @throws ConnectionException If the socket is not connected or a read/write fails.
-     * @throws DeserializationException If a delivered chunk or server-push frame cannot
-     *                            be deserialized.
-     * @throws TimeoutException If a credit or heartbeat frame cannot be written within
-     *                            the socket timeout, or a re-subscribe request does not get
-     *                            a reply in time.
-     * @throws InvalidArgumentException If re-establishing a lost subscription builds a
-     *                            Subscribe frame that exceeds the negotiated outgoing frame size.
+     * @throws ProtocolException If a re-subscribe fails with a non-retryable broker error, the broker
+     *                             rejected a credit grant, the offset query of a single-active-consumer
+     *                             handover fails, or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe or the
+     *                             QueryOffset reply of a handover has the wrong type.
+     * @throws ConnectionException If the socket is not connected, or a read or write fails.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
+     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or a
+     *                             re-subscribe or offset query request gets no reply.
+     * @throws InvalidArgumentException If a re-subscribe or auto-commit StoreOffset frame exceeds the
+     *                             negotiated outgoing frame size.
      */
     public function readOne(float $timeout = 5.0): ?Message;
 
@@ -146,14 +146,13 @@ interface ConsumerInterface
      * Idempotent: a second call is a no-op, so the subscription id cannot be
      * handed back twice (and then to two live consumers at once).
      *
-     * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK
-     *                            response code.
+     * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK response code.
      * @throws ConnectionException If the socket is not connected or the exchange fails.
-     * @throws DeserializationException If the Unsubscribe response frame cannot be
-     *                            deserialized.
-     * @throws TimeoutException If the Unsubscribe response does not arrive in time.
-     * @throws InvalidArgumentException If the Unsubscribe (or the auto-commit
-     *                            StoreOffset) frame exceeds the negotiated outgoing frame size.
+     * @throws DeserializationException If the Unsubscribe response frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or the Unsubscribe response does
+     *                             not arrive in time.
+     * @throws InvalidArgumentException If the auto-commit StoreOffset or the Unsubscribe frame exceeds
+     *                             the negotiated outgoing frame size.
      */
     public function close(): void;
 

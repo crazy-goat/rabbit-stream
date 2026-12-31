@@ -154,6 +154,17 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param float $timeout Seconds to wait for at least one buffered message.
      * @return Message[] Messages from all partitions, oldest first within each partition.
+     * @throws ProtocolException If a partition refresh or re-subscribe fails with a non-retryable
+     *                             broker error, the offset query of a single-active-consumer handover
+     *                             fails, or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats or QueryOffset reply has the
+     *                             wrong type.
+     * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
+     *                             finds no free subscription id.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or a request gets no reply.
+     * @throws InvalidArgumentException If a frame exceeds the negotiated outgoing frame size, or a
+     *                             refresh would exceed maxSubscribers.
      */
     public function read(float $timeout = 5.0): array
     {
@@ -174,6 +185,18 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param float $timeout Seconds to wait for a message before giving up.
      * @return Message|null The next message, or null when none arrives in time.
+     * @throws ProtocolException If a partition refresh or re-subscribe fails with a non-retryable
+     *                             broker error, the offset query of a single-active-consumer handover
+     *                             fails, the broker rejected a credit grant of the partition read from,
+     *                             or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats or QueryOffset reply has the
+     *                             wrong type.
+     * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
+     *                             finds no free subscription id.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or a request gets no reply.
+     * @throws InvalidArgumentException If a frame exceeds the negotiated outgoing frame size, or a
+     *                             refresh would exceed maxSubscribers.
      */
     public function readOne(float $timeout = 5.0): ?Message
     {
