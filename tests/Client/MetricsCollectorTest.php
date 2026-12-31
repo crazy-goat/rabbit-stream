@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Request\TuneRequestV1;
+use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 use CrazyGoat\RabbitStream\Response\OpenResponseV1;
 use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
 use CrazyGoat\RabbitStream\Response\PeerPropertiesResponseV1;
@@ -685,7 +686,7 @@ final class MetricsCollectorTest extends TestCase
     }
 
     /** A Deliver frame with one user-data chunk of $count entries. */
-    private function deliver(int $count, int $firstOffset): object
+    private function deliver(int $count, int $firstOffset): DeliverResponseV1
     {
         $data = '';
         for ($i = 0; $i < $count; $i++) {
@@ -694,16 +695,6 @@ final class MetricsCollectorTest extends TestCase
         $chunk = pack('CCnN', 0x50, 0, $count, $count) . pack('JJJ', 1000, 1, $firstOffset)
             . pack('NNN', crc32($data), strlen($data), 0) . "\x00\x00\x00\x00" . $data;
 
-        return new class ($chunk) {
-            public function __construct(private readonly string $chunk)
-            {
-            }
-
-            /** @return array{0: string, 1: int, 2: int} */
-            public function getChunkView(): array
-            {
-                return [$this->chunk, 0, strlen($this->chunk)];
-            }
-        };
+        return new DeliverResponseV1(1, $chunk);
     }
 }

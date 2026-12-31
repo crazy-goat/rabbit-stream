@@ -306,6 +306,17 @@ foreach ($consumer->getConsumers() as $partition => $partitionConsumer) {
 }
 ```
 
+Each partition consumer has its own committed chunk id, see
+[`Consumer::getCommittedChunkId()`](consumer.md#getcommittedchunkid):
+
+```php
+foreach ($consumer->getConsumers() as $partition => $partitionConsumer) {
+    if ($partitionConsumer instanceof Consumer) {
+        echo "{$partition}: " . ($partitionConsumer->getCommittedChunkId() ?? 'unknown') . "\n";
+    }
+}
+```
+
 ### isActive()
 
 Single-active-consumer activation state for one partition.

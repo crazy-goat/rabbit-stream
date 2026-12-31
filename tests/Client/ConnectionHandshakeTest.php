@@ -1102,7 +1102,7 @@ class ConnectionHandshakeTest extends TestCase
             $advertised[$command->getKey()] = [$command->getMinVersion(), $command->getMaxVersion()];
         }
         $this->assertSame(
-            [KeyEnum::PUBLISH->value => [1, 2]],
+            [KeyEnum::PUBLISH->value => [1, 2], KeyEnum::DELIVER->value => [1, 2]],
             $advertised,
             'only multi-version commands are advertised'
         );
@@ -1552,6 +1552,10 @@ class ConnectionHandshakeTest extends TestCase
         }
 
         $this->assertGreaterThan(0, $scanned, 'Drift guard scanned no request classes');
+
+        // Deliver is server-push: its versions are implemented by the parser of
+        // the response class, which accepts 1 and 2.
+        $implementedMax[KeyEnum::DELIVER->value] = 2;
 
         // Expected = client-initiated commands with more than one implemented
         // version. Advertising a single-version command adds nothing and risks

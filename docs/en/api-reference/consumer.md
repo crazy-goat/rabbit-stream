@@ -1054,6 +1054,35 @@ Whether `close()` has already run.
 public function isClosed(): bool
 ```
 
+### getCommittedChunkId()
+
+Return the committed chunk id that the broker sent with the last delivered chunk.
+
+```php
+public function getCommittedChunkId(): ?int
+```
+
+The value is the id (first offset) of the last chunk that the broker had committed when it
+sent that chunk. Use it to estimate the lag of the consumer:
+
+```php
+$message = $consumer->readOne();
+$committed = $consumer->getCommittedChunkId();
+
+if ($message !== null && $committed !== null) {
+    $lag = max(0, $committed - $message->getOffset());
+}
+```
+
+The estimate does not count the messages inside the last committed chunk, and it is only as
+new as the newest delivered chunk. The value is **not** an offset to store: do not pass it to
+`storeOffset()`.
+
+It is `null` before the first chunk, after a re-subscribe or a reconnect until a chunk of the
+new subscription arrives, and when the broker sends Deliver version 1 (RabbitMQ older than
+3.11, or a failed `ExchangeCommandVersions` exchange). The method is on `Consumer` only, not
+on `ConsumerInterface`.
+
 ### getCreditTarget()
 
 Return the current in-flight chunk target used by the adaptive credit window.

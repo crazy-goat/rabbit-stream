@@ -95,6 +95,9 @@ class Consumer implements ConsumerInterface
     private ?int $deliveryOffsetFilter = null;
     private bool $hasProcessedMessage = false;
 
+    /** CommittedChunkId of the last chunk delivered to the current subscription. */
+    private ?int $committedChunkId = null;
+
     /** Credit units (1 unit = 1 chunk) withheld because the buffer had no room when a chunk arrived. */
     private int $pendingCredits = 0;
 
@@ -477,6 +480,8 @@ class Consumer implements ConsumerInterface
         $this->bufferHead = 0;
         $this->unreadCount = 0;
         $this->active = !$this->singleActiveConsumer;
+        // The new subscription can be on another stream of the same name.
+        $this->committedChunkId = null;
     }
 
     /**
@@ -696,6 +701,7 @@ class Consumer implements ConsumerInterface
                 if ($this->subscription->isLost() || $this->awaitingSubscribeResponse) {
                     return;
                 }
+                $this->committedChunkId = $deliverResponse->getCommittedChunkId();
                 // The chunk is atomic on the wire and is always accepted in
                 // full — messages are never dropped, even past maxBufferSize.
                 // parseMessages() yields Message objects directly, without an
@@ -1336,6 +1342,26 @@ class Consumer implements ConsumerInterface
             $this->messagesProcessed = 0;
             $this->lastAutoCommitAt = microtime(true);
         }
+    }
+
+    /**
+     * The committed chunk id that the broker sent with the last chunk delivered to
+     * this consumer (Deliver version 2): the id (first offset) of the last chunk
+     * that was committed then. It can help to estimate the lag, for example as the
+     * distance to Message::getOffset() of the last processed message. It is not the
+     * offset of a processed message, so do not store it with storeOffset().
+     *
+     * The value belongs to the newest delivered chunk, whose messages can still be
+     * unread. It changes only when a chunk arrives.
+     *
+     * @return int|null Null before the first chunk of the current subscription (also
+     *                  after a re-subscribe or a reconnect), and when the broker
+     *                  sends Deliver version 1 (older than RabbitMQ 3.11, or no
+     *                  command version exchange).
+     */
+    public function getCommittedChunkId(): ?int
+    {
+        return $this->committedChunkId;
     }
 
     /**

@@ -126,8 +126,13 @@ osirisChunk:   bytes (encoded chunk data)
 | Field | Type | Description |
 |-------|------|-------------|
 | `subscriptionId` | uint8 | Consumer that should receive these messages |
-| `committedChunkId` | uint64 | (v2 only) Last chunk ID committed to disk |
+| `committedChunkId` | uint64 | (v2 only) Id (first offset) of the last chunk that the broker had committed when it sent this one |
 | `osirisChunk` | bytes | Binary chunk containing one or more messages |
+
+The broker sends version 2 to a connection that advertised Deliver versions 1–2 in
+`ExchangeCommandVersions` (RabbitMQ 3.11 or later); `Connection` does this. The client reads
+the version of each frame, so a version 1 frame is also accepted.
+`DeliverResponseV1::getCommittedChunkId()` returns the value, or `null` for version 1.
 
 **OsirisChunk Format:**
 The chunk contains multiple messages in a binary format. See [Osiris Chunk Format](../advanced/osiris-chunk-format.md) for details.

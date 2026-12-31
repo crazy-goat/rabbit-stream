@@ -22,6 +22,7 @@ use CrazyGoat\RabbitStream\Request\SubscribeRequestV1;
 use CrazyGoat\RabbitStream\Request\UnsubscribeRequestV1;
 use CrazyGoat\RabbitStream\Response\ConsumerUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\CreditResponseV1;
+use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
@@ -1436,22 +1437,7 @@ class ConsumerTest extends TestCase
         $chunkBytes = $this->buildOneEntryChunk('X');
 
         // Deliver 3 chunks of 1 message each — well past maxBufferSize=2.
-        $deliver = new class ($chunkBytes) {
-            public function __construct(private readonly string $bytes)
-            {
-            }
-
-            public function getChunkBytes(): string
-            {
-                return $this->bytes;
-            }
-
-            /** @return array{0: string, 1: int, 2: int} */
-            public function getChunkView(): array
-            {
-                return [$this->bytes, 0, strlen($this->bytes)];
-            }
-        };
+        $deliver = new DeliverResponseV1(1, $chunkBytes);
 
         $registeredCallback($deliver);
         $registeredCallback($deliver);
@@ -1501,19 +1487,39 @@ class ConsumerTest extends TestCase
         return [$consumer, $registeredCallback, $credits];
     }
 
-    private function deliverOf(string $chunkBytes): object
+    private function deliverOf(string $chunkBytes): DeliverResponseV1
     {
-        return new class ($chunkBytes) {
-            public function __construct(private readonly string $bytes)
-            {
-            }
+        return new DeliverResponseV1(1, $chunkBytes);
+    }
 
-            /** @return array{0: string, 1: int, 2: int} */
-            public function getChunkView(): array
-            {
-                return [$this->bytes, 0, strlen($this->bytes)];
-            }
-        };
+    public function testCommittedChunkIdIsTheValueOfTheLastDeliveredChunk(): void
+    {
+        [, $consumer, $deliver] = $this->makeConsumerWithHandlers();
+        $this->assertIsCallable($deliver);
+        $chunk = $this->buildOneEntryChunk('X');
+
+        $this->assertNull($consumer->getCommittedChunkId());
+        $deliver(new DeliverResponseV1(1, $chunk, committedChunkId: 40));
+        $this->assertSame(40, $consumer->getCommittedChunkId());
+        $deliver(new DeliverResponseV1(1, $chunk, committedChunkId: 70));
+        $this->assertSame(70, $consumer->getCommittedChunkId());
+        // The broker answers with version 1: the older value is not kept.
+        $deliver(new DeliverResponseV1(1, $chunk));
+        $this->assertNull($consumer->getCommittedChunkId());
+    }
+
+    public function testCommittedChunkIdIsForgottenWithTheSubscriptionAndIgnoresStaleChunks(): void
+    {
+        [, $consumer, $deliver] = $this->makeConsumerWithHandlers();
+        $this->assertIsCallable($deliver);
+        $chunk = $this->buildOneEntryChunk('X');
+        $deliver(new DeliverResponseV1(1, $chunk, committedChunkId: 40));
+
+        $consumer->onConnectionReestablished();
+        $this->assertNull($consumer->getCommittedChunkId());
+
+        $deliver(new DeliverResponseV1(1, $chunk, committedChunkId: 50));
+        $this->assertNull($consumer->getCommittedChunkId(), 'A chunk of the lost subscription is stale');
     }
 
     public function testSmallChunksGrowCreditTargetToFillByteWindow(): void
@@ -3264,17 +3270,7 @@ class ConsumerTest extends TestCase
         $this->assertIsCallable($registeredCallback);
 
         $chunkBytes = $this->buildOneEntryChunk($entryData);
-        $registeredCallback(new class ($chunkBytes) {
-            public function __construct(private readonly string $bytes)
-            {
-            }
-
-            /** @return array{0: string, 1: int, 2: int} */
-            public function getChunkView(): array
-            {
-                return [$this->bytes, 0, strlen($this->bytes)];
-            }
-        });
+        $registeredCallback(new DeliverResponseV1(1, $chunkBytes));
 
         return $consumer;
     }

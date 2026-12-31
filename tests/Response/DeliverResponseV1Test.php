@@ -25,7 +25,7 @@ class DeliverResponseV1Test extends TestCase
         $this->assertSame($chunkBytes, $response->getChunkBytes());
     }
 
-    public function testDeserializesV2FrameSkipsCommittedChunkId(): void
+    public function testDeserializesV2FrameReadsCommittedChunkId(): void
     {
         $chunkBytes = 'test-chunk-data';
         $committedChunkId = pack('J', 123456789);
@@ -40,6 +40,28 @@ class DeliverResponseV1Test extends TestCase
         $this->assertInstanceOf(DeliverResponseV1::class, $response);
         $this->assertSame(7, $response->getSubscriptionId());
         $this->assertSame($chunkBytes, $response->getChunkBytes());
+        $this->assertSame(123456789, $response->getCommittedChunkId());
+    }
+
+    public function testAVersion1FrameHasNoCommittedChunkId(): void
+    {
+        $raw = "\x00\x08\x00\x01\x07chunk";
+
+        $response = DeliverResponseV1::fromStreamBuffer(new ReadBuffer($raw));
+
+        $this->assertInstanceOf(DeliverResponseV1::class, $response);
+        $this->assertNull($response->getCommittedChunkId());
+        $this->assertSame('chunk', $response->getChunkBytes());
+    }
+
+    public function testACommittedChunkIdAbovePhpIntMaxIsRejected(): void
+    {
+        $raw = "\x00\x08\x00\x02\x07" . str_repeat("\xff", 8) . 'chunk';
+
+        $this->expectException(\CrazyGoat\RabbitStream\Exception\DeserializationException::class);
+        $this->expectExceptionMessage('exceeds PHP_INT_MAX');
+
+        DeliverResponseV1::fromStreamBuffer(new ReadBuffer($raw));
     }
 
     public function testThrowsOnWrongKey(): void
