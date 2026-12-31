@@ -5,11 +5,19 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Client;
 
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
+use CrazyGoat\RabbitStream\Internal\AmqpDecimalReader;
 use CrazyGoat\RabbitStream\Internal\AmqpScalarReader;
 use CrazyGoat\RabbitStream\Platform;
 
 /**
  * Decoder for AMQP 1.0 values and message sections.
+ *
+ * ## Decimals
+ *
+ * decimal32 (0x74), decimal64 (0x84) and decimal128 (0x94) decode to an exact
+ * PHP string such as `-1.50` or `1E+3`, never to a float (see
+ * {@see AmqpDecimalReader}). Like a char or a symbol, the result is not marked:
+ * it looks the same as an AMQP string.
  *
  * ## Map keys
  *
@@ -56,6 +64,11 @@ class AmqpDecoder
      * Format codes of the list types: list0 (0x45), list8 (0xc0) and list32 (0xd0).
      */
     private const LIST_FORMAT_CODES = [0x45, 0xc0, 0xd0];
+
+    /**
+     * Format codes of decimal32, decimal64 and decimal128.
+     */
+    private const DECIMAL_FORMAT_CODES = [0x74, 0x84, 0x94];
 
     /**
      * Default maximum nesting depth accepted while decoding (#397). Public so the
@@ -204,10 +217,13 @@ class AmqpDecoder
             0x71 => AmqpScalarReader::readInt32($data, $position), // int
             0x72 => AmqpScalarReader::readFloat($data, $position), // float
             0x73 => AmqpScalarReader::readChar($data, $position), // char (#1166)
+            0x74 => AmqpDecimalReader::readDecimal32($data, $position), // decimal32 (#1206)
             0x80 => AmqpScalarReader::readUint64($data, $position), // ulong
             0x81 => AmqpScalarReader::readInt64($data, $position), // long
             0x82 => AmqpScalarReader::readDouble($data, $position), // double
             0x83 => AmqpScalarReader::readTimestamp($data, $position), // timestamp
+            0x84 => AmqpDecimalReader::readDecimal64($data, $position), // decimal64 (#1206)
+            0x94 => AmqpDecimalReader::readDecimal128($data, $position), // decimal128 (#1206)
             0x98 => AmqpScalarReader::readUuid($data, $position), // uuid
 
             // Variable-width types (8-bit length)
@@ -356,10 +372,11 @@ class AmqpDecoder
                     // AMQP 1.0 defines Data as binary, so anything else is malformed.
                     // Silently dropping it (the pre-#452 behaviour) handed the caller
                     // an empty body with no exception and no way to notice the loss.
-                    if (!is_string($value)) {
+                    // A decimal decodes to a string, but it is a number, not binary.
+                    if (!is_string($value) || in_array($valueFormatCode, self::DECIMAL_FORMAT_CODES, true)) {
                         throw new DeserializationException(sprintf(
                             'Data section (0x75) must carry binary data, got %s',
-                            get_debug_type($value)
+                            is_string($value) ? 'decimal' : get_debug_type($value)
                         ));
                     }
                     if (!$isAccumulatingDataBody) {
