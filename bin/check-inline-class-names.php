@@ -6,9 +6,9 @@ declare(strict_types=1);
 // PHP-CS-Fixer imports most of them (`bin/lint.sh --fix`). This check finds the rest: a name whose
 // short name is taken in the file, which needs `use ... as Alias`.
 // Functions, constants, strings and comments (docblocks too) are not checked.
-
 use PhpParser\Error;
 use PhpParser\Node;
+use PhpParser\Node\Name;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use PhpParser\ParserFactory;
@@ -42,7 +42,7 @@ $finder = new class extends NodeVisitorAbstract {
     public function enterNode(Node $node): ?int
     {
         if ($node instanceof Node\Stmt\Namespace_) {
-            $this->namespaced = $node->name !== null;
+            $this->namespaced = $node->name instanceof Name;
             $this->aliases = [];
 
             return null;
@@ -59,19 +59,19 @@ $finder = new class extends NodeVisitorAbstract {
         // A function or constant name is allowed. Mark it before the traverser reaches it.
         if (
             ($node instanceof Node\Expr\FuncCall || $node instanceof Node\Expr\ConstFetch)
-            && $node->name instanceof Node\Name
+            && $node->name instanceof Name
         ) {
             $node->name->setAttribute('notAClass', true);
         }
 
-        if ($node instanceof Node\Name && $node->getAttribute('notAClass') !== true && $this->isInlineFullName($node)) {
+        if ($node instanceof Name && $node->getAttribute('notAClass') !== true && $this->isInlineFullName($node)) {
             $this->found[] = [$node->getStartLine(), $node->toCodeString()];
         }
 
         return null;
     }
 
-    private function isInlineFullName(Node\Name $name): bool
+    private function isInlineFullName(Name $name): bool
     {
         if ($name->isFullyQualified()) {
             return true;

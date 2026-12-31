@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Rector\CodeQuality\Rector\If_\ExplicitNullableObjectInstanceRector;
 use Rector\Config\RectorConfig;
 use Rector\DeadCode\Rector\ClassMethod\RemoveEmptyClassMethodRector;
 use Rector\Set\ValueObject\SetList;
@@ -20,6 +19,9 @@ return RectorConfig::configure()
     // the polyfill rules at PHP 8.1 too; rules for later versions stay inactive
     // because of withPhpVersion() above.
     ->withPhpSets(php81: true)
+    // Rules that add a class name import it, as PHP-CS-Fixer requires. PHP-CS-Fixer
+    // removes unused imports, and docblocks stay as written.
+    ->withImportNames(importDocBlockNames: false, removeUnusedImports: false)
     ->withSets([
         SetList::DEAD_CODE,
         SetList::CODE_QUALITY,
@@ -29,9 +31,6 @@ return RectorConfig::configure()
     // The empty missingMethod() in this test is intentional: the guard test
     // builds a ReflectionMethod for it, so removing it breaks the test.
     ->withSkip([
-        // Rewrites `$object === null` to `!$object instanceof \Full\Name`. PHP-CS-Fixer then adds
-        // an import for a plain null check, so keep the null check as written.
-        ExplicitNullableObjectInstanceRector::class,
         RemoveEmptyClassMethodRector::class => [
             __DIR__ . '/tests/Contract/InterfaceImplementationTest.php',
         ],

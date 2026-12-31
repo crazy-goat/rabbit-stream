@@ -15,13 +15,16 @@ class CheckInlineClassNamesTest extends TestCase
 {
     private const HEADER = "<?php\n\nnamespace App;\n\n";
 
+    private const DIRECTORIES = ['src', 'tests', 'examples', 'bin'];
+
     private string $root;
 
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/inline-names-' . bin2hex(random_bytes(6));
-        mkdir($this->root . '/src', 0777, true);
-        mkdir($this->root . '/tests', 0777, true);
+        foreach (self::DIRECTORIES as $directory) {
+            mkdir($this->root . '/' . $directory, 0777, true);
+        }
     }
 
     protected function tearDown(): void
@@ -55,16 +58,18 @@ class CheckInlineClassNamesTest extends TestCase
     }
 
     #[DataProvider('inlineNames')]
-    public function testFailsOnInlineNameInSrcAndTests(string $code): void
+    public function testFailsOnInlineNameInEveryDirectory(string $code): void
     {
-        file_put_contents($this->root . '/src/A.php', self::HEADER . $code);
-        file_put_contents($this->root . '/tests/B.php', self::HEADER . $code);
+        foreach (self::DIRECTORIES as $directory) {
+            file_put_contents($this->root . '/' . $directory . '/A.php', self::HEADER . $code);
+        }
 
         [$exit, $output] = $this->runCommand($this->checker());
 
         $this->assertSame(1, $exit, $output);
-        $this->assertStringContainsString('src/A.php:5: inline class name \\', $output);
-        $this->assertStringContainsString('tests/B.php:5: inline class name \\', $output);
+        foreach (self::DIRECTORIES as $directory) {
+            $this->assertStringContainsString($directory . '/A.php:5: inline class name \\', $output);
+        }
     }
 
     #[DataProvider('inlineNames')]
