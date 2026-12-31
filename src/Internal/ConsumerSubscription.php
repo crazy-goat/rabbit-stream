@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Internal;
 
+use Closure;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
@@ -11,8 +12,10 @@ use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
 use Throwable;
+use WeakMap;
 
 /**
  * Subscription lifecycle of a {@see \CrazyGoat\RabbitStream\Client\Consumer}: the lost/recreated
@@ -79,16 +82,19 @@ final class ConsumerSubscription
      * object to the handlers of every consumer of the stream, so they share one
      * probe (#1105). The entry goes away with the frame.
      *
-     * @var \WeakMap<object, bool>|null
+     * @var WeakMap<object, bool>|null
      */
-    private static ?\WeakMap $probeVerdicts = null;
+    private static ?WeakMap $probeVerdicts = null;
+
+    /** A restart on a recreated stream that is not logged yet. */
+    private bool $restartUnlogged = false;
 
     private float $nextResubscribeAt = 0.0;
     private float $resubscribeBackoff = self::RESUBSCRIBE_INITIAL_BACKOFF;
     private int $resubscribeCount = 0;
 
-    /** @var \Closure(): void */
-    private readonly \Closure $resetDeliveryState;
+    /** @var Closure(): void */
+    private readonly Closure $resetDeliveryState;
 
     /**
      * @param StreamConnection $connection Connection the consumer subscribes on.
@@ -119,7 +125,7 @@ final class ConsumerSubscription
         callable $resetDeliveryState,
         private readonly LoggerInterface $logger,
     ) {
-        $this->resetDeliveryState = \Closure::fromCallable($resetDeliveryState);
+        $this->resetDeliveryState = Closure::fromCallable($resetDeliveryState);
     }
 
     public function isLost(): bool
@@ -214,11 +220,15 @@ final class ConsumerSubscription
      *
      * @param bool $hasProcessedMessage Whether the consumer already read a message.
      * @param int $lastOffset Offset of the last processed message.
-     * @param callable(OffsetSpec, bool): void $sendSubscribe Sends the Subscribe frame
-     *        for the resume offset (Consumer::sendSubscribe()). The flag is true when
-     *        the stream was recreated: the caller must first forget its old position.
+     * @param callable(OffsetSpec, bool, Closure(): void): void $sendSubscribe Sends the
+     *        Subscribe frame for the resume offset (Consumer::sendSubscribe()). The flag
+     *        is true when the stream was recreated: the caller must first forget its old
+     *        position. It must call the closure once, when the broker's acceptance is
+     *        read: from then on the subscription is live, and a later MetadataUpdate
+     *        loses it again, also before $sendSubscribe returns (#1270).
      * @return bool|null Null when the subscription was never lost, true when it
-     *                   is live again, false when the stream is still
+     *                   is live again, false when it was lost again while the
+     *                   Subscribe was waited for, the stream is still
      *                   missing/unavailable, or its statistics are not settled
      *                   after a leader election, and the next attempt is scheduled
      *                   (back-off).
@@ -231,7 +241,7 @@ final class ConsumerSubscription
      * @throws \CrazyGoat\RabbitStream\Exception\DeserializationException If a re-subscribe response frame cannot be
      *                            deserialized.
      * @throws \CrazyGoat\RabbitStream\Exception\TimeoutException If a re-subscribe response does not arrive in time.
-     * @throws \InvalidArgumentException If the re-subscribe Subscribe frame exceeds the
+     * @throws InvalidArgumentException If the re-subscribe Subscribe frame exceeds the
      *                            negotiated outgoing frame size.
      */
     public function resubscribeIfLost(bool $hasProcessedMessage, int $lastOffset, callable $sendSubscribe): ?bool
@@ -243,6 +253,7 @@ final class ConsumerSubscription
             return false;
         }
 
+        $resubscribedBefore = $this->resubscribeCount;
         try {
             $resume = $this->resumeOffset($hasProcessedMessage, $lastOffset);
             if (!$resume instanceof OffsetSpec) {
@@ -252,8 +263,13 @@ final class ConsumerSubscription
             if ($this->streamRecreated && $hasProcessedMessage) {
                 $this->replacedStreamOffset = $lastOffset;
             }
-            $sendSubscribe($resume, $this->streamRecreated);
+            $sendSubscribe($resume, $this->streamRecreated, $this->confirmResubscribed(...));
         } catch (ProtocolException $e) {
+            // Once the Subscribe is accepted, the error comes from a later frame
+            // and says nothing about this subscription.
+            if ($this->resubscribeCount !== $resubscribedBefore) {
+                throw $e;
+            }
             $retryable = in_array(
                 $e->getResponseCode(),
                 [ResponseCodeEnum::STREAM_NOT_EXIST, ResponseCodeEnum::STREAM_NOT_AVAILABLE],
@@ -269,32 +285,61 @@ final class ConsumerSubscription
             }
             $this->scheduleRetry();
             return false;
+        } finally {
+            $this->logRestart();
         }
 
-        $restarted = $this->streamRecreated;
-        $replacedStreamOffset = $this->replacedStreamOffset;
+        return !$this->subscriptionLost;
+    }
+
+    /**
+     * The broker accepted the first Subscribe: a loss reported before its reply
+     * was read is about an earlier subscription.
+     */
+    public function confirmSubscribed(): void
+    {
         $this->subscriptionLost = false;
+    }
+
+    /**
+     * The broker accepted the re-subscribe. Runs while the reply is read, before
+     * any later frame, so it must not do I/O.
+     */
+    private function confirmResubscribed(): void
+    {
+        $this->subscriptionLost = false;
+        if ($this->streamRecreated) {
+            $this->restartedAfterRecreate = true;
+            $this->restartUnlogged = true;
+        }
         // The position now refers to the stream that answered the Subscribe;
         // a later loss is judged on its own evidence.
         $this->streamRecreated = false;
-        $this->replacedStreamOffset = null;
         $this->resubscribeCount++;
-        // Reported only here, after the Subscribe succeeded: retries of one
-        // recreate give one record, and a stream that stays deleted gives none.
-        if ($restarted) {
-            $this->restartedAfterRecreate = true;
-            $this->logger->warning(sprintf(
-                'Consumer %d on stream "%s" restarted from its initial OffsetSpec: '
-                . 'the stream was deleted and recreated',
-                $this->subscriptionId,
-                $this->stream
-            ), [
-                'subscriptionId' => $this->subscriptionId,
-                'stream' => $this->stream,
-                'lastOffset' => $replacedStreamOffset,
-            ]);
+    }
+
+    /**
+     * Reported only after the Subscribe succeeded: retries of one recreate give
+     * one record, and a stream that stays deleted gives none.
+     */
+    private function logRestart(): void
+    {
+        if (!$this->restartUnlogged) {
+            return;
         }
-        return true;
+        $lastOffset = $this->replacedStreamOffset;
+        $this->restartUnlogged = false;
+        $this->replacedStreamOffset = null;
+        $this->logger->warning(sprintf(
+            'Consumer %d on stream "%s" restarted from its initial OffsetSpec: '
+            . 'the stream was deleted and recreated',
+            $this->subscriptionId,
+            $this->stream
+        ), [
+            'subscriptionId' => $this->subscriptionId,
+            'stream' => $this->stream,
+            'lastOffset' => $lastOffset,
+        ]);
     }
 
     private function scheduleRetry(): void
@@ -440,7 +485,7 @@ final class ConsumerSubscription
         if ($update === null) {
             return $this->probeStreamRecreated();
         }
-        self::$probeVerdicts ??= new \WeakMap();
+        self::$probeVerdicts ??= new WeakMap();
 
         return self::$probeVerdicts[$update] ??= $this->probeStreamRecreated();
     }

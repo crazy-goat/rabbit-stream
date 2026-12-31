@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
+use Exception;
 
 class PublishErrorTest extends E2ETestCase
 {
@@ -24,7 +25,7 @@ class PublishErrorTest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors - stream may already be deleted
             }
             $this->connection->close();
@@ -65,7 +66,7 @@ class PublishErrorTest extends E2ETestCase
         // Publisher may already be gone due to stream deletion, so ignore close errors
         try {
             $producer->close();
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore - publisher already deleted by server
         }
     }
@@ -104,7 +105,7 @@ class PublishErrorTest extends E2ETestCase
         // Publisher may already be gone due to stream deletion, so ignore close errors
         try {
             $producer->close();
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore - publisher already deleted by server
         }
     }

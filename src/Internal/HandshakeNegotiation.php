@@ -143,12 +143,17 @@ final class HandshakeNegotiation
      * connection process. tests/E2E/ResolveOffsetSpecE2ETest.php proves the
      * unadvertised frame works on a broker that supports the command.
      *
-     * Publish is the only multi-version command today: v2 adds the per-message
+     * Publish and Deliver are the multi-version commands. Publish v2 adds the per-message
      * filter value and was introduced in RabbitMQ 3.13. Every broker the version
      * gate admits (>= 3.11) already knows the Publish key (`0x0002`), so
      * advertising v1–v2 is safe everywhere — 3.11 and 3.12 simply answer with a
-     * Publish range of 1–1 and the client stays on v1. DELIVER is deliberately
-     * absent: nothing consumes its v2 CommittedChunkId yet, so it must stay v1.
+     * Publish range of 1–1 and the client stays on v1.
+     *
+     * Deliver v2 adds CommittedChunkId (RabbitMQ 3.11). The broker never lists
+     * Deliver in its own reply, so supportsCommandVersion() cannot gate it: the
+     * version gate of this exchange is the guard. Every admitted release parses
+     * the Deliver key (`0x0008`) and switches the connection to version 2 when
+     * the advertised range ends at 2 (early 3.11 releases also require that it starts at 1).
      *
      * @return list<CommandVersion> Ranges to advertise.
      */
@@ -156,6 +161,7 @@ final class HandshakeNegotiation
     {
         return [
             new CommandVersion(KeyEnum::PUBLISH->value, 1, 2),
+            new CommandVersion(KeyEnum::DELIVER->value, 1, 2),
         ];
     }
 

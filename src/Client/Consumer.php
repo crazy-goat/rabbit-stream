@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
@@ -13,6 +15,7 @@ use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Internal\ConsumerSubscription;
+use CrazyGoat\RabbitStream\Internal\ResponseListeners;
 use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\Request\StoreOffsetRequestV1;
@@ -22,6 +25,7 @@ use CrazyGoat\RabbitStream\Response\ConsumerUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\CreditResponseV1;
 use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
 use CrazyGoat\RabbitStream\Response\QueryOffsetResponseV1;
+use CrazyGoat\RabbitStream\Response\SubscribeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Util\ReferenceLength;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
@@ -92,16 +96,20 @@ class Consumer implements ConsumerInterface
     private ?int $deliveryOffsetFilter = null;
     private bool $hasProcessedMessage = false;
 
+    /** CommittedChunkId of the last chunk delivered to the current subscription. */
+    private ?int $committedChunkId = null;
+
     /** Credit units (1 unit = 1 chunk) withheld because the buffer had no room when a chunk arrived. */
     private int $pendingCredits = 0;
 
     private ?ProtocolException $creditError = null;
 
     /**
-     * True while a Subscribe request of this consumer waits for its SubscribeResponse.
-     * The broker answers a Credit sent for an earlier consumer that used the same
-     * subscription id before that consumer's Subscribe, so a credit error seen in this
-     * window is stale (#885).
+     * True from the moment a Subscribe of this consumer is sent until its
+     * SubscribeResponse is read from the socket (#1270). A chunk seen in this window
+     * belongs to an earlier subscription with the same id. The broker answers a
+     * Credit sent for an earlier consumer that used this id before that consumer's
+     * Subscribe, so a credit error seen in this window is stale too (#885).
      */
     private bool $awaitingSubscribeResponse = false;
 
@@ -126,7 +134,7 @@ class Consumer implements ConsumerInterface
      */
     private bool $active;
 
-    private ?\Closure $consumerUpdateCallback = null;
+    private ?Closure $consumerUpdateCallback = null;
 
     /**
      * Subscription lifecycle state (lost/recreated flags,
@@ -136,9 +144,10 @@ class Consumer implements ConsumerInterface
     private readonly ConsumerSubscription $subscription;
 
     /** Called with the subscription id once close() has run, so the owning Connection can reclaim it (#388). */
-    private readonly ?\Closure $onClose;
-    private readonly ?\Closure $postFilter;
+    private readonly ?Closure $onClose;
+    private readonly ?Closure $postFilter;
     private float $lastAutoCommitAt;
+    private readonly LoggerInterface $logger;
     private bool $closed = false;
 
     /**
@@ -235,10 +244,17 @@ class Consumer implements ConsumerInterface
      *                            corrupted chunks.
      * @param LoggerInterface|null $logger PSR-3 logger for warnings (a restart after the
      *                            stream was recreated, see wasStreamRecreated());
-     *                            defaults to a NullLogger.
+     *                            defaults to a NullLogger. Also logs metrics collector failures.
+     * @param int $maxUncompressedChunkSize Ceiling in bytes for the total declared
+     *                            uncompressed size of the compressed sub-batches of one
+     *                            delivered chunk (default 32 MiB). A chunk above it is
+     *                            rejected before the crossing sub-batch is inflated. The
+     *                            broker can put several batches in one chunk. A higher
+     *                            value allows more memory per chunk.
+     * @param MetricsCollectorInterface|null $metricsCollector Optional metrics hooks (#1156).
      * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit
      *                            is outside 1..MAX_CREDIT, $creditWindowBytes is
-     *                            negative, $maxDecodeDepth is below 1,
+     *                            negative, $maxDecodeDepth or $maxUncompressedChunkSize is below 1,
      *                            $singleActiveConsumer is set without $name, $name is
      *                            longer than 255 bytes while $singleActiveConsumer is set
      *                            or auto-commit is enabled, or the serialized Subscribe
@@ -271,9 +287,15 @@ class Consumer implements ConsumerInterface
         ?callable $postFilter = null,
         private readonly ?float $autoCommitIntervalSeconds = null,
         ?LoggerInterface $logger = null,
+        private readonly int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
+        private ?MetricsCollectorInterface $metricsCollector = null,
     ) {
-        $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
-        $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
+        if ($this->maxUncompressedChunkSize < 1) {
+            throw new InvalidArgumentException('maxUncompressedChunkSize must be at least 1');
+        }
+        $this->onClose = $onClose !== null ? Closure::fromCallable($onClose) : null;
+        $this->postFilter = $postFilter !== null ? Closure::fromCallable($postFilter) : null;
+        $this->logger = $logger ?? new NullLogger();
         if ($this->maxBufferSize <= 0) {
             throw new InvalidArgumentException('maxBufferSize must be greater than 0');
         }
@@ -329,7 +351,7 @@ class Consumer implements ConsumerInterface
      */
     public function onConsumerUpdate(callable $callback): void
     {
-        $this->consumerUpdateCallback = \Closure::fromCallable($callback);
+        $this->consumerUpdateCallback = Closure::fromCallable($callback);
     }
 
     /**
@@ -459,17 +481,22 @@ class Consumer implements ConsumerInterface
         $this->bufferHead = 0;
         $this->unreadCount = 0;
         $this->active = !$this->singleActiveConsumer;
+        // The new subscription can be on another stream of the same name.
+        $this->committedChunkId = null;
     }
 
     /**
      * Try once to re-establish a lost subscription. Returns true when the
      * subscription is live again (or was never lost), false when the stream is
-     * still missing/unavailable and the next attempt is scheduled (back-off).
+     * still missing/unavailable and the next attempt is scheduled (back-off). It is
+     * also false when a MetadataUpdate that follows the SubscribeResponse lost the
+     * new subscription before this call returned; the next attempt is then due at once.
      *
      * @return bool True when the subscription is live again (or was never lost),
      *                            false when the stream is still unavailable, or its
      *                            statistics are not settled after a leader election,
-     *                            and a retry has been scheduled.
+     *                            and a retry has been scheduled; false also when the
+     *                            new subscription was already lost again (no back-off).
      * @throws ProtocolException If the broker rejects the re-subscribe with any
      *                            error other than STREAM_NOT_EXIST / STREAM_NOT_AVAILABLE.
      * @throws UnexpectedResponseException If the StreamStats reply used to pick the
@@ -487,16 +514,16 @@ class Consumer implements ConsumerInterface
         $resubscribed = $this->subscription->resubscribeIfLost(
             $this->hasProcessedMessage,
             $this->lastOffset,
-            function (OffsetSpec $offset, bool $streamRecreated): void {
+            function (OffsetSpec $offset, bool $streamRecreated, Closure $confirm): void {
                 if ($streamRecreated) {
                     // The position belongs to the old stream. Forget it before the
-                    // Subscribe: a ConsumerUpdate that arrives while waiting for the
-                    // reply, a later resume and close() must not use it.
+                    // Subscribe: the ConsumerUpdate of the new subscription, a later
+                    // resume and close() must not use it, also when the Subscribe fails.
                     $this->hasProcessedMessage = false;
                     $this->lastOffset = 0;
                     $this->messagesProcessed = 0;
                 }
-                $this->sendSubscribe($offset);
+                $this->sendSubscribe($offset, $confirm);
             },
         );
         if ($resubscribed === null) {
@@ -505,11 +532,7 @@ class Consumer implements ConsumerInterface
         if (!$resubscribed) {
             return false;
         }
-        // Grow back to the adaptive target the previous subscription had reached.
-        if ($this->creditTarget > $this->initialCredit) {
-            $this->pendingCredits = $this->creditTarget - $this->initialCredit;
-            $this->sendPendingCredits();
-        }
+        $this->sendPendingCredits();
         return true;
     }
 
@@ -548,7 +571,7 @@ class Consumer implements ConsumerInterface
             $this->storeOwnPositionIfAhead($position, $processed);
         }
 
-        if ($this->consumerUpdateCallback instanceof \Closure) {
+        if ($this->consumerUpdateCallback instanceof Closure) {
             $offset = ($this->consumerUpdateCallback)($this->active, $this);
             $this->setDeliveryOffsetFilter($offset);
             return $offset;
@@ -605,8 +628,10 @@ class Consumer implements ConsumerInterface
     private function subscribe(): void
     {
         if ($this->singleActiveConsumer) {
-            // Registered before the subscribe request is sent: the broker may push
-            // ConsumerUpdate before or immediately after the SubscribeResponse.
+            // Registered before the subscribe request is sent: simple, and the handler is
+            // there whenever the ConsumerUpdate is read. The broker sends the
+            // SubscribeResponse before any Deliver or ConsumerUpdate of the new
+            // subscription (rabbit_stream_reader.erl, handle_subscription/5).
             $this->connection->registerConsumerUpdateHandler(
                 $this->subscriptionId,
                 fn(ConsumerUpdateResponseV1 $query): ?OffsetSpec => $this->defaultConsumerUpdateHandler($query)
@@ -663,14 +688,21 @@ class Consumer implements ConsumerInterface
         $this->connection->registerSubscriber(
             $this->subscriptionId,
             function ($deliverResponse): void {
-                // A chunk that arrives while the subscription is lost belongs to the old
-                // subscription. The re-subscribe resumes from the offset that the broker
-                // sends again, so the chunk is dropped unparsed: it adds no message to the
-                // buffer, does not change the resume-offset filter, and a corrupt stale
-                // chunk does not throw (#993).
-                if ($this->subscription->isLost()) {
+                // A chunk that arrives while the subscription is lost, or before the
+                // SubscribeResponse, belongs to an old subscription. The re-subscribe resumes
+                // from the offset that the broker sends again, so the chunk is dropped
+                // unparsed: it adds no message to the buffer, does not change the
+                // resume-offset filter, and a corrupt stale chunk does not throw (#993).
+                //
+                // This depends on the broker's order: it sends the SubscribeResponse before
+                // any Deliver or ConsumerUpdate of the new subscription
+                // (rabbit_stream_reader.erl, handle_subscription/5). Both conditions end when
+                // that response is read from the socket, also when a nested request() reads
+                // it (#1270).
+                if ($this->subscription->isLost() || $this->awaitingSubscribeResponse) {
                     return;
                 }
+                $this->committedChunkId = $deliverResponse->getCommittedChunkId();
                 // The chunk is atomic on the wire and is always accepted in
                 // full — messages are never dropped, even past maxBufferSize.
                 // parseMessages() yields Message objects directly, without an
@@ -681,6 +713,7 @@ class Consumer implements ConsumerInterface
                 // (#412, #484).
                 [$frameBuffer, $chunkOffset, $chunkLength] = $deliverResponse->getChunkView();
                 $messagesToBuffer = [];
+                $delivered = [];
                 $deliveryOffsetFilter = $this->deliveryOffsetFilter;
                 $parseException = null;
                 try {
@@ -691,6 +724,7 @@ class Consumer implements ConsumerInterface
                         stream: $this->stream,
                         maxDepth: $this->maxDecodeDepth,
                         verifyCrc: $this->verifyCrc,
+                        maxUncompressedChunkSize: $this->maxUncompressedChunkSize,
                     );
                     foreach ($messages as $message) {
                         if ($deliveryOffsetFilter !== null) {
@@ -699,7 +733,7 @@ class Consumer implements ConsumerInterface
                             }
                             $deliveryOffsetFilter = null;
                         }
-                        if ($this->postFilter instanceof \Closure && !($this->postFilter)($message)) {
+                        if ($this->postFilter instanceof Closure && !($this->postFilter)($message)) {
                             continue;
                         }
                         $messagesToBuffer[] = $message;
@@ -717,6 +751,7 @@ class Consumer implements ConsumerInterface
                             $this->buffer[] = $message;
                             $this->unreadCount++;
                         }
+                        $delivered = $messagesToBuffer;
                     }
                     $this->observeChunkSize($chunkLength);
                 } catch (Throwable $exception) {
@@ -737,6 +772,16 @@ class Consumer implements ConsumerInterface
                         if (!$parseException instanceof Throwable) {
                             throw $creditException;
                         }
+                    } finally {
+                        // Last, when the chunk is buffered and its credit is
+                        // counted: the collector may read frames or close this
+                        // consumer. A failed credit write leaves the chunk
+                        // readable, so it is still reported.
+                        foreach ($delivered as $message) {
+                            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                                $this->notifyMessageDelivered($message->getOffset());
+                            }
+                        }
                     }
                 }
             },
@@ -751,16 +796,17 @@ class Consumer implements ConsumerInterface
         );
 
         try {
-            $this->sendSubscribe($this->offset);
-        } catch (\Throwable $e) {
+            // A MetadataUpdate read before the response is about an earlier subscription.
+            $this->sendSubscribe($this->offset, $this->subscription->confirmSubscribed(...));
+        } catch (Throwable $e) {
             try {
                 $this->connection->unregisterSubscriber($this->subscriptionId);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the subscription failure.
             }
             try {
                 $this->connection->unregisterConsumerUpdateHandler($this->subscriptionId);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the subscription failure.
             }
             try {
@@ -768,39 +814,58 @@ class Consumer implements ConsumerInterface
                     $this->stream,
                     "subscription-{$this->subscriptionId}"
                 );
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Cleanup is best effort; preserve the subscription failure.
             }
             throw $e;
         }
     }
 
-    private function sendSubscribe(OffsetSpec $offset): void
+    /**
+     * @param Closure(): void $onAccepted Runs when the acceptance is read, before any later
+     *                                    frame (see ResponseListeners).
+     */
+    private function sendSubscribe(OffsetSpec $offset, Closure $onAccepted): void
     {
         $this->setDeliveryOffsetFilter($offset);
 
-        // Set before sending the subscribe request: a Deliver frame (and thus the
-        // deliver callback, which decrements creditsInFlight) can arrive while we
-        // are still waiting for the SubscribeResponse below.
-        $this->creditsInFlight = $this->initialCredit;
-
-        // request() correlates the reply: with single-active-consumer the broker
-        // may push ConsumerUpdate before the SubscribeResponse, and the handler's
-        // nested queryOffset() must not swallow our response.
+        // request() correlates the reply. The ConsumerUpdate of this subscription comes
+        // after the SubscribeResponse (handle_subscription/5), but other server-push
+        // frames can come inside this read, for example a ConsumerUpdate for another
+        // subscription on the same connection, whose handler calls the nested
+        // queryOffset(). Both round trips must get their own reply.
         $this->awaitingSubscribeResponse = true;
+        $accepted = false;
+        $accept = function () use (&$accepted, $onAccepted): void {
+            if ($accepted) {
+                return;
+            }
+            $accepted = true;
+            $this->awaitingSubscribeResponse = false;
+            // Chunks can arrive from here on, so the credit accounting starts now. The
+            // initial credit is in the Subscribe; the rest grows it back to the adaptive
+            // target of a previous subscription.
+            $this->creditsInFlight = $this->initialCredit;
+            $this->pendingCredits = $this->creditTarget - $this->initialCredit;
+            $onAccepted();
+        };
         try {
-            $this->connection->request(
-                new SubscribeRequestV1(
-                    $this->subscriptionId,
-                    $this->stream,
-                    $offset,
-                    $this->initialCredit,
-                    $this->subscription->buildSubscribeProperties(),
-                )
+            $request = new SubscribeRequestV1(
+                $this->subscriptionId,
+                $this->stream,
+                $offset,
+                $this->initialCredit,
+                $this->subscription->buildSubscribeProperties(),
             );
-        } catch (ProtocolException $e) {
-            $this->creditsInFlight = 0;
-            throw $e;
+            // A rejection is not an acceptance: request() throws it.
+            ResponseListeners::listen($request, static function (object $reply) use ($accept): void {
+                if ($reply instanceof SubscribeResponseV1) {
+                    $accept();
+                }
+            });
+            $this->connection->request($request);
+            // Already run by the connection; a test double of it does not do that.
+            $accept();
         } finally {
             $this->awaitingSubscribeResponse = false;
         }
@@ -824,23 +889,20 @@ class Consumer implements ConsumerInterface
      *                            does not poll the socket.
      * @return Message[] Every buffered unread message, oldest first; an empty array
      *                            when none arrived within $timeout.
-     * @throws ProtocolException If re-establishing a lost subscription fails with a
-     *                            non-retryable broker error.
-     * @throws UnexpectedResponseException If the StreamStats reply used while
-     *                            re-subscribing is not a StreamStats response.
-     * @throws ConnectionException If the socket is not connected or a read/write fails while
-     *                            sending credit, auto-commit StoreOffset, heartbeat echo,
-     *                            server-close acknowledgement, ConsumerUpdate reply or a
-     *                            re-subscribe request.
-     * @throws DeserializationException If a delivered chunk or server-push frame cannot
-     *                            be deserialized.
-     * @throws TimeoutException If a write it must make (credit, heartbeat echo,
-     *                            server-close acknowledgement, ConsumerUpdate reply or
-     *                            auto-commit StoreOffset) does not start within the socket
-     *                            timeout, or a re-subscribe Subscribe/StreamStats request
-     *                            does not get a reply in time.
-     * @throws InvalidArgumentException If re-establishing a lost subscription builds a
-     *                            Subscribe frame that exceeds the negotiated outgoing frame size.
+     * @throws ProtocolException If a re-subscribe or an automatic reconnect fails with a
+     *                             non-retryable broker error, the broker rejected a credit grant, the
+     *                             offset query of a single-active-consumer handover fails, or a
+     *                             server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe, the
+     *                             QueryOffset reply of a handover or a reply of an automatic reconnect
+     *                             has the wrong type.
+     * @throws ConnectionException If the socket is not connected, or a read or write fails.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
+     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or a
+     *                             re-subscribe or offset query request gets no reply.
+     * @throws InvalidArgumentException If a re-subscribe or auto-commit StoreOffset frame exceeds the
+     *                             negotiated outgoing frame size.
      */
     public function read(float $timeout = 5.0): array
     {
@@ -921,7 +983,12 @@ class Consumer implements ConsumerInterface
             // Credit held back while the buffer was full or the member was inactive
             // must reach the broker before the wait, or nothing is delivered.
             $this->sendPendingCredits();
-            if (!$this->resubscribeIfLost()) {
+            $resubscribed = $this->resubscribeIfLost();
+            // The new subscription can deliver before its Subscribe returns (#1270).
+            if ($this->hasUnread()) {
+                break;
+            }
+            if (!$resubscribed) {
                 // Stream still gone: keep servicing the socket until the next
                 // attempt is due (or the caller's deadline passes).
                 $slice = min($timeout, max(0.0, $this->subscription->getNextResubscribeAt() - microtime(true)));
@@ -1010,23 +1077,20 @@ class Consumer implements ConsumerInterface
      *                            buffered — it does not poll the socket.
      * @return Message|null The oldest unread message, or null when none arrived
      *                            within $timeout.
-     * @throws ProtocolException If re-establishing a lost subscription fails with a
-     *                            non-retryable broker error.
-     * @throws UnexpectedResponseException If the StreamStats reply used while
-     *                            re-subscribing is not a StreamStats response.
-     * @throws ConnectionException If the socket is not connected or a read/write fails while
-     *                            sending credit, auto-commit StoreOffset, heartbeat echo,
-     *                            server-close acknowledgement, ConsumerUpdate reply or a
-     *                            re-subscribe request.
-     * @throws DeserializationException If a delivered chunk or server-push frame cannot
-     *                            be deserialized.
-     * @throws TimeoutException If a write it must make (credit, heartbeat echo,
-     *                            server-close acknowledgement, ConsumerUpdate reply or
-     *                            auto-commit StoreOffset) does not start within the socket
-     *                            timeout, or a re-subscribe Subscribe/StreamStats request
-     *                            does not get a reply in time.
-     * @throws InvalidArgumentException If re-establishing a lost subscription builds a
-     *                            Subscribe frame that exceeds the negotiated outgoing frame size.
+     * @throws ProtocolException If a re-subscribe or an automatic reconnect fails with a
+     *                             non-retryable broker error, the broker rejected a credit grant, the
+     *                             offset query of a single-active-consumer handover fails, or a
+     *                             server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe, the
+     *                             QueryOffset reply of a handover or a reply of an automatic reconnect
+     *                             has the wrong type.
+     * @throws ConnectionException If the socket is not connected, or a read or write fails.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
+     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or a
+     *                             re-subscribe or offset query request gets no reply.
+     * @throws InvalidArgumentException If a re-subscribe or auto-commit StoreOffset frame exceeds the
+     *                             negotiated outgoing frame size.
      */
     public function readOne(float $timeout = 5.0): ?Message
     {
@@ -1142,12 +1206,16 @@ class Consumer implements ConsumerInterface
      * attempting the store and the Unsubscribe and reporting their failure. The
      * subscription id is released in every case.
      *
-     * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK
-     *                            response code.
+     * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK response code, or
+     *                             a ConsumerUpdate handler of a sibling consumer, run while close()
+     *                             waits for the reply, fails with it.
+     * @throws UnexpectedResponseException If such a sibling handler gets a reply of the wrong type.
      * @throws ConnectionException If the socket is not connected or the exchange fails.
-     * @throws DeserializationException If the Unsubscribe response frame cannot be
-     *                            deserialized.
-     * @throws TimeoutException If the Unsubscribe response does not arrive in time.
+     * @throws DeserializationException If the Unsubscribe response frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or the Unsubscribe response does
+     *                             not arrive in time.
+     * @throws InvalidArgumentException If the auto-commit StoreOffset or the Unsubscribe frame exceeds
+     *                             the negotiated outgoing frame size.
      */
     public function close(): void
     {
@@ -1200,9 +1268,11 @@ class Consumer implements ConsumerInterface
             $this->buffer = [];
             $this->bufferHead = 0;
             $this->unreadCount = 0;
+            // No credit for a subscription that no longer exists.
+            $this->pendingCredits = 0;
             // The id goes back to the pool even when the store or the Unsubscribe
             // fails — this consumer will never use it again either way (#388).
-            if ($this->onClose instanceof \Closure) {
+            if ($this->onClose instanceof Closure) {
                 ($this->onClose)($this->subscriptionId);
             }
         }
@@ -1228,6 +1298,32 @@ class Consumer implements ConsumerInterface
         return $this->autoCommit > 0 || $this->autoCommitIntervalSeconds !== null;
     }
 
+    /**
+     * Set (or clear) the metrics collector reported to by this consumer (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     * Connection::setMetricsCollector() calls this for every tracked consumer.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+    {
+        $this->metricsCollector = $collector;
+    }
+
+    private function notifyMessageDelivered(int $offset): void
+    {
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
+            return;
+        }
+        try {
+            $this->metricsCollector->messageDelivered($offset);
+        } catch (Throwable $exception) {
+            $this->logger->error('Metrics collector failed on messageDelivered', [
+                'offset' => $offset,
+                'exception' => $exception,
+            ]);
+        }
+    }
+
     private function maybeAutoCommit(): void
     {
         if ($this->name === null || !$this->active) {
@@ -1247,6 +1343,26 @@ class Consumer implements ConsumerInterface
             $this->messagesProcessed = 0;
             $this->lastAutoCommitAt = microtime(true);
         }
+    }
+
+    /**
+     * The committed chunk id that the broker sent with the last chunk delivered to
+     * this consumer (Deliver version 2): the id (first offset) of the last chunk
+     * that was committed then. It can help to estimate the lag, for example as the
+     * distance to Message::getOffset() of the last processed message. It is not the
+     * offset of a processed message, so do not store it with storeOffset().
+     *
+     * The value belongs to the newest delivered chunk, whose messages can still be
+     * unread. It changes only when a chunk arrives.
+     *
+     * @return int|null Null before the first chunk of the current subscription (also
+     *                  after a re-subscribe or a reconnect), and when the broker
+     *                  sends Deliver version 1 (older than RabbitMQ 3.11, or no
+     *                  command version exchange).
+     */
+    public function getCommittedChunkId(): ?int
+    {
+        return $this->committedChunkId;
     }
 
     /**

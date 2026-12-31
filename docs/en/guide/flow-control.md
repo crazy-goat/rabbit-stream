@@ -177,6 +177,7 @@ use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Client\AmqpMessageDecoder;
 use CrazyGoat\RabbitStream\Client\OsirisChunkParser;
 
+// processMessage() is a placeholder for your application code.
 // Inside your registerSubscriber() callback, once per delivered chunk:
 $messages = AmqpMessageDecoder::decodeAll(OsirisChunkParser::parse($deliver->getChunkBytes()));
 
@@ -197,6 +198,7 @@ $stream->sendMessage(new CreditRequestV1(1, 1));
 
 1. **Per chunk** (lowest latency) — send one credit for every chunk as you finish it:
    ```php
+   // processMessage() is a placeholder for your application code.
    $stream->registerSubscriber(1, function (DeliverResponseV1 $deliver) use ($stream): void {
        $messages = AmqpMessageDecoder::decodeAll(OsirisChunkParser::parse($deliver->getChunkBytes()));
        foreach ($messages as $message) {
@@ -209,6 +211,7 @@ $stream->sendMessage(new CreditRequestV1(1, 1));
 
 2. **Batched** (fewer frames, higher throughput) — count completed chunks and replenish every N:
    ```php
+   // processMessage() is a placeholder for your application code.
    $chunksDone = 0;
    $stream->registerSubscriber(1, function (DeliverResponseV1 $deliver) use ($stream, &$chunksDone): void {
        $messages = AmqpMessageDecoder::decodeAll(OsirisChunkParser::parse($deliver->getChunkBytes()));
@@ -226,6 +229,7 @@ $stream->sendMessage(new CreditRequestV1(1, 1));
 
 3. **Periodic** (time-based) — flush the accumulated chunk count on a timer:
    ```php
+   // processMessage() is a placeholder for your application code.
    $lastReplenish = microtime(true);
    $chunksDone = 0;
    
@@ -488,6 +492,7 @@ echo "All messages confirmed!\n";
 
 2. **Consumer message processing:**
    ```php
+   // processMessage() is a placeholder for your application code.
    // Low-level API
    $stream->registerSubscriber(1, function (DeliverResponseV1 $deliver) use ($stream): void {
        $messages = AmqpMessageDecoder::decodeAll(OsirisChunkParser::parse($deliver->getChunkBytes()));

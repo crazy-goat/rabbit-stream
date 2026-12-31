@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use Exception;
 
 class ConnectionTest extends E2ETestCase
 {
@@ -134,7 +135,7 @@ class ConnectionTest extends E2ETestCase
         $connection->createStream($streamName);
 
         // Second create should throw
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $connection->createStream($streamName);
 
         // Cleanup (won't be reached due to exception)

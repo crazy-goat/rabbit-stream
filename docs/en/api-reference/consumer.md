@@ -30,6 +30,8 @@ class Consumer
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
         ?LoggerInterface $logger = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
+        ?MetricsCollectorInterface $metricsCollector = null,
     );
     
     // Reading methods
@@ -75,9 +77,10 @@ $consumer = $connection->createConsumer(
     int $creditWindowBytes = 8 * 1024 * 1024, // Optional: adaptive credit window in bytes (0 = fixed initialCredit)
     int $maxDecodeDepth = 32,         // Optional: max AMQP nesting depth accepted when decoding
     bool $verifyCrc = true,           // Optional: verify CRC-32 for every delivered chunk
-        ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
-        ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
     int $maxBufferSize = 1000,        // Optional: Target buffer bound (message-granular)
+    ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
+    ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE, // Optional: per chunk
 ): ConsumerInterface
 ```
 
@@ -100,6 +103,7 @@ $consumer = $connection->createConsumer(
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. Dropped messages do not count as processed. |
 | `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158); evaluated when messages are processed, must be greater than 0 when set. Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
 | `$maxBufferSize` | `int` | No | Target ceiling, in **messages** (not chunks), on unread messages held in the client-side buffer. See [Flow Control](#flow-control) for the exact chunk-vs-message contract — once the buffer is full no new credit is granted, but every chunk already granted (in flight) is still accepted in full (messages are never dropped), so the buffer can exceed this by the chunks in flight (each granted within the target in force then, ≤ `MAX_CREDIT`; a later shrink of `creditTarget` does not revoke them), not by a single chunk's worth. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk. Default: 33 554 432 (32 MiB). A higher value means more memory per chunk. Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 ### Where the Decode Limit Applies
 
@@ -203,8 +207,8 @@ public function read(float $timeout = 5.0): array
 
 #### Exceptions
 
-- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, or if the `queryOffset()` call of a single-active-consumer handler fails. The handler runs inside the read loop, so its exception reaches this call.
-- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response
+- `ProtocolException` - If re-establishing a lost subscription or an automatic reconnect fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
+- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response, or an automatic reconnect gets a reply of the wrong type
 - `ConnectionException` - If the socket is not connected, or a read or write fails while the consumer sends one of these frames:
   - credit
   - auto-commit `StoreOffset`
@@ -212,9 +216,9 @@ public function read(float $timeout = 5.0): array
   - a server-close acknowledgement
   - a ConsumerUpdate reply
   - a re-subscribe request
-- `DeserializationException` - If a delivered chunk or server-push frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe request gets no reply in time
-- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame exceeds the negotiated outgoing frame size
+- `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
+- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe or offset query request gets no reply in time
+- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame or the auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
 
 A `$timeout` that elapses is not an exception. The method returns an empty array.
 
@@ -243,6 +247,19 @@ $messages = $consumer->read(timeout: 10.0);
 
 ---
 
+### setMetricsCollector()
+
+Set (or clear) the metrics collector reported to by this consumer (#1156):
+`messageDelivered()` fires for each message that enters the buffer (see the
+[Metrics guide](../guide/metrics.md)).
+
+```php
+public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+```
+
+`Connection::setMetricsCollector()` calls this for every tracked consumer. The method
+is on the `Consumer` class, not on `ConsumerInterface`.
+
 ### readOne()
 
 Read a single message from the stream.
@@ -263,8 +280,8 @@ public function readOne(float $timeout = 5.0): ?Message
 
 #### Exceptions
 
-- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, or if the `queryOffset()` call of a single-active-consumer handler fails. The handler runs inside the read loop, so its exception reaches this call.
-- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response
+- `ProtocolException` - If re-establishing a lost subscription or an automatic reconnect fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
+- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response, or an automatic reconnect gets a reply of the wrong type
 - `ConnectionException` - If the socket is not connected, or a read or write fails while the consumer sends one of these frames:
   - credit
   - auto-commit `StoreOffset`
@@ -272,9 +289,9 @@ public function readOne(float $timeout = 5.0): ?Message
   - a server-close acknowledgement
   - a ConsumerUpdate reply
   - a re-subscribe request
-- `DeserializationException` - If a delivered chunk or server-push frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe request gets no reply in time
-- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame exceeds the negotiated outgoing frame size
+- `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
+- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe or offset query request gets no reply in time
+- `InvalidArgumentException` - If the re-subscribe `Subscribe` frame or the auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
 
 A `$timeout` that elapses is not an exception. The method returns `null`.
 
@@ -345,7 +362,7 @@ public function drain(): array
 - Does not read frames from the socket (no `readLoop()` call)
 - Can write withheld credit and auto-commit `StoreOffset` frames, so it can raise `ConnectionException` or `TimeoutException`
 - Mirrors the tail of `read()` exactly
-- Used internally by `SuperStreamConsumer::read()` to collect each partition's buffered messages after one shared bounded read pass
+- Used internally by `SuperStreamConsumer::read()` to collect each partition's buffered messages after one shared wait
 
 ---
 
@@ -379,6 +396,7 @@ public function storeOffset(int $offset): void
 #### Example
 
 ```php
+// processMessage() is a placeholder for your application code.
 // Create a named consumer
 $consumer = $connection->createConsumer(
     'my-stream',
@@ -607,7 +625,10 @@ Attempts one re-subscribe when it is due, instead of waiting for the next
 `read()`/`readOne()`. During the back-off it returns `false` without a request. Returns `true` when the subscription is live (or was
 never lost) and `false` when the stream is still missing, or its statistics are not
 settled after a leader election, and the next attempt has been scheduled (back-off
-grows from 50 ms to 1 s). Broker errors other
+grows from 50 ms to 1 s). It also returns `false`
+when a `MetadataUpdate` that follows the `SubscribeResponse` lost the new
+subscription before the call returned; the next attempt is then due at once,
+without a back-off. Broker errors other
 than `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` are thrown as a
 `ProtocolException`.
 
@@ -681,15 +702,17 @@ None
 
 #### Exceptions
 
-- `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code
+- `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code, or a `ConsumerUpdate` handler of a sibling consumer, run while `close()` waits for the reply, fails with it
+- `UnexpectedResponseException` - If such a sibling handler gets a reply of the wrong type
 - `ConnectionException` - If the socket is not connected or the exchange fails
 - `DeserializationException` - If the Unsubscribe response frame cannot be deserialized
-- `TimeoutException` - If the Unsubscribe response does not arrive in time
+- `TimeoutException` - If a write does not start within the socket timeout, or the Unsubscribe response does not arrive in time
 - `InvalidArgumentException` - If the auto-commit `StoreOffset` frame or the Unsubscribe frame exceeds the negotiated outgoing frame size
 
 #### Example
 
 ```php
+// processMessage() is a placeholder for your application code.
 try {
     while ($message = $consumer->readOne()) {
         processMessage($message);
@@ -698,6 +721,8 @@ try {
     $consumer->close();
 }
 ```
+
+`while ($message = $consumer->readOne())` ends at the first 5-second idle period, when `readOne()` returns `null`. It does not mean that the stream has no more messages later. To keep consuming, use `while (true)` and skip the `null` results.
 
 #### Notes
 
@@ -954,6 +979,7 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 
+// processMessage() is a placeholder for your application code.
 $connection = Connection::create('localhost');
 
 try {
@@ -998,60 +1024,14 @@ try {
 With automatic reconnect enabled
 ([`Connection::create(reconnect: ...)`](connection.md#automatic-reconnect)),
 a `read()`/`readOne()` that meets a lost socket redials and re-subscribes
-within its own timeout, so the loop below is only needed for the default,
+within its own timeout, so a manual loop is only needed for the default,
 non-reconnecting connection. The manual pattern is also the place to add
 back-off and a retry limit when reconnect is disabled.
 
-```php
-use CrazyGoat\RabbitStream\Client\Connection;
-use CrazyGoat\RabbitStream\VO\OffsetSpec;
-use CrazyGoat\RabbitStream\Exception\ConnectionException;
-use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
-
-function consumeWithRetry(
-    Connection $connection,
-    string $stream,
-    string $consumerName,
-    callable $processor,
-    int $maxRetries = 3
-): void {
-    $retries = 0;
-    
-    while ($retries < $maxRetries) {
-        try {
-            // Try to resume from last offset
-            $offset = OffsetSpec::first();
-            $tempConsumer = $connection->createConsumer($stream, $offset, name: $consumerName);
-            $storedOffset = $tempConsumer->queryOffset();
-            $tempConsumer->close();
-
-            if ($storedOffset === null) {
-                echo "Starting from beginning\n";
-            } else {
-                $offset = OffsetSpec::offset($storedOffset + 1);
-                echo "Resuming at offset " . ($storedOffset + 1) . "\n";
-            }
-            
-            $consumer = $connection->createConsumer($stream, $offset, name: $consumerName);
-            
-            while ($message = $consumer->readOne()) {
-                $processor($message);
-                $consumer->storeOffset($message->getOffset());
-            }
-            
-            $consumer->close();
-            return;
-            
-        } catch (RabbitStreamExceptionInterface $e) {
-            $retries++;
-            echo "Error: {$e->getMessage()}. Retry {$retries}/{$maxRetries}\n";
-            sleep(1);
-        }
-    }
-    
-    throw new ConnectionException("Failed to consume after {$maxRetries} retries");
-}
-```
+See the `consumeWithRetry()` function in
+[Consuming → Consumer Recovery Pattern](../guide/consuming.md#consumer-recovery-pattern).
+It opens a new connection for each attempt, resumes from the stored offset, and
+delivers at least once.
 
 ---
 
@@ -1073,6 +1053,35 @@ Whether `close()` has already run.
 ```php
 public function isClosed(): bool
 ```
+
+### getCommittedChunkId()
+
+Return the committed chunk id that the broker sent with the last delivered chunk.
+
+```php
+public function getCommittedChunkId(): ?int
+```
+
+The value is the id (first offset) of the last chunk that the broker had committed when it
+sent that chunk. Use it to estimate the lag of the consumer:
+
+```php
+$message = $consumer->readOne();
+$committed = $consumer->getCommittedChunkId();
+
+if ($message !== null && $committed !== null) {
+    $lag = max(0, $committed - $message->getOffset());
+}
+```
+
+The estimate does not count the messages inside the last committed chunk, and it is only as
+new as the newest delivered chunk. The value is **not** an offset to store: do not pass it to
+`storeOffset()`.
+
+It is `null` before the first chunk, after a re-subscribe or a reconnect until a chunk of the
+new subscription arrives, and when the broker sends Deliver version 1 (RabbitMQ older than
+3.11, or a failed `ExchangeCommandVersions` exchange). The method is on `Consumer` only, not
+on `ConsumerInterface`.
 
 ### getCreditTarget()
 

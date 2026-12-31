@@ -381,8 +381,8 @@ partition a message in the aggregated `read()`/`readOne()` result came from.
 
 - `read(float $timeout = 5.0): array` — if any partition already has buffered
   messages, drains all of them across every partition **without blocking**;
-  otherwise it performs exactly one bounded read pass against the connection
-  and then collects whatever became buffered.
+  otherwise it waits until a message arrives or `$timeout` elapses, and then
+  collects whatever became buffered.
 - `readOne(float $timeout = 5.0): ?Message` — like `read()`, but returns at
   most one message, round-robining fairly across partitions that currently
   have buffered data (so one noisy partition can't starve the others).

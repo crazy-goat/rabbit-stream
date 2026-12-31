@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 /**
  * Issue #934: a single-active-consumer member that the broker demotes on a
@@ -39,7 +40,7 @@ class SuperStreamSingleActiveConsumerE2ETest extends E2ETestCase
             if ($connection instanceof Connection) {
                 try {
                     $connection->close();
-                } catch (\Exception) {
+                } catch (Exception) {
                     // Cleanup is best effort.
                 }
             }
@@ -47,12 +48,12 @@ class SuperStreamSingleActiveConsumerE2ETest extends E2ETestCase
         if ($this->admin instanceof Connection) {
             try {
                 $this->admin->deleteSuperStream($this->superStream);
-            } catch (\Exception) {
+            } catch (Exception) {
                 // The super stream may not exist when setUp() failed.
             }
             try {
                 $this->admin->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Cleanup is best effort.
             }
         }

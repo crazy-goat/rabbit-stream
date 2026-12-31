@@ -8,7 +8,9 @@ use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\Producer;
+use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 /**
  * Publisher and subscription ids are uint8 on the wire, so a connection has
@@ -38,7 +40,7 @@ class ConnectionResourceLimitsE2ETest extends E2ETestCase
         if ($connection instanceof Connection) {
             try {
                 $connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Already gone.
             }
             $connection->close();
@@ -108,7 +110,7 @@ class ConnectionResourceLimitsE2ETest extends E2ETestCase
         try {
             $connection->createProducer($this->streamName);
             $this->fail('The 257th simultaneous publisher must be refused');
-        } catch (\CrazyGoat\RabbitStream\Exception\ConnectionException $e) {
+        } catch (ConnectionException $e) {
             $this->assertStringContainsString('all 256 ids of this connection are in use', $e->getMessage());
         } finally {
             foreach ($producers as $producer) {

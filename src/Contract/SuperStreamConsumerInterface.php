@@ -53,8 +53,8 @@ interface SuperStreamConsumerInterface
 
     /**
      * Return whatever messages are already buffered across all partitions
-     * without blocking; only if nothing is buffered anywhere does this run a
-     * single bounded read against the connection and then collect whatever
+     * without blocking; only if nothing is buffered anywhere does this wait,
+     * until a message arrives or $timeout elapses, and then collect whatever
      * became buffered.
      *
      * @param float $timeout Seconds to wait for at least one buffered message
@@ -63,18 +63,18 @@ interface SuperStreamConsumerInterface
      * @return Message[] Messages from all partitions, each partition's buffered
      *                            messages oldest first; an empty array when none
      *                            arrived within $timeout.
-     * @throws ProtocolException If re-establishing a lost partition subscription fails
-     *                            with a non-retryable broker error.
-     * @throws UnexpectedResponseException If the StreamStats reply used while
-     *                            re-subscribing is not a StreamStats response.
-     * @throws ConnectionException If the socket is not connected or a read/write fails.
-     * @throws DeserializationException If a delivered chunk or server-push frame cannot
-     *                            be deserialized.
-     * @throws TimeoutException If a credit or heartbeat frame cannot be written within
-     *                            the socket timeout, or a re-subscribe request does not get
-     *                            a reply in time.
-     * @throws InvalidArgumentException If re-establishing a lost subscription builds a
-     *                            Subscribe frame that exceeds the negotiated outgoing frame size.
+     * @throws ProtocolException If a partition refresh, re-subscribe or automatic reconnect fails
+     *                             with a non-retryable broker error,
+     *                             the offset query of a single-active-consumer handover
+     *                             fails, or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats, QueryOffset or automatic
+     *                             reconnect reply has the wrong type.
+     * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
+     *                             finds no free subscription id.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or a request gets no reply.
+     * @throws InvalidArgumentException If a frame exceeds the negotiated outgoing frame size, or a
+     *                             refresh would exceed maxSubscribers.
      */
     public function read(float $timeout = 5.0): array;
 
@@ -86,18 +86,19 @@ interface SuperStreamConsumerInterface
      *                       returns immediately with whatever is already buffered.
      * @return Message|null The next message in round-robin order, or null when
      *                            none arrived within $timeout.
-     * @throws ProtocolException If re-establishing a lost partition subscription fails
-     *                            with a non-retryable broker error.
-     * @throws UnexpectedResponseException If the StreamStats reply used while
-     *                            re-subscribing is not a StreamStats response.
-     * @throws ConnectionException If the socket is not connected or a read/write fails.
-     * @throws DeserializationException If a delivered chunk or server-push frame cannot
-     *                            be deserialized.
-     * @throws TimeoutException If a credit or heartbeat frame cannot be written within
-     *                            the socket timeout, or a re-subscribe request does not get
-     *                            a reply in time.
-     * @throws InvalidArgumentException If re-establishing a lost subscription builds a
-     *                            Subscribe frame that exceeds the negotiated outgoing frame size.
+     * @throws ProtocolException If a partition refresh, re-subscribe or automatic reconnect fails
+     *                             with a non-retryable broker error,
+     *                             the offset query of a single-active-consumer handover
+     *                             fails, the broker rejected a credit grant of the partition read from,
+     *                             or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats, QueryOffset or automatic
+     *                             reconnect reply has the wrong type.
+     * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
+     *                             finds no free subscription id.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or a request gets no reply.
+     * @throws InvalidArgumentException If a frame exceeds the negotiated outgoing frame size, or a
+     *                             refresh would exceed maxSubscribers.
      */
     public function readOne(float $timeout = 5.0): ?Message;
 

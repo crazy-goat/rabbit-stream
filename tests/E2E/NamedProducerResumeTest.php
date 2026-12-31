@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class NamedProducerResumeTest extends E2ETestCase
 {
@@ -29,7 +30,7 @@ class NamedProducerResumeTest extends E2ETestCase
         if ($this->producer instanceof ProducerInterface) {
             try {
                 $this->producer->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
             $this->producer = null;
@@ -40,7 +41,7 @@ class NamedProducerResumeTest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
             $this->connection = null;
@@ -50,12 +51,12 @@ class NamedProducerResumeTest extends E2ETestCase
         if ($cleanup instanceof Connection) {
             try {
                 $cleanup->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
             try {
                 $cleanup->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
         }
@@ -65,7 +66,7 @@ class NamedProducerResumeTest extends E2ETestCase
     {
         try {
             return $this->createConnection();
-        } catch (\Exception) {
+        } catch (Exception) {
             return null;
         }
     }

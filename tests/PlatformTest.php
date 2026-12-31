@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
 use CrazyGoat\RabbitStream\Exception\UnsupportedPlatformException;
 use CrazyGoat\RabbitStream\Platform;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class PlatformTest extends TestCase
 {
@@ -31,6 +32,6 @@ class PlatformTest extends TestCase
         $exception = new UnsupportedPlatformException('32-bit');
 
         $this->assertInstanceOf(RabbitStreamExceptionInterface::class, $exception);
-        $this->assertInstanceOf(\RuntimeException::class, $exception);
+        $this->assertInstanceOf(RuntimeException::class, $exception);
     }
 }

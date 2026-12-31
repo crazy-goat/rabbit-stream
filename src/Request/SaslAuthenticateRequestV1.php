@@ -14,6 +14,7 @@ use CrazyGoat\RabbitStream\Trait\CommandTrait;
 use CrazyGoat\RabbitStream\Trait\CorrelationTrait;
 use CrazyGoat\RabbitStream\Trait\V1Trait;
 use CrazyGoat\RabbitStream\VO\Secret;
+use SensitiveParameter;
 
 class SaslAuthenticateRequestV1 implements
     ToStreamBufferInterface,
@@ -34,7 +35,7 @@ class SaslAuthenticateRequestV1 implements
     public function __construct(
         private string $mechanism,
         private string $username,
-        #[\SensitiveParameter] string $password,
+        #[SensitiveParameter] string $password,
     ) {
         $this->password = new Secret($password);
     }

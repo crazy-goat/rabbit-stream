@@ -7,6 +7,8 @@ namespace CrazyGoat\RabbitStream\Tests\VO;
 use CrazyGoat\RabbitStream\Tests\Client\HasReturnDescription;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionMethod;
 
 /**
  * Guards #418 against OffsetSpec's public factories regressing back to the
@@ -121,7 +123,7 @@ class OffsetSpecDocblockTest extends TestCase
      */
     public function testConstructorDocumentsItsThrows(): void
     {
-        $constructor = (new \ReflectionClass(OffsetSpec::class))->getConstructor();
+        $constructor = (new ReflectionClass(OffsetSpec::class))->getConstructor();
         $this->assertNotNull($constructor);
 
         $docblock = $constructor->getDocComment();
@@ -174,7 +176,7 @@ class OffsetSpecDocblockTest extends TestCase
      */
     public function testReturnDescriptionHandlesGenericTypesWithSpaces(): void
     {
-        $method = new \ReflectionMethod(self::class, 'hasReturnDescription');
+        $method = new ReflectionMethod(self::class, 'hasReturnDescription');
 
         $bare = "/**\n * @return array<string, string>\n */";
         $this->assertFalse(
@@ -198,11 +200,11 @@ class OffsetSpecDocblockTest extends TestCase
     /**
      * The public static factory methods on OffsetSpec.
      *
-     * @return list<\ReflectionMethod>
+     * @return list<ReflectionMethod>
      */
     private function factories(): array
     {
-        return (new \ReflectionClass(OffsetSpec::class))->getMethods(\ReflectionMethod::IS_STATIC);
+        return (new ReflectionClass(OffsetSpec::class))->getMethods(ReflectionMethod::IS_STATIC);
     }
 
     /**

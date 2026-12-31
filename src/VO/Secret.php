@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\VO;
 
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
+use SensitiveParameter;
 use WeakMap;
 
 /**
@@ -21,7 +22,7 @@ final class Secret
     /** @var WeakMap<self, string>|null */
     private static ?WeakMap $values = null;
 
-    public function __construct(#[\SensitiveParameter] string $value)
+    public function __construct(#[SensitiveParameter] string $value)
     {
         self::$values ??= new WeakMap();
         self::$values[$this] = $value;

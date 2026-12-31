@@ -27,6 +27,7 @@ fi
 step "php-cs-fixer" vendor/bin/php-cs-fixer fix --dry-run --diff
 step "phpcs" vendor/bin/phpcs --standard=phpcs.xml.dist
 step "rector" vendor/bin/rector process --dry-run
+step "inline-class-names" php bin/check-inline-class-names.php
 step "phpstan" vendor/bin/phpstan analyse --memory-limit=1G
 step "kb-lint" php bin/kb-lint.php
 step "docs-links" php bin/check-docs-links.php

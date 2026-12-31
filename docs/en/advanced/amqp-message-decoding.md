@@ -39,10 +39,13 @@ AMQP 1.0 uses a type-tag system where each value is prefixed with a format code:
 | 0x71 | int | Signed int | 4 bytes |
 | 0x72 | float | IEEE 754 float | 4 bytes |
 | 0x73 | char | Unicode code point (uint32), decoded to a UTF-8 string (#1166) | 4 bytes |
+| 0x74 | decimal32 | IEEE 754 decimal (BID), decoded to a string | 4 bytes |
 | 0x80 | ulong | Unsigned long | 8 bytes |
 | 0x81 | long | Signed long | 8 bytes |
 | 0x82 | double | IEEE 754 double | 8 bytes |
 | 0x83 | timestamp | Milliseconds since epoch | 8 bytes |
+| 0x84 | decimal64 | IEEE 754 decimal (BID), decoded to a string | 8 bytes |
+| 0x94 | decimal128 | IEEE 754 decimal (BID), decoded to a string | 16 bytes |
 | 0x98 | uuid | UUID (16 bytes) | 16 bytes |
 | 0xa0 | vbin8 | Binary data (8-bit length) | 1 byte + data |
 | 0xa1 | str8-utf8 | UTF-8 string (8-bit length) | 1 byte + data |
@@ -56,7 +59,52 @@ AMQP 1.0 uses a type-tag system where each value is prefixed with a format code:
 | 0xd1 | map32 | Map (32-bit length) | 4 bytes header + pairs |
 | 0x00 | described | Described type | descriptor + value |
 
-The decimal types (0x74 decimal32, 0x84 decimal64, 0x94 decimal128) are not decoded yet: they raise an unsupported-type `DeserializationException` (#1206).
+### Decimal Types
+
+`decimal32`, `decimal64` and `decimal128` are IEEE 754-2008 decimals in the Binary
+Integer Decimal (BID) encoding. They decode to an **exact PHP string**, never to a
+`float`, because a float would change values such as `0.1`.
+
+```php
+// decimal32 1.00: coefficient 100, exponent -2
+[$value] = AmqpDecoder::decodeValue("\x74\x31\x80\x00\x64", 0);
+// $value = "1.00"
+```
+
+The string is the "to-scientific-string" form of the
+[General Decimal Arithmetic](https://speleotrove.com/decimal/daconvs.html#reftostr)
+specification. A value is a sign, a coefficient (an integer) and an exponent:
+
+- A negative value starts with `-`. There is never a leading `+`. Negative zero
+  keeps its sign: `-0`, `-0.00`.
+- Trailing zeros are kept, because the exponent is part of the value: `1`, `1.0`
+  and `1.00` are different strings.
+- Let *adjusted* be `exponent + number of coefficient digits - 1`. If the exponent
+  is 0 or less and *adjusted* is -6 or more, the string has no `E`: `123`,
+  `1.23`, `0.000001`, `0.00`.
+- Otherwise the string is in scientific notation: one digit, then `.` and the
+  other digits if there are any, then `E`, a sign (always `+` or `-`) and
+  *adjusted*: `1E+3`, `1.234567E+9`, `1E-7`, `0E+3`.
+- Infinity is `Infinity` or `-Infinity`.
+- A quiet NaN is `NaN` and a signalling NaN is `sNaN`, with `-` if the sign bit
+  is set. A non-zero payload follows as decimal digits: `NaN123`, `-sNaN7`.
+- A non-canonical encoding decodes as IEEE 754 defines it: a coefficient above
+  the maximum of the type (7, 16 or 34 digits) is zero (the exponent and the sign
+  stay), and a NaN payload above the maximum (6, 15 or 33 digits) is dropped.
+
+The result is a plain string, like the result for a `char`, a `symbol` or a
+`string`: the decoder does not mark the AMQP type. A caller must know from the
+message contract which fields are decimals. A decimal is not accepted as the
+value of a Data section.
+
+`(float) $value` gives an approximate number. A finite value outside the range of a
+PHP float (possible with `decimal64` and `decimal128`) becomes `INF` or `0.0`. The cast
+does **not** work for the special values: `(float) "Infinity"` and `(float) "NaN"` are `0.0`.
+For exact arithmetic, pass the string to a decimal library such as `ext-bcmath`
+(which does not accept the `E` notation) or `brick/math`.
+
+`AmqpMessageEncoder` does not encode decimals. If you pass a decoded decimal back
+to `encodeValue()`, it is sent as an AMQP string.
 
 ### Fixed-Width Types
 

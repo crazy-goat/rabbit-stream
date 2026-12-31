@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class MultipleConsumersTest extends E2ETestCase
 {
@@ -52,7 +53,7 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn1->deleteStream($stream);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn1->close();
             $conn2->close();
@@ -91,7 +92,7 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($stream);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn->close();
         }
@@ -101,8 +102,8 @@ class MultipleConsumersTest extends E2ETestCase
     private function readAll(ConsumerInterface $consumer, int $expectedCount): array
     {
         $received = [];
-        $deadline = time() + 10;
-        while (count($received) < $expectedCount && time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while (count($received) < $expectedCount && microtime(true) < $deadline) {
             $messages = $consumer->read(timeout: 0.5);
             foreach ($messages as $msg) {
                 $received[] = $msg;
@@ -165,11 +166,11 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($streamA);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             try {
                 $conn->deleteStream($streamB);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn->close();
         }
@@ -229,11 +230,11 @@ class MultipleConsumersTest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($streamA);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             try {
                 $conn->deleteStream($streamB);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $conn->close();
         }
@@ -241,8 +242,8 @@ class MultipleConsumersTest extends E2ETestCase
 
     private function readOneWithTimeout(ConsumerInterface $consumer, float $timeout): ?Message
     {
-        $deadline = time() + (int)$timeout;
-        while (time() < $deadline) {
+        $deadline = microtime(true) + $timeout;
+        while (microtime(true) < $deadline) {
             $msg = $consumer->readOne(timeout: 0.5);
             if ($msg instanceof Message) {
                 return $msg;

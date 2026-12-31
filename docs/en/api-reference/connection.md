@@ -144,6 +144,7 @@ public static function create(
     int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
     int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
     ?string $connectionName = null,
+    ?callable $credentialsProvider = null,
 ): self
 ```
 
@@ -170,6 +171,7 @@ public static function create(
 | `$maxPublishers` | `int` | No | Maximum simultaneous live publishers on this connection, between 1 and `Connection::MAX_CONCURRENT_PUBLISHERS` (256, the default). Creating a publisher beyond the cap throws `InvalidArgumentException` before any frame is sent; super-stream partition producers count as they open lazily. See [Publisher and subscription ids are a per-connection resource](#publisher-and-subscription-ids-are-a-per-connection-resource) (#1160). |
 | `$maxSubscribers` | `int` | No | Maximum simultaneous live consumers on this connection, between 1 and `Connection::MAX_CONCURRENT_SUBSCRIPTIONS` (256, the default); same failure mode as `$maxPublishers`. A super-stream consumer is checked for its whole partition set before any partition subscribes. |
 | `$connectionName` | `?string` | No | Optional connection name sent as the `connection_name` peer property, visible in the management UI connection details. `null` (default) or empty sends nothing (#1162). |
+| `$credentialsProvider` | `?callable(): string` | No | Returns the password (for OAuth 2, the token). Called by `create()` and by each reconnect attempt. Replaces `$password`; passing both, or using it with `EXTERNAL`/`ANONYMOUS`, throws `InvalidArgumentException`. See [Credentials provider](../guide/security-and-tls.md#credentials-provider). |
 | `$reconnect` | `?ReconnectSettings` | No | Opt-in automatic reconnect — see [Automatic reconnect](#automatic-reconnect). `null` (default) leaves the previous behaviour unchanged: a lost socket is never reopened by the library. A `CrazyGoat\RabbitStream\VO\ReconnectSettings` enables it and bounds the recovery (attempts, wall-clock budget, back-off). |
 
 ### Return Value
@@ -1113,6 +1115,7 @@ public function createProducer(
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
     ?int $batchSize = null,
     ?float $lingerSeconds = null,
+    int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
 ): ProducerInterface
 ```
 
@@ -1128,6 +1131,7 @@ public function createProducer(
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). Must be `>= 0`. |
 | `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and no larger than a positive `$maxPendingConfirms`. |
 | `$lingerSeconds` | `?float` | No | Flush the buffered sends once the oldest buffered message is this many seconds old (#1154). Requires `$batchSize`; must be greater than 0 when set. |
+| `$maxUncompressedBatchSize` | `int` | No | Maximum uncompressed record bytes of one `sendBatchCompressed()` batch. Default: 33 554 432 (32 MiB). Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### Return Value
 
@@ -1189,6 +1193,7 @@ public function createConsumer(
     int $maxBufferSize = 1000,
     ?callable $postFilter = null,
     ?float $autoCommitIntervalSeconds = null,
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
 ): ConsumerInterface
 ```
 
@@ -1211,6 +1216,7 @@ public function createConsumer(
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
 | `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk. Default: 33 554 432 (32 MiB). A higher value means more memory per chunk. Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### OffsetSpec Factory Methods
 
@@ -1283,6 +1289,7 @@ public function createSuperStreamProducer(
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+    int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
 ): SuperStreamProducerInterface
 ```
 
@@ -1297,6 +1304,7 @@ public function createSuperStreamProducer(
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap, passed through to every partition's `Producer`. Default: `Producer::DEFAULT_MAX_PENDING_CONFIRMS`. |
 | `$redeclareTimeout` | `float` | No | Re-declare timeout after a `MetadataUpdate`, passed through to every partition's `Producer`. Default: `Producer::DEFAULT_REDECLARE_TIMEOUT` (5.0 s). |
 | `$closeConfirmDrainTimeout` | `float` | No | Time each partition's `Producer::close()` waits for outstanding publish confirms before reporting them as lost. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). |
+| `$maxUncompressedBatchSize` | `int` | No | Maximum uncompressed record bytes of one `sendBatchCompressed()` batch, per partition. Default: 33 554 432 (32 MiB). Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### Return Value
 
@@ -1357,6 +1365,7 @@ public function createSuperStreamConsumer(
     int $maxBufferSize = 1000,
     ?callable $postFilter = null,
     ?float $autoCommitIntervalSeconds = null,
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
 ): SuperStreamConsumerInterface
 ```
 
@@ -1376,6 +1385,7 @@ public function createSuperStreamConsumer(
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
 | `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
 | `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). Enables auto-commit on its own: `close()` and a deactivation then also store the final offset. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk, per partition. Default: 33 554 432 (32 MiB). A higher value means more memory per chunk. Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### Return Value
 
@@ -1446,9 +1456,11 @@ public function readLoop(?int $maxFrames = null, ?float $timeout = null): int
   - a frame is incomplete and its read times out. The connection then closes.
   - a heartbeat write times out during an incomplete frame. The connection then closes.
   - a frame is larger than the maximum frame size. The connection then closes.
-- `DeserializationException` - If a server-push frame cannot be deserialized
+- `DeserializationException` - If a frame cannot be deserialized
+- `ProtocolException` - If a server-push frame has an unexpected version, or a `ConsumerUpdate` handler or an automatic reconnect fails with a broker error
+- `UnexpectedResponseException` - If a `ConsumerUpdate` handler or an automatic reconnect gets a reply of the wrong type
 - `InvalidArgumentException` - If a registered `ConsumerUpdate` callback or handler returns an invalid reply, for example an offset type outside 0 to 5
-- `TimeoutException` - If a reply this loop must send (a heartbeat echo, a server-close acknowledgement or a ConsumerUpdate reply) cannot be written within the socket timeout
+- `TimeoutException` - If a reply this loop must send (a heartbeat echo, a server-close acknowledgement or a ConsumerUpdate reply) cannot be written within the socket timeout, or a request of a handler gets no reply
 
 An exception that a callback throws (publish confirm, publish error, deliver or metadata update) reaches the caller of `readLoop()`. An exception that a `ConsumerUpdate` callback or handler throws also reaches the caller, after the loop sends a `none` reply. For example, a single-active-consumer handler of a `Consumer` can raise `ProtocolException` or `UnexpectedResponseException` from its `queryOffset()` call.
 
@@ -1485,6 +1497,9 @@ public function supportsCommandVersion(KeyEnum $key, int $version): bool;
 
 When the handshake was unavailable (or the broker did not list the command),
 the v1 baseline is assumed: `true` for version 1, `false` for anything higher.
+
+The broker never lists `Deliver`. The result for `KeyEnum::DELIVER` and version 2 is
+therefore `false`, although RabbitMQ 3.11 and newer send version 2 frames.
 
 #### Parameters
 
@@ -1539,6 +1554,22 @@ if (isset($ranges[KeyEnum::PUBLISH->value])) {
     echo "Publish up to v{$ranges[KeyEnum::PUBLISH->value]->getMaxVersion()}\n";
 }
 ```
+
+---
+
+### setMetricsCollector()
+
+Set (or clear) the metrics collector for this connection (#1156).
+
+```php
+public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+```
+
+The collector is passed to every open producer and consumer of this connection
+and to those created later, including super-stream partitions. `null` (the
+default) disables metrics. A throwing collector is caught and logged at error
+level; it never changes publish or consume behaviour. The
+[Metrics guide](../guide/metrics.md) says when each hook fires.
 
 ---
 
@@ -1670,6 +1701,36 @@ try {
 - Closes the underlying TCP connection
 - Safe to call multiple times (idempotent)
 - Automatically called in `__destruct()` if not already closed
+
+---
+
+### renewCredentials()
+
+Authenticate the open connection again with a new password or token. RabbitMQ 3.13.0 or later, `PLAIN` only.
+
+```php
+public function renewCredentials(string $password, float $timeout = 10.0): void
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$password` | `string` | Yes | The new password or token, not empty. The username of `create()` is used |
+| `$timeout` | `float` | No | Seconds to wait for the reply, greater than 0. Default: `10.0`. Not used when the method reconnects a lost connection: `ReconnectSettings` limit that |
+
+#### Return Value
+
+`void`
+
+#### Exceptions
+
+- `AuthenticationException` - The broker rejected the password; the socket is closed
+- `InvalidArgumentException` - Empty password, bad timeout, or a mechanism without a password; nothing is sent
+- `ProtocolException` - The broker is older than 3.13; nothing is sent
+- `ConnectionException` / `TimeoutException` - The connection was closed, or the exchange failed; the socket is closed
+
+See [Renew Credentials](../guide/security-and-tls.md#renew-credentials-oauth-2).
 
 ---
 

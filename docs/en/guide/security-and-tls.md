@@ -15,6 +15,79 @@ Pass `saslMechanism: SaslMechanismEnum::EXTERNAL` to log in with the TLS client 
 
 For the other exceptions of a failed connection, see [Error Handling](error-handling.md).
 
+## Renew Credentials (OAuth 2)
+
+With the OAuth 2 backend of the broker, the password is a token (JWT) that expires. The broker closes the socket when the token expires, without a `Close` frame. Send a new token on the open connection before that with `Connection::renewCredentials()`. Publishers and subscriptions stay. It needs RabbitMQ 3.13.0 or later and the `PLAIN` mechanism.
+
+The library does not schedule renewals, because PHP has no background thread. Call the method from your own loop, and leave a margin that is longer than the longest step of the loop:
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\OffsetSpec;
+
+/** Your code: ask the identity provider for a token and its expiry time. */
+function fetchToken(): array
+{
+    return ['token' => (string) getenv('STREAM_TOKEN'), 'expiresAt' => time() + 3600];
+}
+
+$current = fetchToken();
+
+$connection = Connection::create(user: 'app', password: $current['token']);
+$consumer = $connection->createConsumer('orders', OffsetSpec::next());
+
+while (true) {
+    if (time() >= $current['expiresAt'] - 60) {
+        $current = fetchToken();
+        // Throws AuthenticationException when the broker rejects the token.
+        $connection->renewCredentials($current['token']);
+    }
+
+    foreach ($consumer->read(timeout: 1.0) as $message) {
+        echo $message->getBody(), "\n";
+    }
+}
+```
+
+### Credentials provider
+
+Pass `credentialsProvider` instead of `password` to have `Connection::create()` and every attempt of an [automatic reconnect](reconnect.md) ask for the current token. It gets no arguments and returns the password as a non-empty string. The username is always `user`.
+
+```php
+use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+
+$connection = Connection::create(
+    user: 'app',
+    reconnect: new ReconnectSettings(),
+    credentialsProvider: fn (): string => (string) getenv('STREAM_TOKEN'),
+);
+```
+
+- Passing both `password` and `credentialsProvider` throws `InvalidArgumentException`. One exception: `password: 'guest'` is the default value, so the client cannot see that you passed it, and it uses the provider. `InvalidArgumentException` is also thrown for a provider with `EXTERNAL` or `ANONYMOUS`, and a provider result that is not a non-empty string.
+- An exception of the provider propagates unchanged. During a reconnect only a `ConnectionException` is retried; its run time counts against `maxElapsedSeconds`.
+- The provider does not renew an open connection. Call `renewCredentials()` for that.
+
+### When a renewal fails
+
+| Case | Result |
+|---|---|
+| The broker rejects the password (wrong, expired, another user) | `AuthenticationException` with the broker's code. The socket is closed. The broker answers after about 3 seconds. |
+| No reply within `$timeout` (default 10 seconds), the reply cannot be read, or the socket fails | `TimeoutException`, `DeserializationException` or `ConnectionException`. The socket is closed. |
+| Broker older than 3.13 | `ProtocolException`. Nothing is sent and the connection stays open. |
+| `EXTERNAL`, `ANONYMOUS` or an empty password | `InvalidArgumentException`. Nothing is sent. |
+
+An exception that your own handler (for example `onConfirm`) throws during the call propagates and leaves the connection open, whatever its class.
+
+A closed socket counts as a lost connection, so a [metrics collector](metrics.md) gets `connectionLost()`. It reports the unconfirmed publishes as lost, as every connection loss does. With `ReconnectSettings`, the next operation reconnects with the last accepted password, or asks the provider. If the broker rejects that too, the operation throws a `ProtocolException` and the client does not retry it. The next operation tries once again. A rejected token is never stored.
+
+If the connection is already lost and has `ReconnectSettings`, `renewCredentials()` reconnects with the new password. `$timeout` is not used then: `ReconnectSettings` limit the reconnect.
+
+### Limitations
+
+- **Disk alarm:** while the broker has a disk alarm, a renewal fails: the broker closes the connection or does not answer. A connection with an expiring token can then be lost.
+- **Lost permissions:** `renewCredentials()` does not report them. If the new token grants less, the errors show up later at the publisher or the consumer.
+
 ## Broker Permissions
 
 The broker checks every permission. The client does not check them. A stream user needs these permissions. (Not tested.)

@@ -32,12 +32,15 @@ class DeliverResponseV1 implements KeyVersionInterface, FromStreamBufferInterfac
      * @param int $chunkOffset Absolute offset of the chunk within $frameBuffer.
      * @param ?int $chunkLength Chunk length; defaults to everything from $chunkOffset to
      *                          the end of $frameBuffer.
+     * @param ?int $committedChunkId CommittedChunkId of a version 2 frame; null for
+     *                               version 1, which does not carry it.
      */
     public function __construct(
         private int $subscriptionId,
         private string $frameBuffer,
         private int $chunkOffset = 0,
         ?int $chunkLength = null,
+        private readonly ?int $committedChunkId = null,
     ) {
         $this->chunkLength = $chunkLength ?? (strlen($this->frameBuffer) - $this->chunkOffset);
     }
@@ -45,6 +48,18 @@ class DeliverResponseV1 implements KeyVersionInterface, FromStreamBufferInterfac
     public function getSubscriptionId(): int
     {
         return $this->subscriptionId;
+    }
+
+    /**
+     * The id (first offset) of the last chunk that the broker had committed when it
+     * sent this one. It is a measure of how far the stream is, not the offset of
+     * this chunk and not an offset to store.
+     *
+     * @return int|null Null for a version 1 frame.
+     */
+    public function getCommittedChunkId(): ?int
+    {
+        return $this->committedChunkId;
     }
 
     /**
@@ -95,21 +110,24 @@ class DeliverResponseV1 implements KeyVersionInterface, FromStreamBufferInterfac
 
         $subscriptionId = $buffer->getUint8();
 
-        // Deliver v2 has CommittedChunkId (uint64) before OsirisChunk
-        if ($version === 2) {
-            $buffer->skip(8);
-        }
+        // Deliver v2 has CommittedChunkId (uint64) before OsirisChunk. The version of
+        // the frame decides, not the negotiated one.
+        $committedChunkId = $version === 2 ? $buffer->getUint64() : null;
 
         // Zero-copy: the chunk is described as a window into the frame buffer
         // instead of being copied out via getRemainingBytes() (#412).
         [$frameBuffer, $chunkOffset, $chunkLength] = $buffer->getRemainingWindow();
-        return new static($subscriptionId, $frameBuffer, $chunkOffset, $chunkLength);
+        return new static($subscriptionId, $frameBuffer, $chunkOffset, $chunkLength, $committedChunkId);
     }
 
     /** @param array<string, mixed> $data */
     public static function fromArray(array $data): static
     {
-        return new static(TypeCast::toInt($data['subscriptionId']), TypeCast::toString($data['chunkBytes']));
+        return new static(
+            TypeCast::toInt($data['subscriptionId']),
+            TypeCast::toString($data['chunkBytes']),
+            committedChunkId: isset($data['committedChunkId']) ? TypeCast::toInt($data['committedChunkId']) : null,
+        );
     }
 
     public static function getKey(): int

@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Client\AmqpMessageEncoder;
 use CrazyGoat\RabbitStream\Client\ChunkEntry;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 class AmqpMessageEncoderTest extends TestCase
 {
@@ -97,7 +98,7 @@ class AmqpMessageEncoderTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Unsupported AMQP value type');
-        AmqpMessageEncoder::encodeValue(new \stdClass());
+        AmqpMessageEncoder::encodeValue(new stdClass());
     }
 
     public function testEncodeValueRejectsExcessiveNesting(): void

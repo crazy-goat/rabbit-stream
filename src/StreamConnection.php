@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream;
 
+use Closure;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Buffer\WriteBuffer;
 use CrazyGoat\RabbitStream\Contract\CorrelationInterface;
@@ -13,6 +14,9 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
+use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\PollingSocket;
+use CrazyGoat\RabbitStream\Internal\ResponseListeners;
 use CrazyGoat\RabbitStream\Internal\StreamPushDispatcher;
 use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use CrazyGoat\RabbitStream\Request\HeartbeatRequestV1;
@@ -25,14 +29,23 @@ use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
+use Error;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use SensitiveParameter;
 use Throwable;
+use TypeError;
+use ValueError;
+use WeakReference;
 
 class StreamConnection
 {
     private bool $connected = false;
     private ?string $lastSelectErrorMessage = null;
+    /** Set when stream_select() cannot wait on the current socket (FD_SETSIZE); null uses stream_select(). */
+    private ?PollingSocket $polling = null;
+    /** Counts stop() calls, so that a polling wait can end when one arrives. */
+    private int $stopCount = 0;
     private int $heartbeatInterval = 0;
     private float $lastReadAt = 0.0;
     private float $lastWriteAt = 0.0;
@@ -100,12 +113,20 @@ class StreamConnection
     private array $pendingResponses = [];
     private bool $running = false;
     private bool $stopRequested = false;
+    /** @var WeakReference<Throwable>|null The latest exception of a server-push handler. */
+    private ?WeakReference $handlerFailure = null;
     private readonly bool $debugLogging;
 
     /** @var array<int, array{onConfirm: callable, onError: callable}> */
     private array $publisherCallbacks = [];
     /** @var array<int, callable(string): void> */
     private array $connectionLostHandlers = [];
+    /** @var null|callable(string): void */
+    private $connectionLostObserver;
+    /** Why closeAfterFailure() closes the socket; null for a deliberate close(). */
+    private ?string $failureReason = null;
+    /** True from a failure until the metrics observer was told about it. */
+    private bool $lossUnreported = false;
     /** @var array<int, callable> */
     private array $subscriberCallbacks = [];
     /** @var array<int, callable> */
@@ -120,9 +141,9 @@ class StreamConnection
      * @var array<string, array<string, callable>>
      */
     private array $metadataUpdateHandlers = [];
-    private ?\Closure $metadataUpdateCallback = null;
-    private ?\Closure $heartbeatCallback = null;
-    private ?\Closure $consumerUpdateCallback = null;
+    private ?Closure $metadataUpdateCallback = null;
+    private ?Closure $heartbeatCallback = null;
+    private ?Closure $consumerUpdateCallback = null;
 
     /** Server-push handlers moved to {@see StreamPushDispatcher} (#917 stage 7); registries stay here. */
     private readonly StreamPushDispatcher $pushDispatcher;
@@ -130,7 +151,7 @@ class StreamConnection
      * Opt-in reconnect hook registered by \CrazyGoat\RabbitStream\Client\Connection
      * ({@see setReconnectHandler()}); null keeps the socket single-use.
      */
-    private ?\Closure $reconnectHandler = null;
+    private ?Closure $reconnectHandler = null;
 
     /**
      * Keyed by protocol key for O(1) isset() lookup instead of in_array()'s
@@ -330,6 +351,9 @@ class StreamConnection
      */
     private array $inFlightCorrelationIds = [];
 
+    /** @var array<int, Closure(object): void> Told when the reply of an in-flight request is read. */
+    private array $responseListeners = [];
+
     /**
      * Correlation ids of requests that already timed out and whose reply, if it
      * ever arrives, must be discarded rather than handed to another caller.
@@ -360,7 +384,7 @@ class StreamConnection
         private readonly LoggerInterface $logger = new NullLogger(),
         private readonly BinarySerializerInterface $serializer = new PhpBinarySerializer(),
         float $socketTimeout = self::DEFAULT_SOCKET_TIMEOUT,
-        #[\SensitiveParameter] private readonly ?TlsConfig $tls = null,
+        #[SensitiveParameter] private readonly ?TlsConfig $tls = null,
     ) {
         $this->setSocketTimeout($socketTimeout);
         // Resolve once at construction so the frame metadata path is skipped
@@ -369,14 +393,14 @@ class StreamConnection
         // WeakReference: the dispatcher's callables must not keep this
         // connection alive in a cycle, or __destruct would be deferred to
         // the garbage collector instead of running at unset().
-        $weakThis = \WeakReference::create($this);
+        $weakThis = WeakReference::create($this);
         $this->pushDispatcher = new StreamPushDispatcher(
             $this->logger,
             $this->serializer,
             static function (string $content) use ($weakThis): void {
                 $weakThis->get()?->sendWrappedFrame($content);
             },
-            static fn(): ?\Throwable => $weakThis->get()?->closeAfterFailure(),
+            static fn(string $reason): ?Throwable => $weakThis->get()?->closeAfterFailure($reason),
         );
     }
 
@@ -418,6 +442,7 @@ class StreamConnection
         $this->abandonedCorrelationIds = [];
         $this->stopRequested = false;
         $this->lastSelectErrorMessage = null;
+        $this->polling = null;
         $stream = StreamTransport::dial($this->host, $this->port, $this->tls, $this->socketTimeout);
         $this->connected = true;
         $this->stream = $stream;
@@ -489,11 +514,12 @@ class StreamConnection
         if ($this->stream !== null && is_resource($this->stream)) {
             try {
                 fclose($this->stream);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Stream may already be closed, ignore
             }
         }
         $this->stream = null;
+        $this->polling = null;
         $this->connected = false;
         // A closed connection cannot read a late reply, so the abandoned-id set
         // has no further use and must not be carried by a reused instance (R2-3).
@@ -536,7 +562,8 @@ class StreamConnection
      * escape: a query method must answer the question it was asked, and the
      * caller's next read or write reports the failure (GitHub #979).
      *
-     * @return bool True if the underlying stream resource is still valid
+     * @return bool True if the underlying stream resource is still valid, or if
+     *              a connection-lost handler reconnected during this call
      */
     public function isConnected(): bool
     {
@@ -547,7 +574,8 @@ class StreamConnection
         if ($this->stream === null || !is_resource($this->stream)) {
             // notifyConnectionLost() logs a throwing handler at error level.
             $this->markDisconnected('Connection stream is no longer available');
-            return false;
+            // A handler or the observer may have reconnected.
+            return $this->connected;
         }
 
         return true;
@@ -571,7 +599,7 @@ class StreamConnection
      */
     public function setReconnectHandler(?callable $handler): void
     {
-        $this->reconnectHandler = $handler === null ? null : \Closure::fromCallable($handler);
+        $this->reconnectHandler = $handler === null ? null : Closure::fromCallable($handler);
     }
 
     /**
@@ -581,7 +609,7 @@ class StreamConnection
      */
     public function isReconnectEnabled(): bool
     {
-        return $this->reconnectHandler instanceof \Closure;
+        return $this->reconnectHandler instanceof Closure;
     }
 
     /**
@@ -599,10 +627,12 @@ class StreamConnection
      * following one reconnects.
      *
      * @throws ConnectionException If a reconnect is attempted and cannot be completed.
+     * @throws \CrazyGoat\RabbitStream\Exception\ProtocolException If the broker rejects the
+     *                             handshake of the reconnect, for example the credentials.
      */
     public function ensureConnected(): void
     {
-        if (!$this->reconnectHandler instanceof \Closure || $this->isConnected()) {
+        if (!$this->reconnectHandler instanceof Closure || $this->isConnected()) {
             return;
         }
         // The broker closed this session on purpose; reconnect would hide that.
@@ -971,10 +1001,71 @@ class StreamConnection
         $this->connectionLostHandlers[$handlerId] = $handler;
     }
 
+    /**
+     * Register (or clear) a connection-lost observer (#1156 metrics). It runs
+     * once when an established connection fails, never for a deliberate close(),
+     * and after the per-id handlers, so publishers are already marked. Unlike
+     * those handlers it survives losses, runs even when no handler is
+     * registered, and its exceptions are logged and never propagated.
+     *
+     * @param null|callable(string): void $observer Receives the loss reason.
+     */
+    public function setConnectionLostObserver(?callable $observer): void
+    {
+        $this->connectionLostObserver = $observer;
+    }
+
     /** Remove a connection-loss handler registered for a producer. */
     public function unregisterConnectionLostHandler(int $handlerId): void
     {
         unset($this->connectionLostHandlers[$handlerId]);
+    }
+
+    /**
+     * Close the socket because an established connection failed. Unlike close(), the
+     * metrics observer gets connectionLost(). A throwing connection-lost handler is logged.
+     *
+     * @internal Called by Connection when a credential renewal fails (#1157).
+     */
+    public function closeAsFailed(string $reason): void
+    {
+        $this->closeAfterFailure($reason);
+    }
+
+    /**
+     * Whether the latest exception that left a server-push handler is this one.
+     *
+     * @internal Called by Connection to tell it from a transport failure (#1157).
+     */
+    public function wasThrownByHandler(Throwable $exception): bool
+    {
+        return $this->handlerFailure?->get() === $exception;
+    }
+
+    /**
+     * Whether a failed connection is still running its per-id loss handlers, so
+     * the observer has not been told yet.
+     *
+     * @internal Keeps the order of the metrics events (#1156).
+     */
+    public function isLossUnreported(): bool
+    {
+        return $this->lossUnreported;
+    }
+
+    /** Tell the metrics observer about a failure (#1156); it never propagates. */
+    private function observeConnectionLost(string $reason): void
+    {
+        if ($this->connectionLostObserver === null) {
+            return;
+        }
+        try {
+            ($this->connectionLostObserver)($reason);
+        } catch (Throwable $exception) {
+            $this->logger->error('Connection-lost observer failed', [
+                'exception' => $exception,
+            ]);
+        }
     }
 
     /**
@@ -985,9 +1076,13 @@ class StreamConnection
      */
     private function notifyConnectionLost(string $reason): void
     {
-        if ($this->connectionLostHandlers === []) {
-            return;
-        }
+        // Set on a failure only: a deliberate close() is not a lost connection.
+        $lost = $this->failureReason;
+        $this->failureReason = null;
+        // Restored, not reset: a failure nested inside a loss handler must not
+        // clear the flag of the loss that is still being handled.
+        $outerUnreported = $this->lossUnreported;
+        $this->lossUnreported = $outerUnreported || $lost !== null;
 
         $handlers = $this->connectionLostHandlers;
         $this->connectionLostHandlers = [];
@@ -1001,6 +1096,11 @@ class StreamConnection
                 ]);
                 $failure ??= $exception;
             }
+        }
+        // After the handlers: the observer may call back into the client.
+        if ($lost !== null) {
+            $this->lossUnreported = $outerUnreported;
+            $this->observeConnectionLost($lost);
         }
         if ($failure instanceof Throwable) {
             throw $failure;
@@ -1022,7 +1122,10 @@ class StreamConnection
      */
     private function markDisconnected(string $reason): ?Throwable
     {
-        $this->connected = false;
+        if ($this->connected) {
+            $this->connected = false;
+            $this->failureReason = $reason;
+        }
         try {
             $this->notifyConnectionLost($reason);
         } catch (Throwable $exception) {
@@ -1042,14 +1145,19 @@ class StreamConnection
      * as its `previous` instead (GitHub #979). notifyConnectionLost() already
      * logged the exception at error level.
      *
+     * @param string $reason Cause of the failure, for the metrics observer; the
+     *                       per-id handlers keep the text of close().
      * @return Throwable|null The first handler exception, when one threw.
      */
-    private function closeAfterFailure(): ?Throwable
+    private function closeAfterFailure(string $reason): ?Throwable
     {
+        $this->failureReason = $reason;
         try {
             $this->close();
         } catch (Throwable $exception) {
             return $exception;
+        } finally {
+            $this->failureReason = null;
         }
 
         return null;
@@ -1067,7 +1175,7 @@ class StreamConnection
      */
     public function onMetadataUpdate(callable $callback): void
     {
-        $this->metadataUpdateCallback = \Closure::fromCallable($callback);
+        $this->metadataUpdateCallback = Closure::fromCallable($callback);
     }
 
     /**
@@ -1107,7 +1215,7 @@ class StreamConnection
      */
     public function onHeartbeat(?callable $callback = null): void
     {
-        $this->heartbeatCallback = $callback !== null ? \Closure::fromCallable($callback) : null;
+        $this->heartbeatCallback = $callback !== null ? Closure::fromCallable($callback) : null;
     }
 
     /**
@@ -1125,7 +1233,7 @@ class StreamConnection
      */
     public function onConsumerUpdate(callable $callback): void
     {
-        $this->consumerUpdateCallback = \Closure::fromCallable($callback);
+        $this->consumerUpdateCallback = Closure::fromCallable($callback);
     }
 
     /**
@@ -1135,6 +1243,7 @@ class StreamConnection
     {
         $this->running = false;
         $this->stopRequested = true;
+        $this->stopCount++;
     }
 
     /**
@@ -1148,9 +1257,10 @@ class StreamConnection
      * @throws ProtocolException        If the serialized request exceeds the pre-Open frame size ceiling
      *                                  ({@see setPreOpenMaxFrameSize()} — the broker enforces
      *                                  stream.initial_frame_max until Open completes)
-     * @throws TimeoutException         If the write times out
+     * @throws TimeoutException         If the write times out; a polled TLS connection throws
+     *                                  ConnectionException instead, see {@see sendFrame()}
      */
-    public function sendMessage(#[\SensitiveParameter] object $request, ?float $timeout = null): void
+    public function sendMessage(#[SensitiveParameter] object $request, ?float $timeout = null): void
     {
         $this->ensureConnected();
         if ($request instanceof CorrelationInterface) {
@@ -1193,9 +1303,12 @@ class StreamConnection
      * @throws InvalidArgumentException If the frame exceeds the negotiated outgoing frame size limit
      *                                  ({@see setOutgoingMaxFrameSize()} — post-Open only; a pre-Open
      *                                  oversize is a {@see ProtocolException} from {@see sendMessage()})
-     * @throws TimeoutException         If the socket is not ready for writing within the timeout
+     * @throws TimeoutException         If the socket is not ready for writing within the timeout,
+     *                                  or nothing is accepted within $socketTimeout. On a polled
+     *                                  TLS connection (a descriptor at or above FD_SETSIZE) both
+     *                                  cases close the connection and throw ConnectionException
      */
-    public function sendFrame(#[\SensitiveParameter] string $frame, ?float $timeout = null): int
+    public function sendFrame(#[SensitiveParameter] string $frame, ?float $timeout = null): int
     {
         if ($this->outgoingMaxFrameSize > 0) {
             // $frame includes the 4-byte length prefix added by wrapFrame(); the
@@ -1222,25 +1335,12 @@ class StreamConnection
             // with whatever is left of it, so the caller sees the TimeoutException
             // it asked for instead of a ConnectionException it would reconnect on.
             while (true) {
-                $read = null;
-                $write = [$stream];
-                $except = null;
-
                 $remaining = $deadline - microtime(true);
                 if ($remaining <= 0) {
                     throw new TimeoutException("Write timeout: connection not ready for writing");
                 }
 
-                [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($remaining);
-
-                $ready = StreamTransport::selectStreams(
-                    $read,
-                    $write,
-                    $except,
-                    $timeoutSec,
-                    $timeoutUsec,
-                    $this->lastSelectErrorMessage
-                );
+                $ready = $this->wait($stream, true, $remaining);
 
                 if ($ready === false) {
                     if (!StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -1268,7 +1368,7 @@ class StreamConnection
             }
         }
 
-        $written = $this->writeAll($frame);
+        $written = $this->writeAll($frame, $timeout !== null && $timeout > 0 ? $timeout : null);
         $this->lastWriteAt = microtime(true);
 
         return $written;
@@ -1287,38 +1387,46 @@ class StreamConnection
      * A frame that cannot be finished leaves the peer mid-frame, so there is no
      * way back: the connection is closed rather than left desynchronised.
      *
+     * In the polling mode there is no wait for write readiness, so $readyTimeout (the
+     * sendFrame() timeout) bounds the time until the first byte is accepted.
+     *
      * @return int Number of bytes written (always strlen($frame) on success)
-     * @throws ConnectionException If the write fails or a partial frame cannot be completed
-     * @throws TimeoutException    If nothing at all could be written before the $socketTimeout deadline expired
+     * @throws ConnectionException If the write fails, a partial frame cannot be completed, or a polled TLS
+     *                             write times out after nothing was accepted (the record stays pending)
+     * @throws TimeoutException    If nothing at all could be written before the deadline expired, and
+     *                             the connection is not a polled TLS one with a pending record
      */
-    private function writeAll(#[\SensitiveParameter] string $frame): int
+    private function writeAll(#[SensitiveParameter] string $frame, ?float $readyTimeout = null): int
     {
         $stream = $this->requireStream();
 
         $total = strlen($frame);
         $sent = 0;
-        $deadline = microtime(true) + $this->socketTimeout;
+        // The timeout that $deadline counts, for the message of an expired one.
+        $budget = $this->socketTimeout;
+        $deadline = microtime(true) + $budget;
+        // Used by the polling mode only, which has no wait for write readiness:
+        // the sendFrame() timeout then bounds the time until the first byte is accepted.
+        $readyDeadline = $readyTimeout === null ? null : microtime(true) + $readyTimeout;
+        $tlsRecordPending = false;
+        if ($this->polling instanceof PollingSocket && $readyDeadline !== null) {
+            $deadline = $readyDeadline;
+            $budget = $readyTimeout;
+        }
 
         while ($sent < $total) {
-            $write = [$stream];
-            $read = null;
-            $except = null;
-
             $remaining = $deadline - microtime(true);
             if ($remaining <= 0) {
-                $this->writeTimeout($sent, $total);
+                if (
+                    $this->polling instanceof PollingSocket
+                    && $readyDeadline !== null && $sent === 0 && !$tlsRecordPending
+                ) {
+                    throw new TimeoutException("Write timeout: connection not ready for writing");
+                }
+                $this->writeTimeout($sent, $total, $budget, $tlsRecordPending);
             }
 
-            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($remaining);
-
-            $ready = StreamTransport::selectStreams(
-                $read,
-                $write,
-                $except,
-                $timeoutSec,
-                $timeoutUsec,
-                $this->lastSelectErrorMessage
-            );
+            $ready = $this->wait($stream, true, $remaining);
 
             if ($ready === false) {
                 if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -1335,15 +1443,37 @@ class StreamConnection
                 );
             }
             if ($ready === 0) {
-                $this->writeTimeout($sent, $total);
+                $this->writeTimeout($sent, $total, $budget);
             }
 
-            // select() said writable, so on a non-blocking stream fwrite() will
-            // accept at least one byte and never block.
-            $written = @fwrite($stream, $sent === 0 ? $frame : substr($frame, $sent));
+            $data = $sent === 0 ? $frame : substr($frame, $sent);
+            $polling = $this->polling;
+            try {
+                // select() said writable, so on a non-blocking stream fwrite() will
+                // accept at least one byte and never block.
+                $written = $polling instanceof PollingSocket
+                    ? $polling->write($stream, $data, max(0.0, $deadline - microtime(true)))
+                    : @fwrite($stream, $data);
+            } catch (TypeError $error) {
+                throw $this->closedDuringCall($stream, $error);
+            }
+            if ($polling instanceof PollingSocket) {
+                if ($written === 0) {
+                    // Nothing was accepted. A TLS stream may keep an encrypted record of
+                    // these bytes, so only the same bytes may follow on this connection.
+                    $tlsRecordPending = $this->tls instanceof TlsConfig;
+                    continue;
+                }
+                if ($sent === 0 && $written !== false && $readyDeadline !== null) {
+                    // As after a select: the socketTimeout budget starts when the socket is ready.
+                    $budget = $this->socketTimeout;
+                    $deadline = microtime(true) + $budget;
+                }
+                $tlsRecordPending = false;
+            }
 
             if ($written === false || $written === 0) {
-                $failure = $this->closeAfterFailure();
+                $failure = $this->closeAfterFailure('Write failed');
                 throw new ConnectionException(
                     'Failed to write to socket: peer closed the connection or write error. ' .
                     'On an ssl:// transport a false/0 fwrite() can also indicate a temporary ' .
@@ -1363,22 +1493,31 @@ class StreamConnection
     /**
      * Report a write timeout: TimeoutException when the frame was never started
      * (the caller may retry it), ConnectionException plus close() when a partial
-     * frame is already on the wire (GitHub #389).
+     * frame is already on the wire (GitHub #389). A polled TLS write that accepted
+     * nothing may have left an encrypted record, so it closes the connection too.
      */
-    private function writeTimeout(int $sent, int $total): void
+    private function writeTimeout(int $sent, int $total, float $budget, bool $tlsRecordPending = false): void
     {
-        if ($sent === 0) {
+        if ($sent === 0 && !$tlsRecordPending) {
             throw new TimeoutException(sprintf(
                 'Write timed out after %.1fs: no bytes of a %d byte frame could be sent',
-                $this->socketTimeout,
+                $budget,
                 $total
             ));
         }
-        $failure = $this->closeAfterFailure();
+        $failure = $this->closeAfterFailure($sent === 0 ? 'Write timed out' : 'Write timed out inside a frame');
+        if ($sent === 0) {
+            throw new ConnectionException(sprintf(
+                'Write timed out after %.1fs with a TLS record still pending (0 of %d bytes accepted); ' .
+                'connection closed because no other bytes may follow that record',
+                $budget,
+                $total
+            ), 0, $failure);
+        }
         throw new ConnectionException(sprintf(
             'Write timed out after %.1fs with a partial frame on the wire (%d of %d bytes); ' .
             'connection closed because the broker cannot resynchronise mid-frame',
-            $this->socketTimeout,
+            $budget,
             $sent,
             $total
         ), 0, $failure);
@@ -1429,6 +1568,10 @@ class StreamConnection
         $this->sendMessage($request, $timeout);
         $correlationId = $request->getCorrelationId();
         $this->inFlightCorrelationIds[$correlationId] = true;
+        $listener = ResponseListeners::of($request);
+        if ($listener instanceof Closure) {
+            $this->responseListeners[$correlationId] = $listener;
+        }
 
         try {
             return $this->readResponse($timeout, $correlationId);
@@ -1442,7 +1585,7 @@ class StreamConnection
         } finally {
             // Runs after abandonCorrelation(), so the id is never free for reuse
             // while a late reply for it can still arrive.
-            unset($this->inFlightCorrelationIds[$correlationId]);
+            unset($this->inFlightCorrelationIds[$correlationId], $this->responseListeners[$correlationId]);
         }
     }
 
@@ -1491,7 +1634,7 @@ class StreamConnection
         // read path updates $lastReadAt once it consumes them, so the peer is
         // not treated as silent while they are pending.
         if ($now - $this->lastReadAt >= 2 * $this->heartbeatInterval && !$this->hasUnreadInbound()) {
-            $failure = $this->closeAfterFailure();
+            $failure = $this->closeAfterFailure('Heartbeat timeout: no data from the broker');
             throw new ConnectionException(sprintf(
                 'Connection closed after missing inbound frames for %.1f seconds (heartbeat interval: %d seconds)',
                 $now - $this->lastReadAt,
@@ -1513,13 +1656,100 @@ class StreamConnection
      */
     private function hasUnreadInbound(): bool
     {
-        $read = [$this->requireStream()];
-        $write = null;
-        $except = null;
-
-        $ready = StreamTransport::selectStreams($read, $write, $except, 0, 0, $this->lastSelectErrorMessage);
+        $ready = $this->wait($this->requireStream(), false, 0.0);
 
         return is_int($ready) && $ready > 0;
+    }
+
+    /**
+     * Wait until the socket is ready, with stream_select() or, when it cannot wait
+     * on this socket, with a {@see PollingSocket} (GitHub #1061).
+     *
+     * The switch happens once per socket, when stream_select() reports FD_SETSIZE.
+     * In polling mode a wait for writing returns at once: writeAll() sleeps when
+     * the socket accepts nothing. A read wait also ends on stop().
+     *
+     * @param resource $stream
+     * @param float    $timeout Non-negative seconds
+     * @return int|false As stream_select()
+     */
+    private function wait($stream, bool $forWrite, float $timeout): int|false
+    {
+        try {
+            $ready = $this->waitOnce($stream, $forWrite, $timeout);
+        } catch (TypeError | ValueError $error) {
+            throw $this->closedDuringCall($stream, $error);
+        }
+        if (!is_resource($stream)) {
+            $this->requireStream();
+        }
+
+        return $ready;
+    }
+
+    /**
+     * A signal handler can close the connection at any point of a wait, read or write.
+     * PHP then reports the closed stream as a TypeError or ValueError.
+     *
+     * @param resource $stream
+     * @throws ConnectionException If the connection is closed
+     */
+    private function closedDuringCall($stream, Error $error): Error
+    {
+        if (!is_resource($stream)) {
+            $this->requireStream();
+        }
+
+        return $error;
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private function waitOnce($stream, bool $forWrite, float $timeout): int|false
+    {
+        $polling = $this->polling;
+        if (!$polling instanceof PollingSocket) {
+            $read = $forWrite ? null : [$stream];
+            $write = $forWrite ? [$stream] : null;
+            $except = null;
+            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($timeout);
+
+            try {
+                $ready = StreamTransport::selectStreams(
+                    $read,
+                    $write,
+                    $except,
+                    $timeoutSec,
+                    $timeoutUsec,
+                    $this->lastSelectErrorMessage
+                );
+            } catch (Throwable $exception) {
+                // An application error handler may turn the FD_SETSIZE warning into an exception.
+                if (!StreamTransport::cannotSelect($stream, $this->lastSelectErrorMessage)) {
+                    throw $exception;
+                }
+                $ready = false;
+            }
+
+            if (!StreamTransport::cannotSelect($stream, $this->lastSelectErrorMessage)) {
+                return $ready;
+            }
+
+            $polling = new PollingSocket($this->tls instanceof TlsConfig);
+            $this->polling = $polling;
+            $this->logger->notice(
+                'The socket descriptor is at or above FD_SETSIZE; polling the socket instead of stream_select()'
+            );
+        }
+
+        if ($forWrite) {
+            return 1;
+        }
+
+        $stopCount = $this->stopCount;
+
+        return $polling->waitReadable($stream, $timeout, fn(): bool => $this->stopCount !== $stopCount);
     }
 
     private function readResponse(float $timeout, ?int $expectedCorrelationId): object
@@ -1554,7 +1784,7 @@ class StreamConnection
                 $this->lastWriteAt,
                 $this->lastReadAt
             ));
-            if (!$frame instanceof \CrazyGoat\RabbitStream\Buffer\ReadBuffer) {
+            if (!$frame instanceof ReadBuffer) {
                 $this->maintainHeartbeat();
                 if ($timeout <= 0 || ($deadline !== null && microtime(true) >= $deadline)) {
                     throw new TimeoutException("Read timeout");
@@ -1568,6 +1798,7 @@ class StreamConnection
                 try {
                     $this->dispatchServerPush($frame);
                 } catch (Throwable $exception) {
+                    $this->handlerFailure = WeakReference::create($exception);
                     // The caller gets this exception, not the reply it waits for.
                     // Drop that reply when it arrives, as for a timed-out request.
                     if ($expectedCorrelationId !== null) {
@@ -1619,6 +1850,14 @@ class StreamConnection
                     throw $exception;
                 }
                 $result = $exception;
+            }
+
+            // Told here, before the reply is parked or returned: every frame read
+            // after this one follows the reply on the wire (#1270).
+            if ($correlationId !== null && isset($this->responseListeners[$correlationId])) {
+                $listener = $this->responseListeners[$correlationId];
+                unset($this->responseListeners[$correlationId]);
+                $listener($result);
             }
 
             if ($expectedCorrelationId === null) {
@@ -1743,9 +1982,17 @@ class StreamConnection
      * @return int Number of frames processed (dispatched server-push frames plus any
      *             discarded non-server-push frames); 0 means the loop ended
      *             on timeout, stop() or disconnect without handling any frame
-     * @throws ConnectionException If the socket is not connected, if a select fails
-     *                             and is not a signal interruption, or if signal
-     *                             interruptions outrun the retry bound above
+     * @throws ConnectionException If the socket is not connected, a select, read or write fails, the
+     *                              peer closes the connection or sends nothing for two heartbeat
+     *                              intervals, an incomplete frame times out (also on its heartbeat
+     *                              write), a frame is over the size limit, or signal interruptions
+     *                              outrun the retry bound above
+     * @throws DeserializationException If a frame cannot be deserialized
+     * @throws ProtocolException If a server-push frame has an unexpected version, or a handler or
+     *                              reconnect fails with a broker error
+     * @throws UnexpectedResponseException If a handler or reconnect gets a reply of the wrong type
+     * @throws InvalidArgumentException If a ConsumerUpdate callback or handler returns an invalid reply
+     * @throws TimeoutException If a write cannot start in time, or a handler request gets no reply
      */
     public function readLoop(?int $maxFrames = null, ?float $timeout = null): int
     {
@@ -1768,10 +2015,6 @@ class StreamConnection
                     break;
                 }
 
-                $read = [$stream];
-                $write = null;
-                $except = null;
-
                 // Calculate remaining timeout for stream_select().
                 // Cap $remaining BEFORE the split and hand the capped value to the
                 // helper: select(2) rejects tv_usec >= 1_000_000 with EINVAL (e.g.
@@ -1792,16 +2035,8 @@ class StreamConnection
                     $this->lastWriteAt,
                     $this->lastReadAt
                 );
-                [$selectTimeoutSec, $selectTimeoutUsec] = StreamTransport::splitSelectTimeout($selectTimeout);
 
-                $ready = StreamTransport::selectStreams(
-                    $read,
-                    $write,
-                    $except,
-                    $selectTimeoutSec,
-                    $selectTimeoutUsec,
-                    $this->lastSelectErrorMessage
-                );
+                $ready = $this->wait($stream, false, $selectTimeout);
 
                 if ($ready === false) {
                     // A signal that lands inside select(2) fails it with EINTR, not
@@ -1849,7 +2084,7 @@ class StreamConnection
                 // stream_select() already confirmed the stream is readable above;
                 // avoid a second, redundant select per frame (see readFrameNoWait()).
                 $frame = $this->readFrameNoWait();
-                if (!$frame instanceof \CrazyGoat\RabbitStream\Buffer\ReadBuffer) {
+                if (!$frame instanceof ReadBuffer) {
                     continue;
                 }
 
@@ -1956,12 +2191,12 @@ class StreamConnection
         );
     }
 
-    private function sendWrappedFrame(#[\SensitiveParameter] string $content): void
+    private function sendWrappedFrame(#[SensitiveParameter] string $content): void
     {
         $this->sendFrame($this->wrapFrame($content));
     }
 
-    private function wrapFrame(#[\SensitiveParameter] string $content): string
+    private function wrapFrame(#[SensitiveParameter] string $content): string
     {
         // Direct pack()+concat instead of a WriteBuffer object: this runs once
         // per outgoing message (and once per heartbeat/close-response reply).
@@ -2016,20 +2251,7 @@ class StreamConnection
                 return null;
             }
 
-            $read = [$stream];
-            $write = null;
-            $except = null;
-
-            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout(min(max(0.0, $remaining), 1.0));
-
-            $ready = StreamTransport::selectStreams(
-                $read,
-                $write,
-                $except,
-                $timeoutSec,
-                $timeoutUsec,
-                $this->lastSelectErrorMessage
-            );
+            $ready = $this->wait($stream, false, min(max(0.0, $remaining), 1.0));
 
             if ($ready === false) {
                 if (!StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -2100,7 +2322,7 @@ class StreamConnection
         if ($size < 2) {
             // The body bytes of this frame are still in the socket, so the byte
             // stream cannot be resynchronised. Close, as the cap branch does.
-            $failure = $this->closeAfterFailure();
+            $failure = $this->closeAfterFailure('Received a frame with an invalid size');
             throw new DeserializationException("Frame size {$size} is too small to contain a key", 0, $failure);
         }
 
@@ -2130,7 +2352,7 @@ class StreamConnection
             $cap = $key === KeyEnum::DELIVER->value ? $this->maxDeliverFrameSize : $this->maxFrameSize;
 
             if ($cap > 0 && $size > $cap) {
-                $failure = $this->closeAfterFailure();
+                $failure = $this->closeAfterFailure('Received a frame over the maximum frame size');
                 throw new ConnectionException(
                     "Frame size {$size} exceeds maximum allowed {$cap}",
                     0,
@@ -2160,7 +2382,7 @@ class StreamConnection
      *                          4-byte length prefix, in readFrame it does not
      * @param int    $keyOffset Byte offset of the uint16 command key within $frame
      */
-    private function debugFrame(string $prefix, #[\SensitiveParameter] string $frame, int $keyOffset): void
+    private function debugFrame(string $prefix, #[SensitiveParameter] string $frame, int $keyOffset): void
     {
         if (!$this->debugLogging) {
             return;
@@ -2260,10 +2482,6 @@ class StreamConnection
         $deadline = $now + $budget;
 
         while ($remaining > 0) {
-            $read = [$stream];
-            $write = null;
-            $except = null;
-
             // Mid-frame, the heartbeat runs during the wait: it sends an idle
             // heartbeat when one is due and closes the connection when no byte
             // has arrived for two intervals. A boundary read has no frame in
@@ -2278,7 +2496,7 @@ class StreamConnection
                     // (GitHub #390). A TimeoutException would tell the caller to retry.
                     // The TimeoutException stays the `previous`; a throwing
                     // connection-lost handler is only logged (GitHub #979).
-                    $this->closeAfterFailure();
+                    $this->closeAfterFailure('Heartbeat write timed out');
                     throw new ConnectionException(
                         sprintf(
                             'Heartbeat write timed out during an incomplete frame (%d of %d bytes read); ' .
@@ -2311,16 +2529,8 @@ class StreamConnection
                     $this->lastReadAt
                 );
             }
-            [$timeoutSec, $timeoutUsec] = StreamTransport::splitSelectTimeout($waitTime);
 
-            $ready = StreamTransport::selectStreams(
-                $read,
-                $write,
-                $except,
-                $timeoutSec,
-                $timeoutUsec,
-                $this->lastSelectErrorMessage
-            );
+            $ready = $this->wait($stream, false, $waitTime);
 
             if ($ready === false) {
                 if (StreamTransport::selectWasInterrupted($this->lastSelectErrorMessage)) {
@@ -2353,7 +2563,14 @@ class StreamConnection
             // incomplete), so an empty read here is retried until the deadline
             // rather than treated as EOF.
             $warnings = [];
-            $chunk = StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
+            $polling = $this->polling;
+            try {
+                $chunk = $polling instanceof PollingSocket
+                    ? $polling->read($stream, $remaining, $warnings)
+                    : StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
+            } catch (TypeError $error) {
+                throw $this->closedDuringCall($stream, $error);
+            }
 
             if ($chunk === false || $chunk === '') {
                 $meta = stream_get_meta_data($stream);
@@ -2361,7 +2578,7 @@ class StreamConnection
                 // The alert text is in the fread() warning, and possibly in the OpenSSL queue (GitHub #957).
                 $rejection = StreamTransport::tlsRejectionReason($warnings, $this->tls instanceof TlsConfig);
                 if ($rejection !== null) {
-                    $failure = $this->closeAfterFailure();
+                    $failure = $this->closeAfterFailure("TLS peer rejected the connection: {$rejection}");
                     // Closing shuts the TLS session down, which may queue one more OpenSSL error.
                     if (function_exists('openssl_error_string')) {
                         while (openssl_error_string() !== false) {
@@ -2371,7 +2588,7 @@ class StreamConnection
                     throw new ConnectionException("TLS peer rejected the connection: {$rejection}", 0, $failure);
                 }
                 if ($meta['eof']) {
-                    $failure = $this->closeAfterFailure();
+                    $failure = $this->closeAfterFailure('Connection closed by peer');
                     throw new ConnectionException("Failed to read from socket: connection closed by peer", 0, $failure);
                 }
 
@@ -2402,7 +2619,7 @@ class StreamConnection
         if (!$mustComplete && $data === '') {
             return true;
         }
-        $failure = $this->closeAfterFailure();
+        $failure = $this->closeAfterFailure('Read timed out inside a frame');
         throw new ConnectionException(sprintf(
             'Read timed out after %.1fs%s with an incomplete frame (%d of %d bytes); ' .
             'connection closed because the byte stream can no longer be resynchronised',

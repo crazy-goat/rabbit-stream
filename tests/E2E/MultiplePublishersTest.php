@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
+use Exception;
 
 class MultiplePublishersTest extends E2ETestCase
 {
@@ -25,7 +26,7 @@ class MultiplePublishersTest extends E2ETestCase
             foreach ($this->streamNames as $stream) {
                 try {
                     $this->connection->deleteStream($stream);
-                } catch (\Exception) {
+                } catch (Exception) {
                     // Ignore cleanup errors — stream may already be deleted
                 }
             }

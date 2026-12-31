@@ -6,7 +6,9 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
+use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class LargeMessageE2ETest extends E2ETestCase
 {
@@ -25,7 +27,7 @@ class LargeMessageE2ETest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connection->close();
         }
@@ -44,8 +46,8 @@ class LargeMessageE2ETest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 10;
-        while ($received === [] && time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while ($received === [] && microtime(true) < $deadline) {
             $received = $consumer->read(timeout: 1.0);
         }
 
@@ -127,8 +129,8 @@ class LargeMessageE2ETest extends E2ETestCase
             $consumer = $consumerConnection->createConsumer($this->streamName, OffsetSpec::first());
 
             $received = [];
-            $deadline = time() + 20;
-            while (count($received) < $messageCount && time() < $deadline) {
+            $deadline = microtime(true) + 20;
+            while (count($received) < $messageCount && microtime(true) < $deadline) {
                 $received = array_merge($received, $consumer->read(timeout: 1.0));
             }
 
@@ -168,7 +170,7 @@ class LargeMessageE2ETest extends E2ETestCase
             try {
                 $producer->send($body);
                 $threw = false;
-            } catch (\CrazyGoat\RabbitStream\Exception\InvalidArgumentException $e) {
+            } catch (InvalidArgumentException $e) {
                 $this->assertNotEmpty($e->getMessage());
             }
             $this->assertTrue($threw, 'Publishing a message exceeding frameMax should throw');
@@ -189,11 +191,11 @@ class LargeMessageE2ETest extends E2ETestCase
         } finally {
             try {
                 $conn->deleteStream($streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             try {
                 $conn->close();
-            } catch (\Exception) {
+            } catch (Exception) {
             }
         }
     }

@@ -6,10 +6,12 @@ namespace CrazyGoat\RabbitStream\Contract;
 
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Client\Consumer;
+use CrazyGoat\RabbitStream\Client\OsirisChunkParser;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+use CrazyGoat\RabbitStream\Exception\AuthenticationException;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
@@ -19,6 +21,7 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Response\MetadataResponseV1;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use SensitiveParameter;
 
 /**
  * A connection to a RabbitMQ stream broker: stream and super-stream
@@ -350,6 +353,25 @@ interface ConnectionInterface
     public function close(): void;
 
     /**
+     * Authenticate the open connection again with a new password or token.
+     *
+     * A rejected password closes the socket. Needs RabbitMQ 3.13.0 or later.
+     *
+     * @param string $password New password or token.
+     * @param float $timeout Seconds to wait for the reply.
+     * @throws AuthenticationException If the broker rejects the password.
+     * @throws InvalidArgumentException If an argument is invalid or the
+     *                                 mechanism has no password.
+     * @throws ProtocolException If the broker is older than 3.13.
+     * @throws UnexpectedResponseException If the reply has another type.
+     * @throws ConnectionException If the connection is closed or fails.
+     * @throws DeserializationException If the reply cannot be read.
+     * @throws TimeoutException If the reply does not arrive in time.
+     * @see \CrazyGoat\RabbitStream\Client\Connection::renewCredentials() for the full rules.
+     */
+    public function renewCredentials(#[SensitiveParameter] string $password, float $timeout = 10.0): void;
+
+    /**
      * Whether the underlying socket is still valid.
      *
      * This is a local check of the stream resource; it does not probe the broker,
@@ -387,6 +409,10 @@ interface ConnectionInterface
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults to
      *                                 Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                                 sendBatchCompressed() batch
+     *                                 (default 32 MiB). A value below 1 throws
+     *                                 InvalidArgumentException.
      * @return ProducerInterface A declared producer whose publisher id stays reserved by
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -413,6 +439,7 @@ interface ConnectionInterface
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $batchSize = null,
         ?float $lingerSeconds = null,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): ProducerInterface;
 
     /**
@@ -454,6 +481,10 @@ interface ConnectionInterface
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
      *                                 Enables auto-commit on its own: close() and a deactivation then
      *                                 also store the final offset.
+     * @param int $maxUncompressedChunkSize Maximum total uncompressed size of the compressed
+     *                                 sub-batches of one delivered chunk
+     *                                 (default 32 MiB). A higher value allows more memory per
+     *                                 chunk. A value below 1 throws InvalidArgumentException.
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -487,6 +518,7 @@ interface ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): ConsumerInterface;
 
     /**
@@ -521,6 +553,10 @@ interface ConnectionInterface
      *                                 partition's Producer.
      * @param float $closeConfirmDrainTimeout Close-confirm drain timeout, passed
      *                                 through to every partition's Producer.
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                                 sendBatchCompressed() batch, on every partition
+     *                                 (default 32 MiB). A value below 1 throws
+     *                                 InvalidArgumentException.
      * @return SuperStreamProducerInterface A producer that resolves partitions up front
      *                                 and opens one underlying Producer per partition lazily.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -543,6 +579,7 @@ interface ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): SuperStreamProducerInterface;
 
     /**
@@ -575,6 +612,10 @@ interface ConnectionInterface
      *                                 through to every partition Consumer (#1158).
      *                                 Enables auto-commit on its own: close() and a deactivation then
      *                                 also store the final offset.
+     * @param int $maxUncompressedChunkSize Maximum total uncompressed size of the compressed
+     *                                 sub-batches of one delivered chunk, on every partition
+     *                                 (default 32 MiB). A higher value allows more memory per
+     *                                 chunk. A value below 1 throws InvalidArgumentException.
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -607,6 +648,7 @@ interface ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): SuperStreamConsumerInterface;
 
     /**
@@ -624,18 +666,20 @@ interface ConnectionInterface
      *                                 the connection closes or the socket is stopped.
      * @return int Number of frames dispatched; 0 means the loop ended on timeout, stop or
      *                                 disconnect without handling a frame.
-     * @throws ConnectionException If the socket is not connected, `stream_select()` fails, or
-     *                                 a read fails.
-     * @throws DeserializationException If a server-push frame cannot be deserialized.
-     * @throws ProtocolException If a registered ConsumerUpdate handler's nested offset
-     *                                 query fails with a non-OK broker response.
-     * @throws UnexpectedResponseException If a registered ConsumerUpdate handler's nested
-     *                                 offset query gets a reply of the wrong type.
-     * @throws InvalidArgumentException If a registered ConsumerUpdate handler returns
-     *                                 an offset type outside the protocol's reply range (0-5).
-     * @throws TimeoutException If a reply this loop must send (a heartbeat echo, a
-     *                                 server-close acknowledgement or a ConsumerUpdate reply)
-     *                                 cannot be written within the socket timeout.
+     * @throws ConnectionException If the socket is not connected, a select, read or write fails, the
+     *                                  peer closes the connection or sends nothing for two heartbeat
+     *                                  intervals, an incomplete frame times out (also on its heartbeat
+     *                                  write), a frame is over the size limit, or signal interruptions
+     *                                  outrun StreamConnection::readLoop()'s retry bound.
+     * @throws DeserializationException If a frame cannot be deserialized.
+     * @throws ProtocolException If a server-push frame has an unexpected version, or a
+     *                                  ConsumerUpdate handler or reconnect fails with a broker error.
+     * @throws UnexpectedResponseException If a ConsumerUpdate handler or reconnect gets a reply of
+     *                                  the wrong type.
+     * @throws InvalidArgumentException If a ConsumerUpdate callback or handler returns an invalid reply.
+     * @throws TimeoutException If a reply this loop must send (heartbeat echo, server-close
+     *                                  acknowledgement, ConsumerUpdate reply) cannot be written in
+     *                                  time, or a handler request gets no reply.
      */
     public function readLoop(?int $maxFrames = null, ?float $timeout = null): int;
 
@@ -673,6 +717,14 @@ interface ConnectionInterface
      * @return string|null The advertised host, or null when the broker sent none.
      */
     public function getAdvertisedHost(): ?string;
+
+    /**
+     * Set (or clear) the metrics collector reported to by this connection (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     * A throwing collector is caught and logged; it never changes behaviour.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void;
 
     /**
      * The port the broker advertised in its Open response (`advertised_port`).

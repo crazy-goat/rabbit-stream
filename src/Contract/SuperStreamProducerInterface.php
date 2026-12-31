@@ -106,7 +106,10 @@ interface SuperStreamProducerInterface
      * Grouping, routing, empty-input and stale-topology behaviour match
      * {@see self::sendBatch()}; the per-partition limits of
      * {@see ProducerInterface::sendBatchCompressed()} apply to each partition batch
-     * (65535 messages, 32 MiB of uncompressed records, ext-zlib, frame size).
+     * (65535 messages, maxUncompressedBatchSize bytes of uncompressed records,
+     * default 32 MiB, ext-zlib, frame size). The partition batches are sent one
+     * after another: when the batch of one partition is over a limit, the batches
+     * of earlier partitions are already published.
      *
      * @param list<array{0: string, 1: string}> $messages list of [message, routingKey] pairs
      * @param ?float $timeout socket write timeout in seconds; null uses connection default
@@ -115,8 +118,8 @@ interface SuperStreamProducerInterface
      *                           cannot be deserialized.
      * @throws InvalidArgumentException If a partition serialized compressed request exceeds
      *                           the frame size limit, ext-zlib is not loaded, a partition batch
-     *                           holds more than 65535 messages or exceeds 32 MiB uncompressed, or it
-     *                           is larger than a positive maxPendingConfirms.
+     *                           holds more than 65535 messages or exceeds maxUncompressedBatchSize
+     *                           (default 32 MiB) uncompressed, or it is larger than a positive maxPendingConfirms.
      * @throws ProtocolException If the super stream disappeared, or the broker rejects a
      *                           re-declare or sends an unexpected frame.
      * @throws UnexpectedResponseException If the Partitions or QueryPublisherSequence reply

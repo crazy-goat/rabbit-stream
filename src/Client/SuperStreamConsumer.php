@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Contract\SuperStreamConsumerInterface;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
@@ -36,19 +37,19 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param list<string> $partitions Partition stream names.
      * @param array<string, ConsumerInterface> $consumers Partition stream name => Consumer.
-     * @param \Closure(float): int $readLoop Runs exactly one bounded readLoop() pass
+     * @param Closure(float): int $readLoop Runs exactly one bounded readLoop() pass
      *                                        on the underlying connection.
-     * @param (\Closure(): list<string>)|null $partitionsResolver re-resolves the partition
+     * @param (Closure(): list<string>)|null $partitionsResolver re-resolves the partition
      *        list after a reconnect; null keeps the initial list forever
-     * @param (\Closure(string): ConsumerInterface)|null $consumerFactory creates the
+     * @param (Closure(string): ConsumerInterface)|null $consumerFactory creates the
      *        consumer for a partition that appears during a refresh
      */
     public function __construct(
         private array $partitions,
         private array $consumers,
-        private readonly \Closure $readLoop,
-        private readonly ?\Closure $partitionsResolver = null,
-        private readonly ?\Closure $consumerFactory = null,
+        private readonly Closure $readLoop,
+        private readonly ?Closure $partitionsResolver = null,
+        private readonly ?Closure $consumerFactory = null,
     ) {
     }
 
@@ -81,7 +82,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      */
     public function refreshPartitions(): void
     {
-        if ($this->partitionsResolver instanceof \Closure && $this->consumerFactory instanceof \Closure) {
+        if ($this->partitionsResolver instanceof Closure && $this->consumerFactory instanceof Closure) {
             $newPartitions = ($this->partitionsResolver)();
             foreach ($this->consumers as $partition => $consumer) {
                 if (!in_array($partition, $newPartitions, true)) {
@@ -112,6 +113,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
         return $this->consumers[$partition];
     }
 
+    /** @phpstan-impure A re-subscribe or a read loop can buffer messages. */
     private function anyHasUnread(): bool
     {
         foreach ($this->consumers as $consumer) {
@@ -140,6 +142,10 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
                     $allSubscribed = false;
                 }
             }
+            // A new subscription can deliver before its Subscribe returns (#1270).
+            if ($this->anyHasUnread()) {
+                break;
+            }
             $slice = $allSubscribed ? $timeout : min($timeout, 0.05);
             // 0 dispatched frames = timeout, stop() or disconnect: nothing more to wait for.
             if (($this->readLoop)($slice) === 0 && $allSubscribed) {
@@ -154,6 +160,18 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param float $timeout Seconds to wait for at least one buffered message.
      * @return Message[] Messages from all partitions, oldest first within each partition.
+     * @throws ProtocolException If a partition refresh, re-subscribe or automatic reconnect fails
+     *                             with a non-retryable broker error,
+     *                             the offset query of a single-active-consumer handover
+     *                             fails, or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats, QueryOffset or automatic
+     *                             reconnect reply has the wrong type.
+     * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
+     *                             finds no free subscription id.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or a request gets no reply.
+     * @throws InvalidArgumentException If a frame exceeds the negotiated outgoing frame size, or a
+     *                             refresh would exceed maxSubscribers.
      */
     public function read(float $timeout = 5.0): array
     {
@@ -174,6 +192,19 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param float $timeout Seconds to wait for a message before giving up.
      * @return Message|null The next message, or null when none arrives in time.
+     * @throws ProtocolException If a partition refresh, re-subscribe or automatic reconnect fails
+     *                             with a non-retryable broker error,
+     *                             the offset query of a single-active-consumer handover
+     *                             fails, the broker rejected a credit grant of the partition read from,
+     *                             or a server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats, QueryOffset or automatic
+     *                             reconnect reply has the wrong type.
+     * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
+     *                             finds no free subscription id.
+     * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
+     * @throws TimeoutException If a write does not start in time, or a request gets no reply.
+     * @throws InvalidArgumentException If a frame exceeds the negotiated outgoing frame size, or a
+     *                             refresh would exceed maxSubscribers.
      */
     public function readOne(float $timeout = 5.0): ?Message
     {

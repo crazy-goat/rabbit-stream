@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Client\SuperStreamProducer;
 use CrazyGoat\RabbitStream\Contract\ProducerInterface;
@@ -47,7 +48,7 @@ class SuperStreamProducerTest extends TestCase
         };
         $strategy = $this->fixedStrategy(['key-a' => ['p1']]);
 
-        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, Closure::fromCallable($factory));
 
         $producer->send('hello', 'key-a');
 
@@ -68,7 +69,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy(['key-a' => ['p1']]);
-        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, Closure::fromCallable($factory));
 
         $producer->send('hello', 'key-a');
 
@@ -87,7 +88,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy(['fanout-key' => ['p0', 'p2']]);
-        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, Closure::fromCallable($factory));
 
         $producer->send('msg', 'fanout-key');
 
@@ -111,7 +112,7 @@ class SuperStreamProducerTest extends TestCase
             'key-a' => ['p0'],
             'key-b' => ['p1'],
         ]);
-        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, Closure::fromCallable($factory));
 
         $producer->sendBatch([
             ['msg1', 'key-a'],
@@ -132,7 +133,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy([]);
-        $producer = new SuperStreamProducer(['p0'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0'], $strategy, Closure::fromCallable($factory));
 
         $producer->sendBatch([]);
 
@@ -156,7 +157,7 @@ class SuperStreamProducerTest extends TestCase
             'key-a' => ['p0'],
             'key-b' => ['p1'],
         ]);
-        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, Closure::fromCallable($factory));
 
         $producer->sendBatchCompressed([
             ['msg1', 'key-a'],
@@ -177,7 +178,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy([]);
-        $producer = new SuperStreamProducer(['p0'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0'], $strategy, Closure::fromCallable($factory));
 
         $producer->sendBatchCompressed([]);
 
@@ -196,7 +197,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy(['key-a' => ['p0'], 'key-b' => ['p1']]);
-        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, Closure::fromCallable($factory));
 
         $producer->send('m1', 'key-a');
         $producer->send('m2', 'key-b');
@@ -214,7 +215,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy(['key-a' => ['p0'], 'key-b' => ['p1']]);
-        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, Closure::fromCallable($factory));
 
         $producer->send('m1', 'key-a');
         $producer->send('m2', 'key-b');
@@ -226,7 +227,7 @@ class SuperStreamProducerTest extends TestCase
     {
         $factory = fn(string $partition): ProducerInterface => $this->createMock(ProducerInterface::class);
         $strategy = $this->fixedStrategy([]);
-        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, Closure::fromCallable($factory));
 
         $this->assertSame(0, $producer->getPendingConfirms());
     }
@@ -244,7 +245,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy(['key-a' => ['p0'], 'key-b' => ['p1']]);
-        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, Closure::fromCallable($factory));
 
         // p2 is never routed to, so its producer is never opened/created.
         $producer->send('m1', 'key-a');
@@ -258,7 +259,7 @@ class SuperStreamProducerTest extends TestCase
     {
         $factory = fn(string $partition): ProducerInterface => $this->createMock(ProducerInterface::class);
         $strategy = $this->fixedStrategy([]);
-        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1', 'p2'], $strategy, Closure::fromCallable($factory));
 
         $this->assertSame(['p0', 'p1', 'p2'], $producer->getPartitions());
     }
@@ -272,7 +273,7 @@ class SuperStreamProducerTest extends TestCase
         };
 
         $strategy = $this->fixedStrategy(['key-a' => ['p0']]);
-        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, \Closure::fromCallable($factory));
+        $producer = new SuperStreamProducer(['p0', 'p1'], $strategy, Closure::fromCallable($factory));
 
         $producer->send('m1', 'key-a');
         $producer->send('m2', 'key-a');
@@ -302,8 +303,8 @@ class SuperStreamProducerTest extends TestCase
         $producer = new SuperStreamProducer(
             ['p0', 'p1'],
             $strategy,
-            \Closure::fromCallable($factory),
-            \Closure::fromCallable($resolver)
+            Closure::fromCallable($factory),
+            Closure::fromCallable($resolver)
         );
         $producer->send('m1', 'k');
         $this->assertSame(0, $resolves);
@@ -332,7 +333,7 @@ class SuperStreamProducerTest extends TestCase
         $producer = new SuperStreamProducer(
             ['p0', 'p1'],
             $strategy,
-            \Closure::fromCallable($factory),
+            Closure::fromCallable($factory),
             fn(): array => ['p0']
         );
         $producer->send('m', 'a');

@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class SuperStreamConsumerE2ETest extends E2ETestCase
 {
@@ -24,12 +25,12 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
                 if ($this->superStreamName !== '') {
                     $this->connection->deleteSuperStream($this->superStreamName);
                 }
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors — super stream may already be deleted
             }
             try {
                 $this->connection->close();
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors — see the SAC test's close() comment: a
                 // partition close() race can occasionally leave this connection's
                 // frame stream desynced for its own final Close round trip too.
@@ -64,8 +65,8 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
         $consumer = $connection->createSuperStreamConsumer($this->superStreamName, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 10;
-        while (count($received) < 60 && time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while (count($received) < 60 && microtime(true) < $deadline) {
             foreach ($consumer->read(timeout: 0.5) as $msg) {
                 $received[] = $msg;
             }
@@ -116,8 +117,8 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
         );
 
         $receivedBodies = [];
-        $deadline = time() + 10;
-        while (count($receivedBodies) < 60 && time() < $deadline) {
+        $deadline = microtime(true) + 10;
+        while (count($receivedBodies) < 60 && microtime(true) < $deadline) {
             foreach ($consumerA->read(timeout: 0.3) as $msg) {
                 $body = $msg->getBody();
                 if (is_string($body)) {
@@ -133,8 +134,8 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
         }
 
         // Let activation settle across both connections/partitions.
-        $settleDeadline = time() + 3;
-        while (time() < $settleDeadline) {
+        $settleDeadline = microtime(true) + 3;
+        while (microtime(true) < $settleDeadline) {
             $consumerA->read(timeout: 0.2);
             $consumerB->read(timeout: 0.2);
         }
@@ -162,7 +163,7 @@ class SuperStreamConsumerE2ETest extends E2ETestCase
         $consumerB->close();
         try {
             $connectionB->close();
-        } catch (\Exception) {
+        } catch (Exception) {
             // See tearDown()'s comment: the same race can leave a connection's
             // frame stream desynced for its own final Close round trip.
         }

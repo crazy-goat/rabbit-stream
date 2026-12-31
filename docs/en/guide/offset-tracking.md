@@ -240,6 +240,7 @@ $consumer = $connection->createConsumer(
 Store offsets explicitly after successful message processing:
 
 ```php
+// processMessage() and handleFailure() are placeholders for your application code.
 $messages = $consumer->read();
 
 foreach ($messages as $message) {
@@ -572,6 +573,7 @@ The name must be at most 255 bytes long when you store or query offsets, or when
 ### 3. Store Offsets After Successful Processing
 
 ```php
+// processMessage() and handleFailure() are placeholders for your application code.
 foreach ($messages as $message) {
     try {
         // Process first
@@ -676,6 +678,7 @@ $consumer->storeOffset(100);  // Works!
 ### 2. Storing Offset Before Processing
 
 ```php
+// processMessage() is a placeholder for your application code.
 // Wrong: may lose messages on crash
 foreach ($messages as $message) {
     $consumer->storeOffset($message->getOffset());  // Stored before processing!

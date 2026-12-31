@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Response\ResolveOffsetSpecResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class ResolveOffsetSpecResponseV1Test extends TestCase
@@ -64,7 +65,7 @@ class ResolveOffsetSpecResponseV1Test extends TestCase
             . pack('N', 1)
             . pack('n', 0x0002); // Stream does not exist
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         ResolveOffsetSpecResponseV1::fromStreamBuffer(new ReadBuffer($raw));
     }
 }

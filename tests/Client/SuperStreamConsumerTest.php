@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
+use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
@@ -35,7 +37,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $messages = $consumer->read(5.0);
@@ -58,13 +60,38 @@ class SuperStreamConsumerTest extends TestCase
             return 0;
         };
 
-        $consumer = new SuperStreamConsumer(['p0'], ['p0' => $p0], \Closure::fromCallable($readLoop));
+        $consumer = new SuperStreamConsumer(['p0'], ['p0' => $p0], Closure::fromCallable($readLoop));
 
         $messages = $consumer->read(3.5);
 
         $this->assertSame(1, $readLoopCallCount);
         $this->assertSame(3.5, $capturedTimeout);
         $this->assertCount(1, $messages);
+    }
+
+    public function testReadDoesNotWaitWhenAResubscribeBufferedMessages(): void
+    {
+        $buffered = false;
+        $consumer = $this->createMock(Consumer::class);
+        $consumer->method('resubscribeIfLost')->willReturnCallback(function () use (&$buffered): bool {
+            $buffered = true;
+
+            return true;
+        });
+        $consumer->method('hasUnread')->willReturnCallback(function () use (&$buffered): bool {
+            return $buffered;
+        });
+        $consumer->method('drain')->willReturn([]);
+        $readLoops = 0;
+        $superStream = new SuperStreamConsumer(['p0'], ['p0' => $consumer], function () use (&$readLoops): int {
+            $readLoops++;
+
+            return 0;
+        });
+
+        $superStream->read(5.0);
+
+        self::assertSame(0, $readLoops);
     }
 
     public function testReadOneRoundRobinsFairlyAcrossPartitions(): void
@@ -82,7 +109,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $first = $consumer->readOne();
@@ -99,7 +126,7 @@ class SuperStreamConsumerTest extends TestCase
 
         $readLoop = (fn(): int => 0);
 
-        $consumer = new SuperStreamConsumer(['p0'], ['p0' => $p0], \Closure::fromCallable($readLoop));
+        $consumer = new SuperStreamConsumer(['p0'], ['p0' => $p0], Closure::fromCallable($readLoop));
 
         $this->assertNull($consumer->readOne());
     }
@@ -116,7 +143,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $consumer->storeOffset('p1', 42);
@@ -134,7 +161,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $this->assertSame(7, $consumer->queryOffset('p1'));
@@ -152,7 +179,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $this->assertTrue($consumer->isActive('p0'));
@@ -171,7 +198,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $consumer->close();
@@ -186,7 +213,7 @@ class SuperStreamConsumerTest extends TestCase
         $consumer = new SuperStreamConsumer(
             ['p0', 'p1'],
             ['p0' => $p0, 'p1' => $p1],
-            \Closure::fromCallable($readLoop)
+            Closure::fromCallable($readLoop)
         );
 
         $this->assertSame(['p0', 'p1'], $consumer->getPartitions());

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 require_once __DIR__ . '/../vendor/autoload.php';
@@ -36,7 +37,7 @@ while ($running) {
     pcntl_signal_dispatch();
 
     $message = $consumer->readOne(timeout: $readTimeout);
-    if (!$message instanceof \CrazyGoat\RabbitStream\Client\Message) {
+    if (!$message instanceof Message) {
         if ($smokeRun) {
             break;
         }

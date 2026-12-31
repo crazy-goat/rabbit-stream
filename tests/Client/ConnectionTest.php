@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use Closure;
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
+use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
+use CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
@@ -54,10 +57,16 @@ use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use CrazyGoat\RabbitStream\VO\StreamMetadata;
+use InvalidArgumentException as NativeInvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use ReflectionClass;
+use ReflectionMethod;
+use ReflectionProperty;
+use RuntimeException;
+use Throwable;
 
 class ConnectionTest extends TestCase
 {
@@ -173,7 +182,7 @@ class ConnectionTest extends TestCase
         $streamConnection->method('readMessage')
             ->willThrowException(new ProtocolException('close refused'));
         $streamConnection->method('close')
-            ->willThrowException(new \RuntimeException('handler exploded'));
+            ->willThrowException(new RuntimeException('handler exploded'));
 
         $logger = new RecordingLogger();
         $connection = $this->createConnectionWithMock($streamConnection, logger: $logger);
@@ -198,7 +207,7 @@ class ConnectionTest extends TestCase
         $streamConnection->method('readMessage')
             ->willReturnCallback(fn(): CloseResponseV1 => new CloseResponseV1());
         $streamConnection->method('close')
-            ->willThrowException(new \RuntimeException('handler exploded'));
+            ->willThrowException(new RuntimeException('handler exploded'));
 
         $logger = new RecordingLogger();
         $connection = $this->createConnectionWithMock($streamConnection, logger: $logger);
@@ -413,12 +422,12 @@ class ConnectionTest extends TestCase
 
         $streamConnection->method('sendMessage')
             ->willReturnCallback(function (): void {
-                throw new \RuntimeException('Socket is broken');
+                throw new RuntimeException('Socket is broken');
             });
 
         $streamConnection->method('readMessage')
             ->willReturnCallback(function (): void {
-                throw new \RuntimeException('Socket is broken');
+                throw new RuntimeException('Socket is broken');
             });
 
         $streamConnection->method('close');
@@ -475,17 +484,17 @@ class ConnectionTest extends TestCase
             ->with(
                 $this->equalTo('Failed to close connection in destructor'),
                 $this->callback(fn(array $context): bool => isset($context['exception'])
-                    && $context['exception'] instanceof \Throwable)
+                    && $context['exception'] instanceof Throwable)
             );
 
         $streamConnection->method('sendMessage')
             ->willReturnCallback(function (): void {
-                throw new \RuntimeException('Socket is broken');
+                throw new RuntimeException('Socket is broken');
             });
 
         $streamConnection->method('readMessage')
             ->willReturnCallback(function (): void {
-                throw new \RuntimeException('Socket is broken');
+                throw new RuntimeException('Socket is broken');
             });
 
         $streamConnection->method('close');
@@ -612,7 +621,7 @@ class ConnectionTest extends TestCase
 
         $producer1 = $this->createMock(Producer::class);
         $producer1->method('close')
-            ->willThrowException(new \RuntimeException('Producer close failed'));
+            ->willThrowException(new RuntimeException('Producer close failed'));
 
         $producer2 = $this->createMock(Producer::class);
         $producer2->expects($this->once())->method('close');
@@ -632,7 +641,7 @@ class ConnectionTest extends TestCase
 
         $consumer1 = $this->createMock(Consumer::class);
         $consumer1->method('close')
-            ->willThrowException(new \RuntimeException('Consumer close failed'));
+            ->willThrowException(new RuntimeException('Consumer close failed'));
 
         $consumer2 = $this->createMock(Consumer::class);
         $consumer2->expects($this->once())->method('close');
@@ -657,12 +666,12 @@ class ConnectionTest extends TestCase
                 $this->equalTo('Failed to close producer during connection close'),
                 $this->callback(fn(array $context): bool => isset($context['publisherId'], $context['exception'])
                     && $context['publisherId'] === 0
-                    && $context['exception'] instanceof \Throwable)
+                    && $context['exception'] instanceof Throwable)
             );
 
         $producer = $this->createMock(Producer::class);
         $producer->method('close')
-            ->willThrowException(new \RuntimeException('Producer close failed'));
+            ->willThrowException(new RuntimeException('Producer close failed'));
 
         $connection = $this->createConnectionWithMock($streamConnection, $logger);
         $this->injectProducers($connection, [0 => $producer]);
@@ -684,12 +693,12 @@ class ConnectionTest extends TestCase
                 $this->equalTo('Failed to close consumer during connection close'),
                 $this->callback(fn(array $context): bool => isset($context['subscriptionId'], $context['exception'])
                     && $context['subscriptionId'] === 0
-                    && $context['exception'] instanceof \Throwable)
+                    && $context['exception'] instanceof Throwable)
             );
 
         $consumer = $this->createMock(Consumer::class);
         $consumer->method('close')
-            ->willThrowException(new \RuntimeException('Consumer close failed'));
+            ->willThrowException(new RuntimeException('Consumer close failed'));
 
         $connection = $this->createConnectionWithMock($streamConnection, $logger);
         $this->injectConsumers($connection, [0 => $consumer]);
@@ -1169,10 +1178,10 @@ class ConnectionTest extends TestCase
             postFilter: static fn(): bool => false,
         );
 
-        $reflection = new \ReflectionProperty(Consumer::class, 'postFilter');
+        $reflection = new ReflectionProperty(Consumer::class, 'postFilter');
         $predicate = $reflection->getValue($consumer);
-        $this->assertInstanceOf(\Closure::class, $predicate);
-        $this->assertFalse($predicate(new \CrazyGoat\RabbitStream\Client\Message(0, 0)));
+        $this->assertInstanceOf(Closure::class, $predicate);
+        $this->assertFalse($predicate(new Message(0, 0)));
     }
 
     public function testCreateConsumerPassesTheConnectionLogger(): void
@@ -1183,9 +1192,9 @@ class ConnectionTest extends TestCase
 
         $consumer = $connection->createConsumer('stream', OffsetSpec::first());
 
-        $subscription = (new \ReflectionProperty(Consumer::class, 'subscription'))->getValue($consumer);
+        $subscription = (new ReflectionProperty(Consumer::class, 'subscription'))->getValue($consumer);
         $this->assertInstanceOf(ConsumerSubscription::class, $subscription);
-        $this->assertSame($logger, (new \ReflectionProperty($subscription, 'logger'))->getValue($subscription));
+        $this->assertSame($logger, (new ReflectionProperty($subscription, 'logger'))->getValue($subscription));
     }
 
     public function testCreateProducerPassesBatchSize(): void
@@ -1195,8 +1204,47 @@ class ConnectionTest extends TestCase
 
         $producer = $connection->createProducer('stream', batchSize: 3);
 
-        $reflection = new \ReflectionProperty(Producer::class, 'batchSize');
+        $reflection = new ReflectionProperty(Producer::class, 'batchSize');
         $this->assertSame(3, $reflection->getValue($producer));
+    }
+
+    public function testSetMetricsCollectorPropagatesToProducers(): void
+    {
+        // GitHub #1156: the collector reaches producers created before
+        // and after Connection::setMetricsCollector().
+        $connection = $this->createConnectionWithMock($this->mockForProducers());
+        $existing = $connection->createProducer('stream');
+
+        $collector = new class implements MetricsCollectorInterface {
+            public function messagePublished(int $publishingId): void
+            {
+            }
+            public function messageConfirmed(int $publishingId): void
+            {
+            }
+            public function publishFailed(int $publishingId, int $errorCode, string $errorMessage): void
+            {
+            }
+            public function messageDelivered(int $offset): void
+            {
+            }
+            public function connectionLost(string $reason): void
+            {
+            }
+            public function connectionReconnected(): void
+            {
+            }
+        };
+        $connection->setMetricsCollector($collector);
+
+        $reflection = new ReflectionProperty(Producer::class, 'metricsCollector');
+        $this->assertSame($collector, $reflection->getValue($existing));
+
+        $later = $connection->createProducer('stream');
+        $this->assertSame($collector, $reflection->getValue($later));
+
+        $connection->setMetricsCollector(null);
+        $this->assertNull($reflection->getValue($later));
     }
 
     public function testCreateProducerPassesCloseConfirmDrainTimeout(): void
@@ -1211,7 +1259,7 @@ class ConnectionTest extends TestCase
 
         $producer = $connection->createProducer('test-stream', closeConfirmDrainTimeout: 0.75);
 
-        $timeout = new \ReflectionProperty(Producer::class, 'closeConfirmDrainTimeout');
+        $timeout = new ReflectionProperty(Producer::class, 'closeConfirmDrainTimeout');
         $this->assertSame(0.75, $timeout->getValue($producer));
     }
 
@@ -1239,7 +1287,7 @@ class ConnectionTest extends TestCase
         );
         $producer->send('message', 'routing-key');
 
-        $timeout = new \ReflectionProperty(Producer::class, 'closeConfirmDrainTimeout');
+        $timeout = new ReflectionProperty(Producer::class, 'closeConfirmDrainTimeout');
         $this->assertSame(0.75, $timeout->getValue($this->producersOf($connection)[0]));
     }
 
@@ -1255,7 +1303,7 @@ class ConnectionTest extends TestCase
         $partitionProducer = $this->producersOf($connection)[0];
         $this->assertSame(
             'order-service',
-            (new \ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer)
+            (new ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer)
         );
         $this->assertSame(
             ['order-service-orders-0', 'order-service'],
@@ -1380,7 +1428,7 @@ class ConnectionTest extends TestCase
         $producer->send('message', 'routing-key');
 
         $partitionProducer = $this->producersOf($connection)[0];
-        $this->assertNull((new \ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer));
+        $this->assertNull((new ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer));
         $this->assertSame([], $this->sequenceReferences($requests));
     }
 
@@ -1394,7 +1442,7 @@ class ConnectionTest extends TestCase
         $producer->send('message', 'routing-key');
 
         $partitionProducer = $this->producersOf($connection)[0];
-        $this->assertSame('', (new \ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer));
+        $this->assertSame('', (new ReflectionProperty(Producer::class, 'name'))->getValue($partitionProducer));
         $this->assertSame([], $this->sequenceReferences($requests));
     }
 
@@ -1410,7 +1458,7 @@ class ConnectionTest extends TestCase
 
         $producer = $connection->createProducer('test-stream');
 
-        $reflection = new \ReflectionProperty(Connection::class, 'producers');
+        $reflection = new ReflectionProperty(Connection::class, 'producers');
         /** @var array<int, Producer> $producers */
         $producers = $reflection->getValue($connection);
 
@@ -1459,7 +1507,7 @@ class ConnectionTest extends TestCase
 
         $consumer = $connection->createConsumer('my-stream', OffsetSpec::first(), maxBufferSize: 42);
 
-        $maxBufferSize = new \ReflectionProperty(Consumer::class, 'maxBufferSize');
+        $maxBufferSize = new ReflectionProperty(Consumer::class, 'maxBufferSize');
         $this->assertSame(42, $maxBufferSize->getValue($consumer));
     }
 
@@ -1467,7 +1515,7 @@ class ConnectionTest extends TestCase
     {
         $connection = $this->createConnectionWithMock($this->mockForConsumers());
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxBufferSize must be greater than 0');
 
         $connection->createConsumer('my-stream', OffsetSpec::first(), maxBufferSize: 0);
@@ -1492,7 +1540,7 @@ class ConnectionTest extends TestCase
 
         $partitions = $consumer->getConsumers();
         $this->assertArrayHasKey('orders-0', $partitions);
-        $maxBufferSize = new \ReflectionProperty(Consumer::class, 'maxBufferSize');
+        $maxBufferSize = new ReflectionProperty(Consumer::class, 'maxBufferSize');
         $this->assertSame(77, $maxBufferSize->getValue($partitions['orders-0']));
     }
 
@@ -1508,7 +1556,7 @@ class ConnectionTest extends TestCase
 
         $consumer = $connection->createConsumer('test-stream', OffsetSpec::first());
 
-        $reflection = new \ReflectionProperty(Connection::class, 'consumers');
+        $reflection = new ReflectionProperty(Connection::class, 'consumers');
         /** @var array<int, Consumer> $consumers */
         $consumers = $reflection->getValue($connection);
 
@@ -1678,6 +1726,55 @@ class ConnectionTest extends TestCase
 
         $this->assertSame([], $this->consumersOf($connection));
     }
+
+    public function testFactoriesPassTheUncompressedSizeLimitsOn(): void
+    {
+        $consumer = $this->createConnectionWithMock($this->mockForConsumers())
+            ->createConsumer('stream', OffsetSpec::first(), maxUncompressedChunkSize: 123);
+        $this->assertSame(123, (new ReflectionProperty($consumer, 'maxUncompressedChunkSize'))->getValue($consumer));
+
+        $producer = $this->createConnectionWithMock($this->mockForProducers())
+            ->createProducer('stream', maxUncompressedBatchSize: 1);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('exceed the 1-byte limit (maxUncompressedBatchSize)');
+        $producer->sendBatchCompressed(['message']);
+    }
+
+    public function testSuperStreamProducerPassesTheUncompressedBatchLimitToItsPartitions(): void
+    {
+        $requests = [];
+        $producer = $this->createConnectionWithMock($this->createSuperStreamMock($requests, ['p0']))
+            ->createSuperStreamProducer('orders', maxUncompressedBatchSize: 1);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('exceed the 1-byte limit (maxUncompressedBatchSize)');
+        $producer->sendBatchCompressed([['message', 'key']]);
+    }
+
+    public function testSuperStreamProducerRejectsALimitBelowOneBeforeThePartitionsRequest(): void
+    {
+        $requests = [];
+        $connection = $this->createConnectionWithMock($this->createSuperStreamMock($requests, ['p0']));
+
+        try {
+            $connection->createSuperStreamProducer('orders', maxUncompressedBatchSize: 0);
+            $this->fail('Expected InvalidArgumentException');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('maxUncompressedBatchSize must be at least 1', $exception->getMessage());
+        }
+
+        $this->assertSame([], $requests);
+    }
+
+    public function testConsumerRejectsAnUncompressedChunkLimitBelowOne(): void
+    {
+        $connection = $this->createConnectionWithMock($this->mockForConsumers());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('maxUncompressedChunkSize must be at least 1');
+        $connection->createConsumer('stream', OffsetSpec::first(), maxUncompressedChunkSize: 0);
+    }
+
     public function testClosingAConsumerReleasesItsIdAndReference(): void
     {
         $connection = $this->createConnectionWithMock($this->mockForConsumers());
@@ -1923,7 +2020,7 @@ class ConnectionTest extends TestCase
     /** @return array<int, Producer> */
     private function producersOf(Connection $connection): array
     {
-        $producers = (new \ReflectionProperty(Connection::class, 'producers'))->getValue($connection);
+        $producers = (new ReflectionProperty(Connection::class, 'producers'))->getValue($connection);
         $this->assertIsArray($producers);
         /** @var array<int, Producer> $producers */
         return $producers;
@@ -1932,7 +2029,7 @@ class ConnectionTest extends TestCase
     /** @return array<int, Consumer> */
     private function consumersOf(Connection $connection): array
     {
-        $consumers = (new \ReflectionProperty(Connection::class, 'consumers'))->getValue($connection);
+        $consumers = (new ReflectionProperty(Connection::class, 'consumers'))->getValue($connection);
         $this->assertIsArray($consumers);
         /** @var array<int, Consumer> $consumers */
         return $consumers;
@@ -1941,23 +2038,23 @@ class ConnectionTest extends TestCase
     /** @param array<int, Producer> $producers */
     private function injectProducers(Connection $connection, array $producers): void
     {
-        $reflection = new \ReflectionProperty(Connection::class, 'producers');
+        $reflection = new ReflectionProperty(Connection::class, 'producers');
         $reflection->setValue($connection, $producers);
     }
 
     /** @param array<int, Consumer> $consumers */
     private function injectConsumers(Connection $connection, array $consumers): void
     {
-        $reflection = new \ReflectionProperty(Connection::class, 'consumers');
+        $reflection = new ReflectionProperty(Connection::class, 'consumers');
         $reflection->setValue($connection, $consumers);
     }
 
     private function invokeNegotiatedMaxValue(int $clientValue, int $serverValue): int
     {
-        $method = new \ReflectionMethod(HandshakeNegotiation::class, 'negotiatedMaxValue');
+        $method = new ReflectionMethod(HandshakeNegotiation::class, 'negotiatedMaxValue');
         $result = $method->invoke(null, $clientValue, $serverValue);
         if (!is_int($result)) {
-            throw new \RuntimeException('Expected int from negotiatedMaxValue');
+            throw new RuntimeException('Expected int from negotiatedMaxValue');
         }
         return $result;
     }
@@ -1981,7 +2078,7 @@ class ConnectionTest extends TestCase
         ?int $maxPublishers = null,
         ?int $maxSubscribers = null,
     ): Connection {
-        $reflection = new \ReflectionClass(Connection::class);
+        $reflection = new ReflectionClass(Connection::class);
         $constructor = $reflection->getConstructor();
         $this->assertNotNull($constructor, 'Connection class must have a constructor');
 

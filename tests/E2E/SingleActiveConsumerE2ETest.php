@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 /**
  * Single active consumer (#496): two consumers sharing the same `name`
@@ -35,14 +36,14 @@ class SingleActiveConsumerE2ETest extends E2ETestCase
         if ($this->connectionA instanceof Connection) {
             try {
                 $this->connectionA->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connectionA->close();
         }
         if ($this->connectionB instanceof Connection) {
             try {
                 $this->connectionB->close();
-            } catch (\Exception) {
+            } catch (Exception) {
             }
         }
     }
@@ -78,8 +79,8 @@ class SingleActiveConsumerE2ETest extends E2ETestCase
         // messages; drive both connections' read loops so ConsumerUpdate can
         // be dispatched and answered on either side.
         $receivedA = [];
-        $deadline = time() + 5;
-        while (count($receivedA) < 20 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($receivedA) < 20 && microtime(true) < $deadline) {
             foreach ($consumerA->read(timeout: 0.3) as $msg) {
                 $receivedA[] = $msg->getBody();
             }
@@ -108,8 +109,8 @@ class SingleActiveConsumerE2ETest extends E2ETestCase
 
         /** @var list<string> $receivedB2 */
         $receivedB2 = [];
-        $deadline = time() + 5;
-        while (count($receivedB2) < 10 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($receivedB2) < 10 && microtime(true) < $deadline) {
             foreach ($consumerB->read(timeout: 0.3) as $msg) {
                 $receivedB2[] = $msg->getBody();
             }

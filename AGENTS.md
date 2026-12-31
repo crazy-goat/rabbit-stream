@@ -31,6 +31,9 @@ composer test
 # OR
 composer test:unit
 
+# `composer test` and `composer test:unit` turn Xdebug off, because Xdebug 3.5.0 can crash
+# in this suite. To debug a test, run ./vendor/bin/phpunit directly.
+
 # Run E2E tests (requires RabbitMQ — use the script below)
 ./run-e2e.sh
 
@@ -189,7 +192,10 @@ examples/         # Working usage examples
 - Nullsafe operator and null coalescing where applicable
 
 ### Imports
-- Always use `use` statements; never use fully-qualified class names inline
+- Always use `use` statements; never use fully-qualified class names inline. `bin/lint.sh` enforces this
+  in `src/`, `tests/`, `examples/` and `bin/`: PHP-CS-Fixer imports the names (`bin/lint.sh --fix`), and
+  `bin/check-inline-class-names.php` reports the rest (on a name clash, use `use ... as Alias`).
+  Functions, constants and docblocks are outside the rule
 - Group imports: standard library first, then project namespaces alphabetically
 - No unused imports
 
@@ -390,7 +396,7 @@ The `readLoop()` implementation is done — see `src/StreamConnection.php`.
 
 ### How readMessage() handles server-push frames
 
-`readMessage()` delegates to `readResponse()`, which repeatedly calls `readFrame()`. `readFrame()` waits for readability with `stream_select()` (using non-blocking PHP streams), then the response loop dispatches server-push frames transparently:
+`readMessage()` delegates to `readResponse()`, which repeatedly calls `readFrame()`. `readFrame()` waits for readability with `stream_select()` (using non-blocking PHP streams; a socket it cannot wait on, at or above `FD_SETSIZE`, is polled by `Internal\PollingSocket`), then the response loop dispatches server-push frames transparently:
 
 ```
 readMessage()/request():
@@ -418,7 +424,7 @@ $connection->sendMessage(new PublishRequestV1(...));
 $connection->readLoop(maxFrames: 1); // blocks until 1 server-push frame dispatched
 ```
 
-`readLoop()` waits for readability with `stream_select()`, dispatches server-push frames to callbacks, and discards unexpected non-server-push frames. It can stop after a frame limit or timeout; if both are omitted, it runs until stopped or disconnected.
+`readLoop()` waits for readability with `stream_select()` (or the same polling), dispatches server-push frames to callbacks, and discards unexpected non-server-push frames. It can stop after a frame limit or timeout; if both are omitted, it runs until stopped or disconnected.
 
 ---
 

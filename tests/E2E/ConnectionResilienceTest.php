@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use CrazyGoat\RabbitStream\StreamConnection;
+use ReflectionProperty;
 
 /**
  * @group destructive
@@ -62,13 +63,13 @@ class ConnectionResilienceTest extends E2ETestCase
     private function forceCloseSocket(Connection $connection): void
     {
         // Access StreamConnection from Connection
-        $streamConnReflection = new \ReflectionProperty(Connection::class, 'streamConnection');
+        $streamConnReflection = new ReflectionProperty(Connection::class, 'streamConnection');
         $streamConnection = $streamConnReflection->getValue($connection);
 
         $this->assertInstanceOf(StreamConnection::class, $streamConnection);
 
         // Access the underlying stream resource from StreamConnection
-        $streamReflection = new \ReflectionProperty(StreamConnection::class, 'stream');
+        $streamReflection = new ReflectionProperty(StreamConnection::class, 'stream');
         $stream = $streamReflection->getValue($streamConnection);
 
         if (is_resource($stream)) {

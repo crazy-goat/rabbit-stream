@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class SuperStreamPublishConsumeTest extends E2ETestCase
 {
@@ -25,7 +26,7 @@ class SuperStreamPublishConsumeTest extends E2ETestCase
                 if ($this->superStreamName !== '') {
                     $this->connection->deleteSuperStream($this->superStreamName);
                 }
-            } catch (\Exception) {
+            } catch (Exception) {
                 // Ignore cleanup errors
             }
             $this->connection->close();
@@ -66,8 +67,8 @@ class SuperStreamPublishConsumeTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($targetPartition, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 1 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 1 && microtime(true) < $deadline) {
             $messages = $consumer->read(timeout: 0.5);
             foreach ($messages as $msg) {
                 $received[] = $msg;

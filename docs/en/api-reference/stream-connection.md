@@ -73,9 +73,9 @@ handler swallows warnings. The extra work is one short-lived PHP error-handler
 stack entry per select, rather than per-socket errno access. No socket transport
 or TLS behavior changes.
 
-A select that fails on a socket whose descriptor number is at or above
-`FD_SETSIZE` (usually 1024) raises a `ConnectionException`. Its message names the
-descriptor limit and includes the PHP warning. See
+A socket whose descriptor number is at or above `FD_SETSIZE` (usually 1024)
+cannot be waited on with `stream_select()`. The connection then polls that
+socket, with a higher idle CPU use and latency. See
 [A socket with a descriptor number of 1024 or higher](../guide/error-handling.md#a-socket-with-a-descriptor-number-of-1024-or-higher).
 
 ### close()
@@ -350,6 +350,7 @@ public function registerSubscriber(int $subscriptionId, callable $onDeliver): vo
 
 **Example:**
 ```php
+// processMessage() is a placeholder for your application code.
 $connection->registerSubscriber(
     subscriptionId: 1,
     onDeliver: fn(DeliverResponseV1 $deliver) => processMessage($deliver)
@@ -464,9 +465,11 @@ public function readLoop(?int $maxFrames = null, ?float $timeout = null): int
   - a frame is incomplete and its read times out. The connection then closes.
   - a heartbeat write times out during an incomplete frame. The connection then closes.
   - a frame is larger than the maximum frame size. The connection then closes.
-- `DeserializationException` if a server-push frame cannot be deserialized
+- `DeserializationException` if a frame cannot be deserialized
+- `ProtocolException` if a server-push frame has an unexpected version, or a handler or an automatic reconnect fails with a broker error
+- `UnexpectedResponseException` if a handler or an automatic reconnect gets a reply of the wrong type
 - `InvalidArgumentException` if a registered `ConsumerUpdate` callback or handler returns an invalid reply. The cases are listed under `onConsumerUpdate()`.
-- `TimeoutException` if a reply this loop must send cannot be written within the socket timeout
+- `TimeoutException` if a write cannot start within the socket timeout, or a request of a handler gets no reply
 
 An exception that a callback throws (heartbeat, publish confirm, publish error, deliver or metadata update) reaches the caller of `readLoop()`. An exception that a `ConsumerUpdate` callback or handler throws also reaches the caller, after the loop sends a `none` reply.
 
@@ -927,6 +930,47 @@ Remove the registered per-subscription ConsumerUpdate handler.
 
 ```php
 public function unregisterConsumerUpdateHandler(int $subscriptionId): void
+```
+
+### setConnectionLostObserver()
+
+Register (or clear) a connection-lost observer (#1156 metrics).
+
+```php
+public function setConnectionLostObserver(?callable $observer): void
+```
+
+It runs once when an established connection fails, never for `close()`, after the
+per-id handlers below. It receives the cause of the failure. Unlike those handlers,
+it survives losses, runs even when no handler is registered, and its exceptions are
+logged and never propagated.
+
+### isLossUnreported()
+
+Internal. `true` while the per-id handlers of a failed connection run, so the
+observer has not been told about the failure yet.
+
+```php
+public function isLossUnreported(): bool
+```
+
+### closeAsFailed()
+
+Internal. Closes the socket because an established connection failed: unlike `close()`,
+the connection-lost observer gets the reason. `Connection` calls it when a credential
+renewal fails. A throwing connection-lost handler is logged and does not propagate.
+
+```php
+public function closeAsFailed(string $reason): void
+```
+
+### wasThrownByHandler()
+
+Internal. `true` when the latest exception that left a server-push handler is
+`$exception`. `Connection` uses it to tell such an exception from a transport failure.
+
+```php
+public function wasThrownByHandler(Throwable $exception): bool
 ```
 
 ### registerConnectionLostHandler()

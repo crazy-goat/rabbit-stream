@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Request\DeleteStreamRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
+use Exception;
 
 class CreateStreamTest extends E2ETestCase
 {
@@ -25,7 +26,7 @@ class CreateStreamTest extends E2ETestCase
                 $this->connection->sendMessage(new DeleteStreamRequestV1($this->streamName));
                 $this->connection->readMessage();
             }
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore cleanup errors — stream may already be deleted
         } finally {
             $this->connection->close();

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\VO;
 
+use JsonSerializable;
+use SensitiveParameter;
+
 /**
  * TLS transport options for a StreamConnection (GitHub #400).
  *
@@ -12,7 +15,7 @@ namespace CrazyGoat\RabbitStream\VO;
  * instance to Connection::create(tls: ...) or new StreamConnection(tls: ...) to
  * use the encrypted transport (RabbitMQ stream listener on port 5551).
  */
-final class TlsConfig implements \JsonSerializable
+final class TlsConfig implements JsonSerializable
 {
     /**
      * The passphrase lives in a Secret holder, not in a string property, so that
@@ -37,7 +40,7 @@ final class TlsConfig implements \JsonSerializable
         public readonly ?string $cafile = null,
         public readonly ?string $localCert = null,
         public readonly ?string $localPk = null,
-        #[\SensitiveParameter] ?string $passphrase = null,
+        #[SensitiveParameter] ?string $passphrase = null,
         public readonly ?string $peerName = null,
         public readonly bool $verifyPeer = true,
         public readonly bool $verifyPeerName = true,
@@ -91,7 +94,7 @@ final class TlsConfig implements \JsonSerializable
             'cafile' => $this->cafile,
             'localCert' => $this->localCert,
             'localPk' => $this->localPk,
-            'passphrase' => $this->passphrase instanceof \CrazyGoat\RabbitStream\VO\Secret ? '***' : null,
+            'passphrase' => $this->passphrase instanceof Secret ? '***' : null,
             'peerName' => $this->peerName,
             'verifyPeer' => $this->verifyPeer,
             'verifyPeerName' => $this->verifyPeerName,

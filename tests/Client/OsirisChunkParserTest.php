@@ -11,6 +11,7 @@ use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Tests\Support\AmqpFixtures;
 use DeflateContext;
+use Generator;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -264,7 +265,7 @@ class OsirisChunkParserTest extends TestCase
     public function testCompressedSubBatchThrowsException(): void
     {
         $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('Unsupported sub-batch codec 2 (SNAPPY)');
+        $this->expectExceptionMessage('Unsupported sub-batch codec 5 (UNKNOWN)');
 
         $chunk = $this->createChunk(
             numEntries: 1,
@@ -272,7 +273,7 @@ class OsirisChunkParserTest extends TestCase
             timestamp: 1234567890,
             chunkFirstOffset: 0,
             entries: [
-                ['type' => 'subbatch', 'codec' => 2, 'entries' => [['data' => 'test']]],
+                ['type' => 'subbatch', 'codec' => 5, 'entries' => [['data' => 'test']]],
             ]
         );
 
@@ -303,24 +304,6 @@ class OsirisChunkParserTest extends TestCase
             $this->assertSame(500 + $i, $entries[$i]->getOffset());
             $this->assertSame(chr($i % 256), $entries[$i]->getData());
         }
-    }
-
-    public function testCompressedSubBatchZstdThrowsException(): void
-    {
-        $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('Unsupported sub-batch codec 4 (ZSTD): only NONE (0) and GZIP (1) are supported');
-
-        $chunk = $this->createChunk(
-            numEntries: 1,
-            numRecords: 1,
-            timestamp: 1234567890,
-            chunkFirstOffset: 0,
-            entries: [
-                ['type' => 'subbatch', 'codec' => 4, 'entries' => [['data' => 'test']]],
-            ]
-        );
-
-        OsirisChunkParser::parse($chunk);
     }
 
     public function testGzipSubBatchDecodesToSameRecordsAsUncompressedSubBatch(): void
@@ -462,10 +445,16 @@ class OsirisChunkParserTest extends TestCase
      */
     public static function unsupportedCodecProvider(): iterable
     {
-        yield 'snappy' => [2, 'Unsupported sub-batch codec 2 (SNAPPY): only NONE (0) and GZIP (1) are supported'];
-        yield 'lz4' => [3, 'Unsupported sub-batch codec 3 (LZ4): only NONE (0) and GZIP (1) are supported'];
-        yield 'reserved 5' => [5, 'Unsupported sub-batch codec 5 (UNKNOWN): only NONE (0) and GZIP (1) are supported'];
-        yield 'reserved 7' => [7, 'Unsupported sub-batch codec 7 (UNKNOWN): only NONE (0) and GZIP (1) are supported'];
+        yield 'reserved 5' => [
+            5,
+            'Unsupported sub-batch codec 5 (UNKNOWN): ' .
+            'only NONE (0), GZIP (1), SNAPPY (2), LZ4 (3) and ZSTD (4) are supported',
+        ];
+        yield 'reserved 7' => [
+            7,
+            'Unsupported sub-batch codec 7 (UNKNOWN): ' .
+            'only NONE (0), GZIP (1), SNAPPY (2), LZ4 (3) and ZSTD (4) are supported',
+        ];
     }
 
     #[DataProvider('unsupportedCodecProvider')]
@@ -578,7 +567,7 @@ class OsirisChunkParserTest extends TestCase
 
         $this->assertDecodeFailsOnBothPaths(
             $chunk,
-            'GZIP sub-batch declares uncompressedSize 33554433; the chunk total of declared GZIP sizes ' .
+            'GZIP sub-batch declares uncompressedSize 33554433; the chunk total of declared compressed sizes ' .
             'would be 33554433, above the per-chunk budget of 33554432 bytes'
         );
     }
@@ -601,7 +590,7 @@ class OsirisChunkParserTest extends TestCase
 
         $this->assertDecodeFailsOnBothPaths(
             $chunk,
-            'GZIP sub-batch declares uncompressedSize 17825792; the chunk total of declared GZIP sizes ' .
+            'GZIP sub-batch declares uncompressedSize 17825792; the chunk total of declared compressed sizes ' .
             'would be 35651584, above the per-chunk budget of 33554432 bytes'
         );
     }
@@ -621,6 +610,62 @@ class OsirisChunkParserTest extends TestCase
 
         $this->assertCount(1, OsirisChunkParser::parse($chunk));
         $this->assertCount(1, iterator_to_array(OsirisChunkParser::parseMessages($chunk), false));
+    }
+
+    public function testRaisedMaxUncompressedChunkSizeAcceptsAChunkAboveTheDefaultOnBothPaths(): void
+    {
+        $this->requireZlib();
+        // gzipZeros() writes whole 64 KiB pieces.
+        $size = 32 * 1024 * 1024 + 65536;
+        $chunk = $this->chunkWithDataSection(
+            $this->subBatchEntry(1, 1, $size, $this->gzipZeros($size)),
+            numEntries: 1,
+            numRecords: 1
+        );
+
+        $this->assertCount(1, OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: $size));
+        $this->assertCount(1, iterator_to_array(
+            OsirisChunkParser::parseMessages($chunk, maxUncompressedChunkSize: $size),
+            false
+        ));
+    }
+
+    public function testLoweredMaxUncompressedChunkSizeRejectsTheChunkAndNamesTheOption(): void
+    {
+        $this->requireZlib();
+        $inner = $this->innerRecords(['test']);
+        $chunk = $this->chunkWithDataSection(
+            $this->subBatchEntry(1, 1, strlen($inner), self::gzipBytes($inner)),
+            numEntries: 1,
+            numRecords: 1
+        );
+        $this->assertCount(1, OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: strlen($inner)));
+
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('above the per-chunk budget of 7 bytes (raise maxUncompressedChunkSize');
+        OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: 7);
+    }
+
+    public function testMaxUncompressedChunkSizeBelowOneIsRejected(): void
+    {
+        $chunk = $this->chunkWithDataSection('', numEntries: 0, numRecords: 0);
+        $calls = [
+            static fn(): array => OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: 0),
+            static fn(): array => iterator_to_array(
+                OsirisChunkParser::parseEntries($chunk, maxUncompressedChunkSize: 0)
+            ),
+            static fn(): array => iterator_to_array(
+                OsirisChunkParser::parseMessages($chunk, maxUncompressedChunkSize: -1)
+            ),
+        ];
+        foreach ($calls as $call) {
+            try {
+                $call();
+                self::fail('The limit must be rejected.');
+            } catch (InvalidArgumentException $exception) {
+                $this->assertSame('maxUncompressedChunkSize must be at least 1', $exception->getMessage());
+            }
+        }
     }
 
     public function testTruncatedSimpleEntryThrowsException(): void
@@ -1112,7 +1157,7 @@ class OsirisChunkParserTest extends TestCase
         );
 
         $generator = OsirisChunkParser::parseEntries($chunk);
-        $this->assertInstanceOf(\Generator::class, $generator);
+        $this->assertInstanceOf(Generator::class, $generator);
 
         // Nothing has been read from the generator yet — pulling only the first
         // entry must not force the rest to be parsed/allocated.
@@ -1318,7 +1363,7 @@ class OsirisChunkParserTest extends TestCase
         );
 
         $generator = OsirisChunkParser::parseMessages($chunk);
-        $this->assertInstanceOf(\Generator::class, $generator);
+        $this->assertInstanceOf(Generator::class, $generator);
 
         $first = null;
         foreach ($generator as $message) {

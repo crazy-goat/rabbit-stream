@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Exception;
 
+use Throwable;
+
 /**
  * Root contract of the library's exception hierarchy.
  *
@@ -34,6 +36,6 @@ namespace CrazyGoat\RabbitStream\Exception;
  * {@see InvalidArgumentException} or {@see LengthException}. See
  * `docs/en/guide/error-handling.md` for the full catch guidance.
  */
-interface RabbitStreamExceptionInterface extends \Throwable
+interface RabbitStreamExceptionInterface extends Throwable
 {
 }

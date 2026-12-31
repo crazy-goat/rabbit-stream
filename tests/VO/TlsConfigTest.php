@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
 use PHPUnit\Framework\TestCase;
+use Throwable;
 
 class TlsConfigTest extends TestCase
 {
@@ -186,7 +187,7 @@ class TlsConfigTest extends TestCase
 
         try {
             $call();
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             return var_export($e->getTrace(), true) . json_encode($e->getTrace());
         } finally {
             ini_set('zend.exception_ignore_args', (string) $old);

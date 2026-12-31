@@ -20,6 +20,7 @@ Welcome to the RabbitStream documentation! RabbitStream is a PHP library impleme
 - [Offset Tracking](en/guide/offset-tracking.md) - Managing message offsets
 - [Error Handling](en/guide/error-handling.md) - Handling errors and failures
 - [Flow Control](en/guide/flow-control.md) - Managing backpressure and flow control
+- [Metrics](en/guide/metrics.md) - Count published, confirmed, failed and delivered messages and connection events
 - [Security and TLS](en/guide/security-and-tls.md) - Authentication, broker permissions and the TLS transport
 - [PHP Runtime Model](en/guide/php-runtime-model.md) - Connection lifetime in web requests, CLI workers and long-lived processes
 - [Reconnect](en/guide/reconnect.md) - Recover producers and consumers after connection loss, manually or with opt-in automatic reconnect

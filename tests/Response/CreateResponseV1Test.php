@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\CreateResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class CreateResponseV1Test extends TestCase
@@ -30,7 +31,7 @@ class CreateResponseV1Test extends TestCase
             . pack('N', 1)
             . pack('n', 0x0005); // Stream already exists
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         CreateResponseV1::fromStreamBuffer(new ReadBuffer($raw));
     }
 }

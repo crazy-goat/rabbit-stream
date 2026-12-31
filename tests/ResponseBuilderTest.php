@@ -63,7 +63,7 @@ class ResponseBuilderTest extends TestCase
         $raw = pack('n', 0x0008)    // key: DELIVER
             . pack('n', 2)          // version: 2
             . pack('C', 1)          // subscriptionId (uint8)
-            . pack('J', 0)          // committedChunkId (uint64) for V2
+            . pack('J', 42)         // committedChunkId (uint64) for V2
             . pack('N', 0);         // empty chunk data
 
         $buffer = new ReadBuffer($raw);
@@ -71,6 +71,7 @@ class ResponseBuilderTest extends TestCase
 
         $this->assertInstanceOf(DeliverResponseV1::class, $result);
         $this->assertSame(1, $result->getSubscriptionId());
+        $this->assertSame(42, $result->getCommittedChunkId());
     }
 
     public function testThrowsOnUnknownCommand(): void

@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Repro;
 use CrazyGoat\RabbitStream\Exception\DeserializationException;
 use CrazyGoat\RabbitStream\StreamConnection;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 
 /**
  * GitHub #940: readFrame() must close the connection on a frame size below 2,
@@ -160,8 +161,8 @@ final class FrameSizeReadTest extends TestCase
     private function injectSocket(StreamConnection $connection, $stream): StreamConnection
     {
         stream_set_blocking($stream, false);
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $stream);
-        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, $stream);
+        (new ReflectionProperty($connection, 'connected'))->setValue($connection, true);
 
         return $connection;
     }

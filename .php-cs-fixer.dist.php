@@ -18,6 +18,17 @@ return (new PhpCsFixer\Config())
         'class_definition' => false,
         'new_with_parentheses' => ['anonymous_class' => false],
         'declare_strict_types' => true,
+        // Imports classes that are written inline with a full name. Functions and constants stay.
+        // `phpdoc_tags` is empty: this rule leaves docblocks as written.
+        // bin/check-inline-class-names.php finds the names this rule cannot import (name clashes).
+        'fully_qualified_strict_types' => ['import_symbols' => true, 'phpdoc_tags' => []],
+        // The rule above leaves global classes (`\Throwable`) in namespaced files. This rule also
+        // shortens global classes in docblocks; it has no option to turn that off.
+        'global_namespace_import' => [
+            'import_classes' => true,
+            'import_functions' => null,
+            'import_constants' => null,
+        ],
         'ordered_imports' => ['sort_algorithm' => 'alpha'],
         'no_unused_imports' => true,
         'trailing_comma_in_multiline' => ['elements' => ['arrays']],

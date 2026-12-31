@@ -43,6 +43,7 @@ $producer = $connection->createSuperStreamProducer(
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+    int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
 ): SuperStreamProducerInterface
 ```
 
@@ -57,6 +58,7 @@ $producer = $connection->createSuperStreamProducer(
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap, passed through to every partition's `Producer` |
 | `$redeclareTimeout` | `float` | No | Re-declare timeout after a `MetadataUpdate`, passed through to every partition's `Producer` |
 | `$closeConfirmDrainTimeout` | `float` | No | Time each partition's `Producer::close()` waits for outstanding publish confirms before reporting them as lost. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). |
+| `$maxUncompressedBatchSize` | `int` | No | Maximum uncompressed record bytes of one `sendBatchCompressed()` batch, per partition. Default: 33 554 432 (32 MiB). Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 ### Exceptions
 
@@ -216,7 +218,8 @@ $producer->sendBatchCompressed([
 #### Notes
 
 - Messages are grouped by destination partition first, then sent with one compressed `Producer::sendBatchCompressed()` call per partition
-- The per-partition limits apply to each partition batch: at most 65535 messages, 32 MiB of uncompressed records, ext-zlib required, and the negotiated frame size
+- The per-partition limits apply to each partition batch: at most 65535 messages, `maxUncompressedBatchSize` bytes of uncompressed records (default 32 MiB), ext-zlib required, and the negotiated frame size
+- The partition batches are sent one after another: when the batch of one partition is over a limit, the batches of earlier partitions are already published
 - Empty input array is a no-op
 - If a routing key resolves to more than one partition, the message is queued into every one of them
 

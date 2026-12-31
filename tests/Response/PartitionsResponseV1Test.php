@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class PartitionsResponseV1Test extends TestCase
@@ -58,7 +59,7 @@ class PartitionsResponseV1Test extends TestCase
             . pack('N', 42)                 // correlationId
             . pack('n', 0x0002);            // response code (Stream does not exist)
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $this->expectExceptionMessage('Unexpected response code: 0x0002 (STREAM_NOT_EXIST: Stream does not exist)');
 
         PartitionsResponseV1::fromStreamBuffer(new ReadBuffer($raw));

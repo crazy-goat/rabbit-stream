@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\E2E;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
+use Exception;
 
 class ConsumerTest extends E2ETestCase
 {
@@ -25,7 +26,7 @@ class ConsumerTest extends E2ETestCase
         if ($this->connection instanceof Connection) {
             try {
                 $this->connection->deleteStream($this->streamName);
-            } catch (\Exception) {
+            } catch (Exception) {
             }
             $this->connection->close();
         }
@@ -177,8 +178,8 @@ class ConsumerTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
 
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 3 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 3 && microtime(true) < $deadline) {
             $messages = $consumer->read(timeout: 0.5);
             foreach ($messages as $msg) {
                 $received[] = $msg->getBody();
@@ -204,8 +205,8 @@ class ConsumerTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
 
         $msg = null;
-        $deadline = time() + 5;
-        while (!$msg instanceof Message && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (!$msg instanceof Message && microtime(true) < $deadline) {
             $msg = $consumer->readOne(timeout: 0.5);
         }
 
@@ -231,8 +232,8 @@ class ConsumerTest extends E2ETestCase
         );
 
         $messages = [];
-        $deadline = time() + 5;
-        while ($messages === [] && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while ($messages === [] && microtime(true) < $deadline) {
             $messages = $consumer->read(timeout: 0.5);
         }
 
@@ -271,8 +272,8 @@ class ConsumerTest extends E2ETestCase
 
         // Read all messages
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 5 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 5 && microtime(true) < $deadline) {
             $msgs = $consumer->read(timeout: 0.5);
             foreach ($msgs as $msg) {
                 $received[] = $msg;
@@ -314,8 +315,8 @@ class ConsumerTest extends E2ETestCase
 
         // Read all messages
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 3 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 3 && microtime(true) < $deadline) {
             $msgs = $consumer->read(timeout: 0.5);
             foreach ($msgs as $msg) {
                 $received[] = $msg;
@@ -376,8 +377,8 @@ class ConsumerTest extends E2ETestCase
         );
 
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 5 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 5 && microtime(true) < $deadline) {
             $msg = $firstConsumer->readOne(timeout: 0.5);
             if ($msg instanceof Message) {
                 $received[] = $msg;
@@ -398,8 +399,8 @@ class ConsumerTest extends E2ETestCase
         );
 
         $all = [];
-        $deadline = time() + 5;
-        while (count($all) < 10 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($all) < 10 && microtime(true) < $deadline) {
             $msgs = $secondConsumer->read(timeout: 0.5);
             foreach ($msgs as $msg) {
                 $all[] = $msg;
@@ -433,8 +434,8 @@ class ConsumerTest extends E2ETestCase
         $consumer = $this->connection->createConsumer($this->streamName, OffsetSpec::offset(0));
 
         $received = [];
-        $deadline = time() + 5;
-        while (count($received) < 5 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($received) < 5 && microtime(true) < $deadline) {
             $msgs = $consumer->read(timeout: 0.5);
             $received = array_merge($received, $msgs);
         }
@@ -514,8 +515,8 @@ class ConsumerTest extends E2ETestCase
         // and derive the "after" boundary from the broker-written data itself.
         $probe = $this->connection->createConsumer($this->streamName, OffsetSpec::first());
         $all = [];
-        $deadline = time() + 5;
-        while (count($all) < 10 && time() < $deadline) {
+        $deadline = microtime(true) + 5;
+        while (count($all) < 10 && microtime(true) < $deadline) {
             foreach ($probe->read(timeout: 0.5) as $msg) {
                 $all[] = $msg;
             }
@@ -543,8 +544,8 @@ class ConsumerTest extends E2ETestCase
         );
 
         $received = [];
-        $readDeadline = time() + 5;
-        while (count($received) < 5 && time() < $readDeadline) {
+        $readDeadline = microtime(true) + 5;
+        while (count($received) < 5 && microtime(true) < $readDeadline) {
             $msgs = $consumer->read(timeout: 0.5);
             foreach ($msgs as $msg) {
                 $received[] = $msg->getBody();
@@ -570,7 +571,7 @@ class ConsumerTest extends E2ETestCase
         $producer->waitForConfirms(timeout: 5);
         $producer->close();
 
-        $futureTimestamp = (time() + 86400) * 1000;
+        $futureTimestamp = (int) (microtime(true) * 1000) + 86_400_000;
         $consumer = $this->connection->createConsumer(
             $this->streamName,
             OffsetSpec::timestamp($futureTimestamp)

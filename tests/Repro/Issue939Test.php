@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Request\CreateRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 
 /** Regression tests for late replies to requests that timed out (GitHub #939). */
 final class Issue939Test extends TestCase
@@ -98,7 +99,7 @@ final class Issue939Test extends TestCase
     {
         [$connection] = $this->connectedPair();
 
-        $parked = new \ReflectionProperty($connection, 'pendingResponses');
+        $parked = new ReflectionProperty($connection, 'pendingResponses');
         $parked->setValue($connection, [['correlationId' => 5, 'result' => new CreateResponseV1()]]);
 
         $connection->close();
@@ -123,15 +124,15 @@ final class Issue939Test extends TestCase
         stream_set_blocking($peer, false);
 
         $connection = new StreamConnection('127.0.0.1', 5552);
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $clientSocket);
-        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, $clientSocket);
+        (new ReflectionProperty($connection, 'connected'))->setValue($connection, true);
 
         return [$connection, $peer];
     }
 
     private function property(StreamConnection $connection, string $name): mixed
     {
-        return (new \ReflectionProperty($connection, $name))->getValue($connection);
+        return (new ReflectionProperty($connection, $name))->getValue($connection);
     }
 
     private function createReply(int $correlationId): string

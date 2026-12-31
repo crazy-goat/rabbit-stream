@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Response;
 
 use CrazyGoat\RabbitStream\Buffer\ReadBuffer;
 use CrazyGoat\RabbitStream\Response\DeletePublisherResponseV1;
+use Exception;
 use PHPUnit\Framework\TestCase;
 
 class DeletePublisherResponseV1Test extends TestCase
@@ -30,7 +31,7 @@ class DeletePublisherResponseV1Test extends TestCase
             . pack('N', 1)
             . pack('n', 0x0012); // Publisher does not exist
 
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         DeletePublisherResponseV1::fromStreamBuffer(new ReadBuffer($raw));
     }
 }

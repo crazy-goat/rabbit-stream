@@ -212,16 +212,16 @@ flaky (#1071). Run each path in a child process and read
 `memory_limit`. `tests/Repro/FrameSizeReadTest.php` shows the pattern. See also
 #940.
 
-### `stream_select()` fails above FD_SETSIZE: the process has too many descriptors
+### `stream_select()` fails above FD_SETSIZE: sockets are polled
 <!-- id=FAQ-015 date=2026-11-06 tags=socket trigger="when stream_select() reports 'You MUST recompile PHP with a larger value of FD_SETSIZE'" hits=0 status=active -->
 
 `stream_select()` cannot wait on a descriptor at or above `FD_SETSIZE` (usually
 1024). PHP then emits the warning "You MUST recompile PHP with a larger value of
 FD_SETSIZE". The number of the descriptor depends on how many descriptors the
-process has open, not on the library. The library reports the limit in the
-`ConnectionException` message (`src/StreamConnection.php`, #938). That message
-does not avoid the limit. Close the descriptors that the process does not use,
-or run fewer connections in one process.
+process has open, not on the library. `StreamConnection` then polls the socket
+(`src/Internal/PollingSocket.php`, #1061). A test that needs a `stream_select()`
+failure must inject a stream that is not a socket. Code that calls
+`stream_select()` itself must handle the limit.
 
 ### A size that a peer declares is not a cap: check it before you allocate
 <!-- id=FAQ-016 date=2026-11-06 tags=protocol,security trigger="when a parser allocates, reads or inflates a buffer whose size a broker or peer declares" hits=0 status=active -->
@@ -231,8 +231,9 @@ inflate. A limit on one call does not limit the total. A `gzdecode($data, $max)`
 call stops at `$max`, but each sub-batch of one chunk can still use up to its
 own `$max`. Keep a budget for the total of the declared sizes of one chunk. Add
 each declared size to a running total for the chunk, and check the total before
-each inflate. `OsirisChunkParser` does this with a 32 MiB budget per chunk
-(#915, PR #1068).
+each inflate. `OsirisChunkParser` does this with a budget per chunk,
+`maxUncompressedChunkSize`, 32 MiB by default (#915, PR #1068; configurable
+since #1069).
 
 ### TLS alert tests: use `openssl s_server`, and read the alert from `fread()`
 <!-- id=FAQ-017 date=2026-11-06 tags=tls,tests,e2e trigger="when a test needs the TLS alert from a broker that rejects the client certificate" hits=0 status=active -->

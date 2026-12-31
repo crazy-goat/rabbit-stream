@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace CrazyGoat\RabbitStream\Tests\Repro;
 
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\Response\ConsumerUpdateResponseV1;
@@ -13,6 +14,8 @@ use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use ReflectionClass;
+use ReflectionProperty;
 
 /** Regression tests for correlated exchanges under late replies and nested pushes. */
 final class Issue587Test extends TestCase
@@ -69,7 +72,7 @@ final class Issue587Test extends TestCase
 
         $producer = $this->clientConnection($stream)->createProducer('nested');
         self::assertInstanceOf(QueryOffsetResponseV1::class, $nestedResult);
-        self::assertInstanceOf(\CrazyGoat\RabbitStream\Client\Producer::class, $producer);
+        self::assertInstanceOf(Producer::class, $producer);
     }
 
     private function connectedStreamConnection(): StreamConnection
@@ -81,15 +84,15 @@ final class Issue587Test extends TestCase
         [$client, $this->peer] = $pair;
         stream_set_blocking($client, false);
         $connection = new StreamConnection('127.0.0.1', 1);
-        (new \ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
-        (new \ReflectionProperty($connection, 'connected'))->setValue($connection, true);
+        (new ReflectionProperty($connection, 'stream'))->setValue($connection, $client);
+        (new ReflectionProperty($connection, 'connected'))->setValue($connection, true);
 
         return $connection;
     }
 
     private function clientConnection(StreamConnection $stream): Connection
     {
-        $reflection = new \ReflectionClass(Connection::class);
+        $reflection = new ReflectionClass(Connection::class);
         $connection = $reflection->newInstanceWithoutConstructor();
         $constructor = $reflection->getConstructor();
         self::assertNotNull($constructor);

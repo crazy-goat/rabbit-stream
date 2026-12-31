@@ -10,6 +10,7 @@ use CrazyGoat\RabbitStream\Request\PartitionsRequestV1;
 use CrazyGoat\RabbitStream\Response\CreateSuperStreamResponseV1;
 use CrazyGoat\RabbitStream\Response\PartitionsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
+use Exception;
 
 class CreateSuperStreamTest extends E2ETestCase
 {
@@ -26,7 +27,7 @@ class CreateSuperStreamTest extends E2ETestCase
                 $this->connection->sendMessage(new DeleteSuperStreamRequestV1($this->superStreamName));
                 $this->connection->readMessage();
             }
-        } catch (\Exception) {
+        } catch (Exception) {
             // Ignore cleanup errors — super stream may already be deleted
         } finally {
             $this->connection->close();
@@ -79,7 +80,7 @@ class CreateSuperStreamTest extends E2ETestCase
         $this->connection->readMessage();
 
         // Second create should fail
-        $this->expectException(\Exception::class);
+        $this->expectException(Exception::class);
         $this->connection->sendMessage(new CreateSuperStreamRequestV1(
             $this->superStreamName,
             [$this->superStreamName . '-p1', $this->superStreamName . '-p2'],

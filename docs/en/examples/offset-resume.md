@@ -19,6 +19,7 @@ Offset resume allows consumers to:
 declare(strict_types=1);
 
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
@@ -91,7 +92,7 @@ class OffsetResumeExample
                 'max-length-bytes' => '1000000000',
             ]);
             echo "  ✓ Stream created\n\n";
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ℹ Stream may already exist: {$e->getMessage()}\n\n";
         }
     }
@@ -193,7 +194,7 @@ class OffsetResumeExample
                     }
                 }
             }
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "  ✗ Error: {$e->getMessage()}\n";
         }
 
@@ -212,7 +213,7 @@ class OffsetResumeExample
      * Simulate message processing
      * Returns true on success, false on failure
      */
-    private function processMessage(\CrazyGoat\RabbitStream\Client\Message $message): bool
+    private function processMessage(Message $message): bool
     {
         try {
             $body = $message->getBody();
@@ -236,7 +237,7 @@ class OffsetResumeExample
             }
 
             return true;
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             echo "\n  ✗ Processing error: {$e->getMessage()}\n";
             return false;
         }
@@ -342,6 +343,7 @@ $consumer = $connection->createConsumer(
 Always store the offset **after** successful processing:
 
 ```php
+// processMessage() and handleFailure() are placeholders for your application code.
 foreach ($messages as $message) {
     // 1. Process first
     $success = processMessage($message);
@@ -581,6 +583,7 @@ name: 'my-consumer'           // Too generic
 ### 2. Handle Processing Failures
 
 ```php
+// processMessage() and logError() are placeholders for your application code.
 foreach ($messages as $message) {
     try {
         // Process first
@@ -679,6 +682,7 @@ $consumer = $connection->createConsumer(
 ### 1. Storing Offset Before Processing
 
 ```php
+// processMessage() is a placeholder for your application code.
 // Wrong: may lose messages on crash
 foreach ($messages as $message) {
     $consumer->storeOffset($message->getOffset());  // Stored before processing!

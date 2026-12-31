@@ -80,9 +80,10 @@ enum ResponseCodeEnum: int
      * SaslAuthenticate rejected the credentials. Handling: fail fast; the
      * non-OK reply surfaces as a {@see \CrazyGoat\RabbitStream\Exception\ProtocolException}
      * whose `getResponseCode()` is this case. It is **not** an
-     * `AuthenticationException` — do not catch that for wrong credentials
-     * (`AuthenticationException` is raised only when the broker does not offer
-     * PLAIN at all).
+     * `AuthenticationException` — do not catch that for wrong credentials at
+     * create() (`AuthenticationException` is raised there only when the broker
+     * does not offer the mechanism). `Connection::renewCredentials()` does
+     * throw `AuthenticationException` for a rejected password.
      */
     case AUTHENTICATION_FAILURE = 0x08;
 
