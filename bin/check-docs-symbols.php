@@ -32,6 +32,15 @@ use CrazyGoat\RabbitStream\Bin\DocsFenceChecker;
 
 require_once __DIR__ . '/lib/DocsFenceChecker.php';
 
+// A directory walk throws for a subdirectory that it cannot read.
+set_exception_handler(static function (Throwable $exception): void {
+    if (!$exception instanceof UnexpectedValueException) {
+        throw $exception;
+    }
+    fwrite(STDERR, "Cannot read directory: {$exception->getMessage()}\n");
+    exit(2);
+});
+
 $repositoryRoot = dirname(__DIR__);
 // The default scope is docs/en on purpose: docs/archive/ is deliberately excluded (#766).
 // Its README says the notes there "describe past development states, not the current

@@ -549,6 +549,19 @@ class CheckDocsSymbolsTest extends TestCase
             'class Producer { public function __construct(private int $batch = 1) {} }',
             'new Producer(batch: 2);',
         ]];
+        yield 'bare names in a foreign namespace' => [[
+            'namespace App;',
+            'new Producer(batch: 2);',
+            "\$m = new Message('a'); \$m->render();",
+        ]];
+        yield 'destructuring after else' => [[
+            'use CrazyGoat\\RabbitStream\\Buffer\\WriteBuffer;',
+            '$a = new WriteBuffer(); if ($x) foo(); else [$a] = make(); $a->zz();',
+        ]];
+        yield 'chained destructuring' => [[
+            'use CrazyGoat\\RabbitStream\\Buffer\\WriteBuffer;',
+            '$a = new WriteBuffer(); $r = [$a] = make(); $a->zz();',
+        ]];
         yield 'name bound in another function' => [[
             $connection,
             'function a() { $c = Connection::create(); $c->close(); }',
@@ -576,6 +589,26 @@ class CheckDocsSymbolsTest extends TestCase
     public function testPassesCorrectFence(array $code): void
     {
         $this->assertPhpFencePasses($code);
+    }
+
+    public function testFailsWithExitTwoWhenSubdirectoryCannotBeRead(): void
+    {
+        $docs = $this->makeDocs(['sub/example.md' => "# Example\n"]);
+        $path = $docs . '/sub';
+        chmod($path, 0);
+
+        try {
+            if (is_readable($path)) {
+                $this->markTestSkipped('File permissions are not enforced (running as root?)');
+            }
+
+            [$exit, , $stderr] = $this->runGate($docs);
+
+            $this->assertSame(2, $exit, $stderr);
+            $this->assertStringContainsString('Cannot read directory', $stderr);
+        } finally {
+            chmod($path, 0700);
+        }
     }
 
     public function testSharesVariablesWithClosureUseAndArrowFunction(): void

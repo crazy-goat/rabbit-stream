@@ -44,6 +44,9 @@ final class DocsFenceChecker
     /** @var list<string> */
     private array $errors = [];
 
+    /** A namespace outside the project: there a bare name is not the project class. */
+    private bool $foreignNamespace = false;
+
     private readonly int $lineOffset;
 
     /**
@@ -75,6 +78,11 @@ final class DocsFenceChecker
                 if ($name !== null && $name->is(T_STRING)) {
                     $this->declared[strtolower($name->text)] = true;
                 }
+            }
+        }
+        foreach ($this->tokens as $index => $token) {
+            if ($token->is(T_NAMESPACE) && !str_starts_with($this->text($index + 1) . '\\', $sourceNamespace . '\\')) {
+                $this->foreignNamespace = true;
             }
         }
         $this->separateScopes();
@@ -314,7 +322,8 @@ final class DocsFenceChecker
         }
 
         // After anything else the bracket is an index, as in `$map[$key] = 1`.
-        return in_array($this->text($open - 1), ['', ';', '{', '}', '(', ')', ':'], true);
+        return $this->is($open - 1, T_ELSE)
+            || in_array($this->text($open - 1), ['', ';', '{', '}', '(', ')', ':', '='], true);
     }
 
     /** @param array<string, list<array{int, ?Type}>> $bindings */
@@ -637,7 +646,7 @@ final class DocsFenceChecker
             } elseif (isset($this->declared[strtolower($name)])) {
                 return null;
             } else {
-                $class = $this->bareNames[strtolower($name)] ?? '';
+                $class = $this->foreignNamespace ? '' : $this->bareNames[strtolower($name)] ?? '';
             }
         }
 
