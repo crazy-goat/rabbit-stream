@@ -194,8 +194,14 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
             // here, with back-off while it is being recreated.
             $allSubscribed = true;
             foreach ($this->consumers as $consumer) {
-                if ($consumer instanceof Consumer && !$consumer->resubscribeIfLost()) {
-                    $allSubscribed = false;
+                if (!$consumer instanceof Consumer) {
+                    continue;
+                }
+                $consumer->setReadDeadline($deadline);
+                try {
+                    $allSubscribed = $consumer->resubscribeIfLost() && $allSubscribed;
+                } finally {
+                    $consumer->setReadDeadline(null);
                 }
             }
             // A new subscription can deliver before its Subscribe returns (#1270).
