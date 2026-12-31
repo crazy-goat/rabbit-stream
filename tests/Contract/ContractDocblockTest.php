@@ -216,7 +216,6 @@ class ContractDocblockTest extends TestCase
             'TimeoutException',
             'InvalidArgumentException',
         ],
-        'ConsumerInterface::setMetricsCollector' => [],
         'ConsumerInterface::readOne' => [
             'ProtocolException',
             'UnexpectedResponseException',
@@ -306,7 +305,6 @@ class ContractDocblockTest extends TestCase
             'ProtocolException',
             'TimeoutException',
         ],
-        'ProducerInterface::setMetricsCollector' => [],
         'ProducerInterface::flush' => [
             'ClosedProducerException',
             'ConnectionException',

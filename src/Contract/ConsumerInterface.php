@@ -81,16 +81,6 @@ interface ConsumerInterface
     public function readOne(float $timeout = 5.0): ?Message;
 
     /**
-     * Set (or clear) the metrics collector reported to by this consumer (#1156).
-     *
-     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
-     * A throwing collector is caught and logged; it never changes behaviour.
-     */
-    public function setMetricsCollector(?MetricsCollectorInterface $collector): void;
-
-
-
-    /**
      * Whether at least one already-buffered, not-yet-read message is currently
      * held in memory (no I/O — purely a check against the in-process buffer).
      *

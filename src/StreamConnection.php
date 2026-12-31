@@ -118,7 +118,10 @@ class StreamConnection
     private array $connectionLostHandlers = [];
     /** @var null|callable(string): void */
     private $connectionLostObserver;
-    private bool $closingAfterFailure = false;
+    /** Why closeAfterFailure() closes the socket; null for a deliberate close(). */
+    private ?string $failureReason = null;
+    /** True from a failure until the metrics observer was told about it. */
+    private bool $lossUnreported = false;
     /** @var array<int, callable> */
     private array $subscriberCallbacks = [];
     /** @var array<int, callable> */
@@ -392,7 +395,7 @@ class StreamConnection
             static function (string $content) use ($weakThis): void {
                 $weakThis->get()?->sendWrappedFrame($content);
             },
-            static fn(): ?\Throwable => $weakThis->get()?->closeAfterFailure(),
+            static fn(string $reason): ?\Throwable => $weakThis->get()?->closeAfterFailure($reason),
         );
     }
 
@@ -565,7 +568,8 @@ class StreamConnection
         if ($this->stream === null || !is_resource($this->stream)) {
             // notifyConnectionLost() logs a throwing handler at error level.
             $this->markDisconnected('Connection stream is no longer available');
-            return false;
+            // A handler or the observer may have reconnected.
+            return $this->connected;
         }
 
         return true;
@@ -991,9 +995,10 @@ class StreamConnection
 
     /**
      * Register (or clear) a connection-lost observer (#1156 metrics). It runs
-     * once when an established connection fails, never for a deliberate close().
-     * Unlike the per-id handlers it survives losses, runs even when no handler
-     * is registered, and its exceptions are logged and never propagated.
+     * once when an established connection fails, never for a deliberate close(),
+     * and after the per-id handlers, so publishers are already marked. Unlike
+     * those handlers it survives losses, runs even when no handler is
+     * registered, and its exceptions are logged and never propagated.
      *
      * @param null|callable(string): void $observer Receives the loss reason.
      */
@@ -1006,6 +1011,17 @@ class StreamConnection
     public function unregisterConnectionLostHandler(int $handlerId): void
     {
         unset($this->connectionLostHandlers[$handlerId]);
+    }
+
+    /**
+     * Whether a failed connection is still running its per-id loss handlers, so
+     * the observer has not been told yet.
+     *
+     * @internal Keeps the order of the metrics events (#1156).
+     */
+    public function isLossUnreported(): bool
+    {
+        return $this->lossUnreported;
     }
 
     /** Tell the metrics observer about a failure (#1156); it never propagates. */
@@ -1031,14 +1047,11 @@ class StreamConnection
      */
     private function notifyConnectionLost(string $reason): void
     {
-        // Set by closeAfterFailure(): a deliberate close() is not a lost connection.
-        if ($this->closingAfterFailure) {
-            $this->closingAfterFailure = false;
-            $this->observeConnectionLost('Connection was closed after a failure');
-        }
-        if ($this->connectionLostHandlers === []) {
-            return;
-        }
+        // Set on a failure only: a deliberate close() is not a lost connection.
+        $lost = $this->failureReason;
+        $this->failureReason = null;
+        $this->lossUnreported = $lost !== null;
+
 
         $handlers = $this->connectionLostHandlers;
         $this->connectionLostHandlers = [];
@@ -1052,6 +1065,11 @@ class StreamConnection
                 ]);
                 $failure ??= $exception;
             }
+        }
+        // After the handlers: the observer may call back into the client.
+        if ($lost !== null) {
+            $this->lossUnreported = false;
+            $this->observeConnectionLost($lost);
         }
         if ($failure instanceof Throwable) {
             throw $failure;
@@ -1075,7 +1093,7 @@ class StreamConnection
     {
         if ($this->connected) {
             $this->connected = false;
-            $this->observeConnectionLost($reason);
+            $this->failureReason = $reason;
         }
         try {
             $this->notifyConnectionLost($reason);
@@ -1096,17 +1114,19 @@ class StreamConnection
      * as its `previous` instead (GitHub #979). notifyConnectionLost() already
      * logged the exception at error level.
      *
+     * @param string $reason Cause of the failure, for the metrics observer; the
+     *                       per-id handlers keep the text of close().
      * @return Throwable|null The first handler exception, when one threw.
      */
-    private function closeAfterFailure(): ?Throwable
+    private function closeAfterFailure(string $reason): ?Throwable
     {
-        $this->closingAfterFailure = true;
+        $this->failureReason = $reason;
         try {
             $this->close();
         } catch (Throwable $exception) {
             return $exception;
         } finally {
-            $this->closingAfterFailure = false;
+            $this->failureReason = null;
         }
 
         return null;
@@ -1422,7 +1442,7 @@ class StreamConnection
             }
 
             if ($written === false || $written === 0) {
-                $failure = $this->closeAfterFailure();
+                $failure = $this->closeAfterFailure('Write failed');
                 throw new ConnectionException(
                     'Failed to write to socket: peer closed the connection or write error. ' .
                     'On an ssl:// transport a false/0 fwrite() can also indicate a temporary ' .
@@ -1454,7 +1474,7 @@ class StreamConnection
                 $total
             ));
         }
-        $failure = $this->closeAfterFailure();
+        $failure = $this->closeAfterFailure($sent === 0 ? 'Write timed out' : 'Write timed out inside a frame');
         if ($sent === 0) {
             throw new ConnectionException(sprintf(
                 'Write timed out after %.1fs with a TLS record still pending (0 of %d bytes accepted); ' .
@@ -1583,7 +1603,7 @@ class StreamConnection
         // read path updates $lastReadAt once it consumes them, so the peer is
         // not treated as silent while they are pending.
         if ($now - $this->lastReadAt >= 2 * $this->heartbeatInterval && !$this->hasUnreadInbound()) {
-            $failure = $this->closeAfterFailure();
+            $failure = $this->closeAfterFailure('Heartbeat timeout: no data from the broker');
             throw new ConnectionException(sprintf(
                 'Connection closed after missing inbound frames for %.1f seconds (heartbeat interval: %d seconds)',
                 $now - $this->lastReadAt,
@@ -2270,7 +2290,7 @@ class StreamConnection
         if ($size < 2) {
             // The body bytes of this frame are still in the socket, so the byte
             // stream cannot be resynchronised. Close, as the cap branch does.
-            $failure = $this->closeAfterFailure();
+            $failure = $this->closeAfterFailure('Received a frame with an invalid size');
             throw new DeserializationException("Frame size {$size} is too small to contain a key", 0, $failure);
         }
 
@@ -2300,7 +2320,7 @@ class StreamConnection
             $cap = $key === KeyEnum::DELIVER->value ? $this->maxDeliverFrameSize : $this->maxFrameSize;
 
             if ($cap > 0 && $size > $cap) {
-                $failure = $this->closeAfterFailure();
+                $failure = $this->closeAfterFailure('Received a frame over the maximum frame size');
                 throw new ConnectionException(
                     "Frame size {$size} exceeds maximum allowed {$cap}",
                     0,
@@ -2444,7 +2464,7 @@ class StreamConnection
                     // (GitHub #390). A TimeoutException would tell the caller to retry.
                     // The TimeoutException stays the `previous`; a throwing
                     // connection-lost handler is only logged (GitHub #979).
-                    $this->closeAfterFailure();
+                    $this->closeAfterFailure('Heartbeat write timed out');
                     throw new ConnectionException(
                         sprintf(
                             'Heartbeat write timed out during an incomplete frame (%d of %d bytes read); ' .
@@ -2526,7 +2546,7 @@ class StreamConnection
                 // The alert text is in the fread() warning, and possibly in the OpenSSL queue (GitHub #957).
                 $rejection = StreamTransport::tlsRejectionReason($warnings, $this->tls instanceof TlsConfig);
                 if ($rejection !== null) {
-                    $failure = $this->closeAfterFailure();
+                    $failure = $this->closeAfterFailure("TLS peer rejected the connection: {$rejection}");
                     // Closing shuts the TLS session down, which may queue one more OpenSSL error.
                     if (function_exists('openssl_error_string')) {
                         while (openssl_error_string() !== false) {
@@ -2536,7 +2556,7 @@ class StreamConnection
                     throw new ConnectionException("TLS peer rejected the connection: {$rejection}", 0, $failure);
                 }
                 if ($meta['eof']) {
-                    $failure = $this->closeAfterFailure();
+                    $failure = $this->closeAfterFailure('Connection closed by peer');
                     throw new ConnectionException("Failed to read from socket: connection closed by peer", 0, $failure);
                 }
 
@@ -2567,7 +2587,7 @@ class StreamConnection
         if (!$mustComplete && $data === '') {
             return true;
         }
-        $failure = $this->closeAfterFailure();
+        $failure = $this->closeAfterFailure('Read timed out inside a frame');
         throw new ConnectionException(sprintf(
             'Read timed out after %.1fs%s with an incomplete frame (%d of %d bytes); ' .
             'connection closed because the byte stream can no longer be resynchronised',

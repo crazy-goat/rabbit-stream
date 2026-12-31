@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Consumer;
+use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
@@ -23,6 +24,7 @@ use CrazyGoat\RabbitStream\Tests\Support\RecordingMetricsCollector;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\PublishingError;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 
@@ -35,6 +37,8 @@ final class MetricsCollectorTest extends TestCase
     private CapturedClosures $errors;
     private CapturedClosures $losses;
     private CapturedClosures $deliveries;
+    /** @var \ArrayObject<int, object> */
+    private \ArrayObject $sent;
 
     protected function setUp(): void
     {
@@ -42,6 +46,7 @@ final class MetricsCollectorTest extends TestCase
         $this->errors = new CapturedClosures();
         $this->losses = new CapturedClosures();
         $this->deliveries = new CapturedClosures();
+        $this->sent = new \ArrayObject();
     }
 
     public function testEveryMessageOfACompressedBatchIsReportedOnceAndConfirmedByTheLeadId(): void
@@ -297,6 +302,213 @@ final class MetricsCollectorTest extends TestCase
         ], $logger->records);
     }
 
+    /** @return iterable<string, array{\Closure(Producer): void}> */
+    public static function sendPaths(): iterable
+    {
+        yield 'send' => [static fn(Producer $p) => $p->send('a')];
+        yield 'sendWithFilter' => [static fn(Producer $p) => $p->sendWithFilter('a', null)];
+        yield 'sendBatch' => [static fn(Producer $p) => $p->sendBatch(['a', 'b'])];
+        yield 'compressed' => [static fn(Producer $p) => $p->sendBatchCompressed(['a', 'b'])];
+    }
+
+    /** @param \Closure(Producer): void $send */
+    #[DataProvider('sendPaths')]
+    public function testAPublishInsideMessagePublishedUsesTheNextIds(\Closure $send): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $producer = $this->producer($collector);
+        $collector->onEvent = static function () use ($collector, $producer, $send): void {
+            $collector->onEvent = null;
+            $send($producer);
+        };
+
+        $send($producer);
+
+        $published = array_values(array_unique($collector->events));
+        self::assertSame($collector->events, $published, 'no id is used twice');
+        self::assertCount($producer->getPendingConfirms(), $published);
+    }
+
+    public function testAPublishInsideMessagePublishedDoesNotSendTheBufferAgain(): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $producer = $this->producer($collector, batchSize: 2);
+        $collector->onEvent = static function () use ($collector, $producer): void {
+            $collector->onEvent = null;
+            $producer->send('c');
+            $producer->flush();
+        };
+
+        $producer->send('a');
+        $producer->send('b');
+
+        self::assertCount(2, $this->sent);
+        self::assertSame(3, $producer->getPendingConfirms());
+    }
+
+    public function testAConfirmReadInsideMessagePublishedResolvesTheWholeCompressedBatch(): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $producer = $this->producer($collector);
+        $collector->onEvent = function (string $event): void {
+            if ($event === 'published 0') {
+                $this->confirms->at()([0]);
+            }
+        };
+
+        $producer->sendBatchCompressed(['a', 'b', 'c']);
+
+        self::assertSame(0, $producer->getPendingConfirms());
+    }
+
+    public function testAPublishInsideMessagePublishedOfASuperStreamUsesTheNextId(): void
+    {
+        $connection = $this->createConnection($this->connection());
+        $producer = $connection->createSuperStreamProducer('super');
+        $collector = new RecordingMetricsCollector();
+        $connection->setMetricsCollector($collector);
+        $collector->onEvent = static function () use ($collector, $producer): void {
+            $collector->onEvent = null;
+            $producer->send('inner', 'key');
+        };
+
+        $producer->send('outer', 'key');
+
+        self::assertSame(['published 0', 'published 1'], $collector->events);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function lateOutcomes(): iterable
+    {
+        yield 'late confirm' => ['confirm'];
+        yield 'late error' => ['error'];
+    }
+
+    #[DataProvider('lateOutcomes')]
+    public function testAnOutcomeAfterTheDrainTimeoutIsNotReportedAgain(string $kind): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $outcomes = 0;
+        $producer = new Producer(
+            $this->connection(),
+            'stream',
+            1,
+            onConfirm: function () use (&$outcomes, $kind): void {
+                // The publisher is still registered while close() reports the drain timeout.
+                if (++$outcomes === 1) {
+                    $kind === 'confirm'
+                        ? $this->confirms->at()([0])
+                        : $this->errors->at()([new PublishingError(0, 0x11)]);
+                }
+            },
+            closeConfirmDrainTimeout: 0.0,
+            metricsCollector: $collector,
+        );
+
+        $producer->send('a');
+        $producer->close();
+
+        self::assertSame(1, $outcomes);
+        self::assertSame(['published 0', 'failed 0 0x10001 close confirm drain timeout'], $collector->events);
+        self::assertSame(1, $producer->getPendingConfirms());
+    }
+
+    public function testFramesReadInsideMessageDeliveredDoNotReorderTheBuffer(): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $consumer = new Consumer(
+            $this->connection(),
+            'stream',
+            1,
+            OffsetSpec::first(),
+            metricsCollector: $collector,
+        );
+        $collector->onEvent = function () use ($collector): void {
+            $collector->onEvent = null;
+            $this->deliveries->at()($this->deliver(2, 3));
+        };
+
+        $this->deliveries->at()($this->deliver(3, 0));
+
+        self::assertSame(
+            [0, 1, 2, 3, 4],
+            array_map(static fn(Message $message): int => $message->getOffset(), $consumer->read(0.0))
+        );
+    }
+
+    public function testCloseInsideMessageDeliveredLeavesNothingBufferedAndSendsNoMoreCredit(): void
+    {
+        $collector = new RecordingMetricsCollector();
+        $consumer = new Consumer(
+            $this->connection(),
+            'stream',
+            1,
+            OffsetSpec::first(),
+            metricsCollector: $collector,
+        );
+        $sentAtClose = 0;
+        $collector->onEvent = function () use ($collector, $consumer, &$sentAtClose): void {
+            $collector->onEvent = null;
+            $consumer->close();
+            $sentAtClose = $this->sent->count();
+        };
+
+        $this->deliveries->at()($this->deliver(3, 0));
+
+        self::assertFalse($consumer->hasUnread());
+        self::assertSame([], $consumer->read(0.0));
+        self::assertCount($sentAtClose, $this->sent);
+    }
+
+    public function testAReconnectFromALossHandlerIsReportedAfterTheLoss(): void
+    {
+        $unreported = true;
+        /** @var \Closure|null $reconnect */
+        $reconnect = null;
+        /** @var \Closure|null $observer */
+        $observer = null;
+        $stream = $this->createMock(StreamConnection::class);
+        $responses = [];
+        for ($set = 0; $set < 2; $set++) {
+            array_push(
+                $responses,
+                new PeerPropertiesResponseV1(),
+                new SaslHandshakeResponseV1(['PLAIN']),
+                new SaslAuthenticateResponseV1(),
+                new TuneRequestV1(),
+                new OpenResponseV1()
+            );
+        }
+        $stream->method('readMessage')->willReturnOnConsecutiveCalls(...$responses);
+        $stream->method('getSocketTimeout')->willReturn(30.0);
+        $stream->method('isLossUnreported')->willReturnCallback(static function () use (&$unreported): bool {
+            return $unreported;
+        });
+        $stream->method('setReconnectHandler')->willReturnCallback(
+            function (\Closure $registered) use (&$reconnect): void {
+                $reconnect = $registered;
+            }
+        );
+        $stream->method('setConnectionLostObserver')->willReturnCallback(
+            function (\Closure $registered) use (&$observer): void {
+                $observer = $registered;
+            }
+        );
+        $connection = Connection::create(streamConnection: $stream, reconnect: new ReconnectSettings());
+        $collector = new RecordingMetricsCollector();
+        $connection->setMetricsCollector($collector);
+        self::assertInstanceOf(\Closure::class, $reconnect);
+        self::assertInstanceOf(\Closure::class, $observer);
+
+        $reconnect();
+        self::assertSame([], $collector->events);
+        $unreported = false;
+        $observer('socket gone');
+        $observer('gone again');
+
+        self::assertSame(['lost socket gone', 'reconnected', 'lost gone again'], $collector->events);
+    }
+
     private function connection(): StreamConnection
     {
         $connection = $this->createMock(StreamConnection::class);
@@ -305,6 +517,9 @@ final class MetricsCollectorTest extends TestCase
                 ? new PartitionsResponseV1(['super-0'])
                 : new \stdClass()
         );
+        $connection->method('sendMessage')->willReturnCallback(function (object $request): void {
+            $this->sent->append($request);
+        });
         $connection->method('registerPublisher')->willReturnCallback(
             function (int $id, \Closure $onConfirm, \Closure $onError): void {
                 $this->confirms->add($onConfirm);

@@ -26,7 +26,8 @@ class InterfaceImplementationTest extends TestCase
      * other implementations of the interface do not break. Name the issue.
      */
     private const CLASS_ONLY_METHODS = [
-        Consumer::class => ['wasStreamRecreated'], // #1104
+        Consumer::class => ['wasStreamRecreated', 'setMetricsCollector'], // #1104, #1156
+        Producer::class => ['setMetricsCollector'], // #1156
     ];
 
     /**

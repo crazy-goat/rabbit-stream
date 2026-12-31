@@ -45,7 +45,7 @@ final class StreamPushDispatcher
     /** @var \Closure(string): void */
     private readonly \Closure $sendFrame;
 
-    /** @var \Closure(): ?Throwable */
+    /** @var \Closure(string): ?Throwable */
     private readonly \Closure $closeAfterFailure;
 
     /**
@@ -53,8 +53,8 @@ final class StreamPushDispatcher
      * @param BinarySerializerInterface $serializer Frame serializer of the connection.
      * @param callable(string): void $sendFrame Sends one wrapped frame
      *        (StreamConnection::sendFrame() over wrapFrame()).
-     * @param callable(): ?Throwable $closeAfterFailure Closes the transport after
-     *        a failure and returns the first connection-lost handler
+     * @param callable(string): ?Throwable $closeAfterFailure Closes the transport after
+     *        a failure, given its cause, and returns the first connection-lost handler
      *        exception, if any (logged by the connection, never surfaced here).
      */
     public function __construct(
@@ -235,7 +235,11 @@ final class StreamPushDispatcher
             // example a zero-byte write timeout, which does not close the transport):
             // the connection must never be left marked connected after a server
             // Close (GitHub #1132).
-            ($this->closeAfterFailure)();
+            ($this->closeAfterFailure)(sprintf(
+                'Broker closed the connection: code %d, %s',
+                $closingCode,
+                $closingReason ?? ''
+            ));
         }
     }
 

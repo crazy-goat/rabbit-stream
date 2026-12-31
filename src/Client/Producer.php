@@ -504,6 +504,10 @@ class Producer implements ProducerInterface
             onConfirm: function (array $publishingIds): void {
                 $failure = null;
                 foreach ($publishingIds as $id) {
+                    // close() already reported this id as failed (drain timeout).
+                    if (isset($this->drainTimeoutReportedIds[$id])) {
+                        continue;
+                    }
                     // A duplicate confirm for an id that is no longer
                     // outstanding is ignored: decrementing a bare counter for
                     // it used to drift pendingConfirms far enough that
@@ -555,7 +559,10 @@ class Producer implements ProducerInterface
                     $publishingId = $error->getPublishingId();
                     // A duplicate error for an id that is no longer outstanding
                     // has already been reported; ignore it (GitHub #521).
-                    if (!isset($this->pendingConfirms[$publishingId])) {
+                    if (
+                        !isset($this->pendingConfirms[$publishingId])
+                        || isset($this->drainTimeoutReportedIds[$publishingId])
+                    ) {
                         continue;
                     }
                     $linkedIds = $this->linkedConfirmGroups[$publishingId] ?? [$publishingId];
@@ -714,11 +721,12 @@ class Producer implements ProducerInterface
             $this->publisherId,
             new PublishedMessage($this->publishingId, AmqpMessageEncoder::encodeDataSection($message))
         ), $timeout);
-        $this->pendingConfirms[$this->publishingId] = true;
+        $publishingId = $this->publishingId++;
+        $this->pendingConfirms[$publishingId] = true;
+        // Last: the collector may call back into this producer.
         if ($this->metricsCollector instanceof MetricsCollectorInterface) {
-            $this->notifyMessagePublished($this->publishingId);
+            $this->notifyMessagePublished($publishingId);
         }
-        $this->publishingId++;
     }
 
     /**
@@ -788,11 +796,12 @@ class Producer implements ProducerInterface
                 )
             ), $timeout);
         }
-        $this->pendingConfirms[$this->publishingId] = true;
+        $publishingId = $this->publishingId++;
+        $this->pendingConfirms[$publishingId] = true;
+        // Last: the collector may call back into this producer.
         if ($this->metricsCollector instanceof MetricsCollectorInterface) {
-            $this->notifyMessagePublished($this->publishingId);
+            $this->notifyMessagePublished($publishingId);
         }
-        $this->publishingId++;
     }
 
     /**
@@ -825,7 +834,8 @@ class Producer implements ProducerInterface
             return;
         }
         $this->flushBuffer($timeout);
-        $this->sendBatchInternal($messages, $timeout);
+        $firstId = $this->sendBatchInternal($messages, $timeout);
+        $this->notifyPublishedRange($firstId, count($messages));
     }
 
     /**
@@ -854,13 +864,30 @@ class Producer implements ProducerInterface
             return;
         }
         $messages = $this->buffer;
-        $this->sendBatchInternal($messages, $timeout);
+        $firstId = $this->sendBatchInternal($messages, $timeout);
         $this->buffer = [];
         $this->bufferedSince = null;
+        $this->notifyPublishedRange($firstId, count($messages));
     }
 
-    /** @param string[] $messages */
-    private function sendBatchInternal(array $messages, ?float $timeout = null): void
+    /**
+     * Report written messages. Call only when all producer state is updated:
+     * the collector may call back into this producer.
+     */
+    private function notifyPublishedRange(int $firstId, int $count): void
+    {
+        for ($id = $firstId; $id < $firstId + $count; $id++) {
+            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                $this->notifyMessagePublished($id);
+            }
+        }
+    }
+
+    /**
+     * @param string[] $messages
+     * @return int Publishing id of the first message.
+     */
+    private function sendBatchInternal(array $messages, ?float $timeout = null): int
     {
         if ($this->maxPendingConfirms > 0 && count($messages) > $this->maxPendingConfirms) {
             throw new InvalidArgumentException(
@@ -881,13 +908,13 @@ class Producer implements ProducerInterface
         }
         // Counters advance only after a successful write — see send() (#395).
         $this->connection->sendMessage(new PublishRequestV1($this->publisherId, ...$published), $timeout);
-        for ($id = $this->publishingId; $id < $publishingId; $id++) {
+        $firstId = $this->publishingId;
+        for ($id = $firstId; $id < $publishingId; $id++) {
             $this->pendingConfirms[$id] = true;
-            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
-                $this->notifyMessagePublished($id);
-            }
         }
         $this->publishingId = $publishingId;
+
+        return $firstId;
     }
 
     /**
@@ -1023,15 +1050,13 @@ class Producer implements ProducerInterface
         for ($offset = 0; $offset < $count; $offset++) {
             $id = $leadId + $offset;
             $this->pendingConfirms[$id] = true;
-            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
-                $this->notifyMessagePublished($id);
-            }
             $linkedIds[] = $id;
         }
         if ($count > 1) {
             $this->linkedConfirmGroups[$leadId] = $linkedIds;
         }
         $this->publishingId = $leadId + $count;
+        $this->notifyPublishedRange($leadId, $count);
     }
 
     private function uncompressedBatchTooLarge(): InvalidArgumentException

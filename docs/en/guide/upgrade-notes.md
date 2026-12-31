@@ -18,7 +18,7 @@ Check the requirements of the new version before you upgrade. The library needs 
 
 | Release | Change | Action |
 |---|---|---|
-| 2.1.0 | `ConnectionInterface`, `ProducerInterface` and `ConsumerInterface` declare `setMetricsCollector()`. (#1156) | If your own class implements one of these interfaces, add the method. |
+| 2.1.0 | `ConnectionInterface` declares `setMetricsCollector()`. (#1156) | If your own class implements `ConnectionInterface`, add the method. |
 | 2.0.0 | `ConnectionInterface` declares `getAdvertisedHost()` and `getAdvertisedPort()`, and `Connection::create()` appends the optional `?AddressResolverInterface $addressResolver`. (#914) | If your own class implements `ConnectionInterface`, add both getters. Callers of `Connection::create()` need no change: the new argument is last and defaults to `null`, which dials the address you pass unchanged. |
 | 2.0.0 | `Connection::create()` appends the optional `?ReconnectSettings $reconnect`. (#916) | Callers need no change: the new argument is last and defaults to `null`, which keeps the previous single-use connection. Pass a `ReconnectSettings` to opt in to automatic reconnect; see [Reconnect](reconnect.md#automatic-reconnect-opt-in). |
 | 2.0.0 | `ConnectionInterface` declares `resolveOffsetSpec()`. (#922) | If your own class implements `ConnectionInterface`, add `resolveOffsetSpec()` to it. |

@@ -705,7 +705,6 @@ interface ConnectionInterface
      */
     public function setMetricsCollector(?MetricsCollectorInterface $collector): void;
 
-
     /**
      * The port the broker advertised in its Open response (`advertised_port`).
      *

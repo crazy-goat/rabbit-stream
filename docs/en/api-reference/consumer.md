@@ -257,7 +257,8 @@ Set (or clear) the metrics collector reported to by this consumer (#1156):
 public function setMetricsCollector(?MetricsCollectorInterface $collector): void
 ```
 
-`Connection::setMetricsCollector()` calls this for every tracked consumer.
+`Connection::setMetricsCollector()` calls this for every tracked consumer. The method
+is on the `Consumer` class, not on `ConsumerInterface`.
 
 ### readOne()
 

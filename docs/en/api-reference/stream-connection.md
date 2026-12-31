@@ -940,8 +940,19 @@ Register (or clear) a connection-lost observer (#1156 metrics).
 public function setConnectionLostObserver(?callable $observer): void
 ```
 
-Unlike the per-id handlers below, the observer survives losses, runs even when
-no handler is registered, and its exceptions are logged and never propagated.
+It runs once when an established connection fails, never for `close()`, after the
+per-id handlers below. It receives the cause of the failure. Unlike those handlers,
+it survives losses, runs even when no handler is registered, and its exceptions are
+logged and never propagated.
+
+### isLossUnreported()
+
+Internal. `true` while the per-id handlers of a failed connection run, so the
+observer has not been told about the failure yet.
+
+```php
+public function isLossUnreported(): bool
+```
 
 ### registerConnectionLostHandler()
 

@@ -113,6 +113,9 @@ class Connection implements ConnectionInterface
     /** True while reconnect() dials: the loss of an attempt's socket is not a lost session (#1156). */
     private bool $dialing = false;
 
+    /** True when a reconnect happened before the loss before it was reported (#1156). */
+    private bool $reconnectedUnreported = false;
+
     /** @var array<int, \WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
     private array $superStreamProducers = [];
 
@@ -582,6 +585,67 @@ class Connection implements ConnectionInterface
     }
 
     /**
+     * Set (or clear) the metrics collector for this connection (#1156).
+     *
+     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
+     *
+     * The collector is propagated to every producer and consumer this
+     * connection has already created and to those created later (including
+     * super-stream partitions). Calls are synchronous; a throwing collector
+     * is caught and logged and never changes publish/consume behaviour.
+     */
+    public function setMetricsCollector(?MetricsCollectorInterface $collector): void
+    {
+        $this->metricsCollector = $collector;
+        foreach ($this->producers as $producer) {
+            $producer->setMetricsCollector($collector);
+        }
+        foreach ($this->consumers as $consumer) {
+            $consumer->setMetricsCollector($collector);
+        }
+    }
+
+    private function notifyMetricsConnectionLost(string $reason): void
+    {
+        if ($this->dialing) {
+            return;
+        }
+        // A loss handler reconnected before this loss was reported.
+        $reconnected = $this->reconnectedUnreported;
+        $this->reconnectedUnreported = false;
+        if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+            try {
+                $this->metricsCollector->connectionLost($reason);
+            } catch (\Throwable $exception) {
+                $this->logger->error('Metrics collector failed on connectionLost', [
+                    'exception' => $exception,
+                ]);
+            }
+        }
+        if ($reconnected) {
+            $this->notifyMetricsReconnected();
+        }
+    }
+
+    private function notifyMetricsReconnected(): void
+    {
+        if ($this->streamConnection->isLossUnreported()) {
+            $this->reconnectedUnreported = true;
+            return;
+        }
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
+            return;
+        }
+        try {
+            $this->metricsCollector->connectionReconnected();
+        } catch (\Throwable $exception) {
+            $this->logger->error('Metrics collector failed on connectionReconnected', [
+                'exception' => $exception,
+            ]);
+        }
+    }
+
+    /**
      * Reopen the socket and replay the handshake after an opt-in automatic reconnect.
      *
      * Runs from the handler that {@see create()} installs on the
@@ -628,54 +692,6 @@ class Connection implements ConnectionInterface
      * @throws UnexpectedResponseException If a handshake step receives an unexpected response.
      * @throws TimeoutException If a handshake write does not complete within the socket timeout.
      */
-    /**
-     * Set (or clear) the metrics collector for this connection (#1156).
-     *
-     * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
-     *
-     * The collector is propagated to every producer and consumer this
-     * connection has already created and to those created later (including
-     * super-stream partitions). Calls are synchronous; a throwing collector
-     * is caught and logged and never changes publish/consume behaviour.
-     */
-    public function setMetricsCollector(?MetricsCollectorInterface $collector): void
-    {
-        $this->metricsCollector = $collector;
-        foreach ($this->producers as $producer) {
-            $producer->setMetricsCollector($collector);
-        }
-        foreach ($this->consumers as $consumer) {
-            $consumer->setMetricsCollector($collector);
-        }
-    }
-
-    private function notifyMetricsConnectionLost(string $reason): void
-    {
-        if ($this->dialing || !$this->metricsCollector instanceof MetricsCollectorInterface) {
-            return;
-        }
-        try {
-            $this->metricsCollector->connectionLost($reason);
-        } catch (\Throwable $exception) {
-            $this->logger->error('Metrics collector failed on connectionLost', [
-                'exception' => $exception,
-            ]);
-        }
-    }
-
-    private function notifyMetricsReconnected(): void
-    {
-        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
-            return;
-        }
-        try {
-            $this->metricsCollector->connectionReconnected();
-        } catch (\Throwable $exception) {
-            $this->logger->error('Metrics collector failed on connectionReconnected', [
-                'exception' => $exception,
-            ]);
-        }
-    }
     private function reconnect(\Closure $handshake, ReconnectSettings $settings): void
     {
         if ($this->closed) {

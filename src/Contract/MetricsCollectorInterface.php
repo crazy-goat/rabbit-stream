@@ -14,6 +14,15 @@ namespace CrazyGoat\RabbitStream\Contract;
  * implementation is caught and logged at error level by the library; it never
  * changes publish or consume behaviour.
  *
+ * A hook may call back into the client: publish, read, or close its producer
+ * or consumer. The library updates its own state before it calls a hook. Do not
+ * close the Connection from a hook. In connectionLost() a publish or read
+ * throws a ConnectionException when the connection cannot reconnect (no
+ * ReconnectSettings, or the broker sent Close). A hook that publishes or reads
+ * frames gets the events of that work before it returns, so for example
+ * messageConfirmed() of a later message of a batch can arrive before its
+ * messagePublished(). A hook that publishes must stop its own recursion.
+ *
  * Publishing ids are counted per producer, so two producers of one connection
  * report the same ids. Offsets are counted per stream in the same way.
  */
@@ -61,8 +70,9 @@ interface MetricsCollectorInterface
      * message. Messages removed by the offset filter or the postFilter, and
      * chunks dropped because the subscription is lost or inactive, are not
      * reported. A buffered message that is discarded later (subscription lost,
-     * close) stays counted, and is counted again if the broker delivers it
-     * again.
+     * close, or a single active consumer that is demoted) stays counted, and is
+     * counted again if the broker delivers it again. Called after the whole
+     * chunk is in the buffer.
      *
      * @param int $offset Broker offset of the delivered message.
      */

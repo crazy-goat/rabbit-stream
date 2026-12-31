@@ -706,6 +706,7 @@ class Consumer implements ConsumerInterface
                 // (#412, #484).
                 [$frameBuffer, $chunkOffset, $chunkLength] = $deliverResponse->getChunkView();
                 $messagesToBuffer = [];
+                $delivered = [];
                 $deliveryOffsetFilter = $this->deliveryOffsetFilter;
                 $parseException = null;
                 try {
@@ -742,10 +743,8 @@ class Consumer implements ConsumerInterface
                         foreach ($messagesToBuffer as $message) {
                             $this->buffer[] = $message;
                             $this->unreadCount++;
-                            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
-                                $this->notifyMessageDelivered($message->getOffset());
-                            }
                         }
+                        $delivered = $messagesToBuffer;
                     }
                     $this->observeChunkSize($chunkLength);
                 } catch (Throwable $exception) {
@@ -766,6 +765,14 @@ class Consumer implements ConsumerInterface
                         if (!$parseException instanceof Throwable) {
                             throw $creditException;
                         }
+                    }
+                }
+
+                // Last, when the chunk is buffered and its credit is counted: the
+                // collector may read frames or close this consumer.
+                foreach ($delivered as $message) {
+                    if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                        $this->notifyMessageDelivered($message->getOffset());
                     }
                 }
             },
@@ -1252,6 +1259,8 @@ class Consumer implements ConsumerInterface
             $this->buffer = [];
             $this->bufferHead = 0;
             $this->unreadCount = 0;
+            // No credit for a subscription that no longer exists.
+            $this->pendingCredits = 0;
             // The id goes back to the pool even when the store or the Unsubscribe
             // fails — this consumer will never use it again either way (#388).
             if ($this->onClose instanceof \Closure) {
