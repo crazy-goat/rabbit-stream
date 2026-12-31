@@ -20,14 +20,8 @@ class ServerInitiatedCloseTest extends E2ETestCase
     /** @var list<string> */
     private array $probeStreamNames = [];
 
-    /**
-     * Names of stream connections that already existed before this test opened
-     * its own connection. The test's connection is the one that is present
-     * afterwards but missing from this snapshot. Keyed by name for O(1) lookup.
-     *
-     * @var array<string, true>
-     */
-    private array $preExistingStreamConnectionNames = [];
+    /** Unique `connection_name` client property that marks this test's connection. */
+    private string $connectionMarker;
 
     public static function setUpBeforeClass(): void
     {
@@ -37,11 +31,12 @@ class ServerInitiatedCloseTest extends E2ETestCase
 
     protected function setUp(): void
     {
-        // Snapshot existing stream connections BEFORE opening ours so the test
-        // can tell its own connection apart from unrelated/idle ones.
-        $this->preExistingStreamConnectionNames = $this->getStreamConnectionNames();
-
-        $this->connection = $this->createConnection();
+        $this->connectionMarker = 'rabbit-stream-srv-close-' . uniqid('', true);
+        $this->connection = Connection::create(
+            host: self::$host,
+            port: self::$port,
+            connectionName: $this->connectionMarker,
+        );
         $this->streamName = 'test-srv-close-' . uniqid();
         $this->connection->createStream($this->streamName);
     }
@@ -131,14 +126,37 @@ class ServerInitiatedCloseTest extends E2ETestCase
         $this->assertFalse($connection->isConnected());
     }
 
+    /**
+     * The broker-side name of this test's own connection.
+     *
+     * The management API lists a connection only some seconds after it opens, so
+     * a connection of an earlier test can appear after this test's connection
+     * opened. "New in the list" therefore does not mean "ours" (#1123). The match
+     * uses the unique client property that this test sent in its handshake: a
+     * connection that registers late never carries it. `peer_port` is no
+     * alternative, because the Docker port proxy can change the client port.
+     */
     private function getStreamConnectionName(): ?string
     {
+        $url = sprintf('http://%s:%d/api/connections', self::$host, self::$managementPort);
         $maxWait = 10;
         $start = time();
 
         while (time() - $start < $maxWait) {
-            foreach (array_keys($this->getStreamConnectionNames()) as $name) {
-                if (!isset($this->preExistingStreamConnectionNames[$name])) {
+            $connections = json_decode($this->curlGet($url) ?? '', true);
+            foreach (is_array($connections) ? $connections : [] as $conn) {
+                if (!is_array($conn)) {
+                    continue;
+                }
+                $clientProperties = $conn['client_properties'] ?? null;
+                if (!is_array($clientProperties)) {
+                    continue;
+                }
+                if (($clientProperties['connection_name'] ?? null) !== $this->connectionMarker) {
+                    continue;
+                }
+                $name = $conn['name'] ?? null;
+                if (is_string($name) && $name !== '') {
                     return $name;
                 }
             }
@@ -147,62 +165,6 @@ class ServerInitiatedCloseTest extends E2ETestCase
         }
 
         return null;
-    }
-
-    /**
-     * Names of the stream-protocol connections currently registered with the
-     * broker, as reported by the management API.
-     *
-     * The `port` field in `/api/connections` is the broker-side port — every
-     * stream connection on this broker reports the same container-side 5552
-     * regardless of which client port it came from (the client's ephemeral
-     * port is `peer_port`). Matching on `port` therefore selects *any* stream
-     * connection, not this test's, so we do not use it. Instead the test takes
-     * a snapshot of existing connections in setUp() and later picks the
-     * stream connection whose name is new.
-     *
-     * @return array<string, true> connection names as a set
-     */
-    private function getStreamConnectionNames(): array
-    {
-        $data = $this->curlGet(
-            sprintf('http://%s:%d/api/connections', self::$host, self::$managementPort)
-        );
-
-        if ($data === null) {
-            return [];
-        }
-
-        $connections = json_decode($data, true);
-        if (!is_array($connections)) {
-            return [];
-        }
-
-        $names = [];
-        foreach ($connections as $conn) {
-            if (!is_array($conn)) {
-                continue;
-            }
-            if (!isset($conn['protocol'])) {
-                continue;
-            }
-            if ($conn['protocol'] !== 'stream') {
-                continue;
-            }
-            if (!isset($conn['name'])) {
-                continue;
-            }
-            if (!is_string($conn['name'])) {
-                continue;
-            }
-            if ($conn['name'] === '') {
-                continue;
-            }
-
-            $names[$conn['name']] = true;
-        }
-
-        return $names;
     }
 
     private function isConnectionClosed(string $name): bool
