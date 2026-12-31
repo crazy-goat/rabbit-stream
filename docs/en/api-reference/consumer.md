@@ -30,6 +30,7 @@ class Consumer
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
         ?LoggerInterface $logger = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     );
     
     // Reading methods
@@ -78,6 +79,7 @@ $consumer = $connection->createConsumer(
         ?callable $postFilter = null,     // Optional: drop delivered messages the predicate rejects (#1155)
         ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds (#1158)
     int $maxBufferSize = 1000,        // Optional: Target buffer bound (message-granular)
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
 ): ConsumerInterface
 ```
 
@@ -100,6 +102,7 @@ $consumer = $connection->createConsumer(
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. Dropped messages do not count as processed. |
 | `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158); evaluated when messages are processed, must be greater than 0 when set. Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
 | `$maxBufferSize` | `int` | No | Target ceiling, in **messages** (not chunks), on unread messages held in the client-side buffer. See [Flow Control](#flow-control) for the exact chunk-vs-message contract — once the buffer is full no new credit is granted, but every chunk already granted (in flight) is still accepted in full (messages are never dropped), so the buffer can exceed this by the chunks in flight (each granted within the target in force then, ≤ `MAX_CREDIT`; a later shrink of `creditTarget` does not revoke them), not by a single chunk's worth. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk. Default: 33 554 432 (32 MiB). A higher value means more memory per chunk. Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 ### Where the Decode Limit Applies
 

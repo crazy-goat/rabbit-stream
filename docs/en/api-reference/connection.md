@@ -1113,6 +1113,7 @@ public function createProducer(
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
     ?int $batchSize = null,
     ?float $lingerSeconds = null,
+    int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
 ): ProducerInterface
 ```
 
@@ -1128,6 +1129,7 @@ public function createProducer(
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). Must be `>= 0`. |
 | `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and no larger than a positive `$maxPendingConfirms`. |
 | `$lingerSeconds` | `?float` | No | Flush the buffered sends once the oldest buffered message is this many seconds old (#1154). Requires `$batchSize`; must be greater than 0 when set. |
+| `$maxUncompressedBatchSize` | `int` | No | Maximum uncompressed record bytes of one `sendBatchCompressed()` batch. Default: 33 554 432 (32 MiB). Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### Return Value
 
@@ -1189,6 +1191,7 @@ public function createConsumer(
     int $maxBufferSize = 1000,
     ?callable $postFilter = null,
     ?float $autoCommitIntervalSeconds = null,
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
 ): ConsumerInterface
 ```
 
@@ -1211,6 +1214,7 @@ public function createConsumer(
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
 | `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk. Default: 33 554 432 (32 MiB). A higher value means more memory per chunk. Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### OffsetSpec Factory Methods
 
@@ -1283,6 +1287,7 @@ public function createSuperStreamProducer(
     int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
     float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+    int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
 ): SuperStreamProducerInterface
 ```
 
@@ -1297,6 +1302,7 @@ public function createSuperStreamProducer(
 | `$maxPendingConfirms` | `int` | No | Back-pressure cap, passed through to every partition's `Producer`. Default: `Producer::DEFAULT_MAX_PENDING_CONFIRMS`. |
 | `$redeclareTimeout` | `float` | No | Re-declare timeout after a `MetadataUpdate`, passed through to every partition's `Producer`. Default: `Producer::DEFAULT_REDECLARE_TIMEOUT` (5.0 s). |
 | `$closeConfirmDrainTimeout` | `float` | No | Time each partition's `Producer::close()` waits for outstanding publish confirms before reporting them as lost. Default: `Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT` (2.0 s). |
+| `$maxUncompressedBatchSize` | `int` | No | Maximum uncompressed record bytes of one `sendBatchCompressed()` batch, per partition. Default: 33 554 432 (32 MiB). Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### Return Value
 
@@ -1357,6 +1363,7 @@ public function createSuperStreamConsumer(
     int $maxBufferSize = 1000,
     ?callable $postFilter = null,
     ?float $autoCommitIntervalSeconds = null,
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
 ): SuperStreamConsumerInterface
 ```
 
@@ -1376,6 +1383,7 @@ public function createSuperStreamConsumer(
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling, passed through to every partition's `Consumer` (default `1000`). Must be positive. See [`createConsumer()`](#createconsumer) for the chunk-vs-message contract. |
 | `$postFilter` | `?callable` | No | Client-side predicate passed through to every partition `Consumer` (#1155). |
 | `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval, passed through to every partition `Consumer` (#1158). Enables auto-commit on its own: `close()` and a deactivation then also store the final offset. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk, per partition. Default: 33 554 432 (32 MiB). A higher value means more memory per chunk. Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 #### Return Value
 

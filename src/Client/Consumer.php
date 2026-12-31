@@ -239,9 +239,15 @@ class Consumer implements ConsumerInterface
      * @param LoggerInterface|null $logger PSR-3 logger for warnings (a restart after the
      *                            stream was recreated, see wasStreamRecreated());
      *                            defaults to a NullLogger.
+     * @param int $maxUncompressedChunkSize Ceiling in bytes for the total declared
+     *                            uncompressed size of the compressed sub-batches of one
+     *                            delivered chunk (default 32 MiB). A chunk above it is
+     *                            rejected before the crossing sub-batch is inflated. The
+     *                            broker can put several batches in one chunk. A higher
+     *                            value allows more memory per chunk.
      * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit
      *                            is outside 1..MAX_CREDIT, $creditWindowBytes is
-     *                            negative, $maxDecodeDepth is below 1,
+     *                            negative, $maxDecodeDepth or $maxUncompressedChunkSize is below 1,
      *                            $singleActiveConsumer is set without $name, $name is
      *                            longer than 255 bytes while $singleActiveConsumer is set
      *                            or auto-commit is enabled, or the serialized Subscribe
@@ -274,7 +280,11 @@ class Consumer implements ConsumerInterface
         ?callable $postFilter = null,
         private readonly ?float $autoCommitIntervalSeconds = null,
         ?LoggerInterface $logger = null,
+        private readonly int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ) {
+        if ($this->maxUncompressedChunkSize < 1) {
+            throw new InvalidArgumentException('maxUncompressedChunkSize must be at least 1');
+        }
         $this->onClose = $onClose !== null ? \Closure::fromCallable($onClose) : null;
         $this->postFilter = $postFilter !== null ? \Closure::fromCallable($postFilter) : null;
         if ($this->maxBufferSize <= 0) {
@@ -701,6 +711,7 @@ class Consumer implements ConsumerInterface
                         stream: $this->stream,
                         maxDepth: $this->maxDecodeDepth,
                         verifyCrc: $this->verifyCrc,
+                        maxUncompressedChunkSize: $this->maxUncompressedChunkSize,
                     );
                     foreach ($messages as $message) {
                         if ($deliveryOffsetFilter !== null) {

@@ -41,6 +41,7 @@ $producer = $connection->createProducer(
     float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT, // Optional
     ?int $batchSize = null,            // Optional: buffer send() calls, auto-flush at this size (#1165)
     ?float $lingerSeconds = null,      // Optional: also flush when the buffer ages past this (#1154)
+    int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
 ): ProducerInterface
 ```
 
@@ -56,6 +57,7 @@ $producer = $connection->createProducer(
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them; default `2.0` seconds. Must be `>= 0`. |
 | `$batchSize` | `?int` | No | Buffer `send()` messages and auto-flush one batch when the buffer reaches this size (#1165). `null` (default) sends immediately. Must be at least 1 and, with a positive `$maxPendingConfirms`, no larger than it; otherwise `InvalidArgumentException`. |
 | `$lingerSeconds` | `?float` | No | Flush the buffered sends once the oldest buffered message is this many seconds old (#1154). Requires `$batchSize` and must be greater than 0; otherwise `InvalidArgumentException`. |
+| `$maxUncompressedBatchSize` | `int` | No | Maximum uncompressed record bytes of one `sendBatchCompressed()` batch. Default: 33 554 432 (32 MiB). Below 1 throws `InvalidArgumentException`. See [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits). |
 
 The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`. It also takes an optional `$sequenceFloor` (`?int`) that `Connection::createSuperStreamProducer()` sets for the 1.x migration (#931): a named producer then resumes at `max(querySequence(), $sequenceFloor) + 1`. Set it only when you build partition producers yourself.
 
@@ -231,7 +233,7 @@ public function sendBatchCompressed(array $messages, ?float $timeout = null): vo
 
 - `ConnectionException` - If the socket is not connected or the write/read fails
 - `DeserializationException` - If a response or server-push frame read while draining back-pressure cannot be deserialized
-- `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed 32 MiB (33 554 432 bytes), the batch exceeds a positive `maxPendingConfirms` limit, or the producer is named (the broker stores only the sub-batch lead id, so deduplication would silently cover only the first message of each batch; use `sendBatch()` for a named producer) (#1135)
+- `InvalidArgumentException` - If the serialized compressed `Publish` request exceeds the negotiated outgoing frame size, `ext-zlib` is not loaded, the batch contains more than 65535 messages, its uncompressed records exceed `maxUncompressedBatchSize` (default 32 MiB, 33 554 432 bytes), the batch exceeds a positive `maxPendingConfirms` limit, or the producer is named (the broker stores only the sub-batch lead id, so deduplication would silently cover only the first message of each batch; use `sendBatch()` for a named producer) (#1135)
 - `ProtocolException` - If the broker rejects a re-declare or sends an unexpected frame
 - `TimeoutException` - If the write, a re-declare, or the `maxPendingConfirms` back-pressure drain times out
 - `ClosedProducerException` - If the producer is already closed
@@ -250,7 +252,7 @@ $producer->waitForConfirms();
 - Requires the PHP `ext-zlib` extension, both to publish and to consume gzip sub-batches
 - Each payload is wrapped in an AMQP 1.0 Data section (same encoding as `send()`), prefixed with its uint32 length, concatenated and gzip-compressed into one sub-batch entry; the broker stores one compressed Osiris sub-batch, and a consumer reads the messages back with the same contents, offsets and order
 - Each message still gets its own publishing id, `pendingConfirms` slot and `onConfirm` outcome, like `sendBatch()`. The wire entry carries the first message id and the broker confirms only that lead id; the producer fans the confirmation or publish error out to every id of the batch
-- The 32 MiB uncompressed limit matches the consumer's per-chunk gzip budget; a batch over the limit would make the library's own consumer reject the chunk. The consumer budget is per chunk, so keep concurrently written compressed batches below 32 MiB total per chunk
+- The `maxUncompressedBatchSize` default matches the consumer's default `maxUncompressedChunkSize`. The consumer limit is per chunk and the broker can put several batches in one chunk; see [Uncompressed size limits](../guide/publishing.md#uncompressed-size-limits)
 - The outgoing frame-size limit is checked against the actual compressed frame, before the send
 - Empty arrays are silently ignored (no-op)
 - This uses Publish v1 with no filter value; use `sendBatch()` or `sendWithFilter()` when per-message filtering is needed

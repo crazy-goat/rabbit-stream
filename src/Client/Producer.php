@@ -82,10 +82,10 @@ class Producer implements ProducerInterface
     /** Maximum records a sub-batch entry can declare (uint16 field). */
     private const MAX_SUB_BATCH_RECORDS = 65535;
     /**
-     * Maximum uncompressed record bytes of one compressed batch: the same
-     * 32 MiB per-chunk gzip budget that OsirisChunkParser enforces on decode.
+     * Default maximum uncompressed record bytes of one compressed batch: the same
+     * as the default per-chunk budget that OsirisChunkParser enforces on decode.
      */
-    private const MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE = 33554432;
+    public const DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE;
     private int $publishingId = 0;
 
     /**
@@ -199,7 +199,11 @@ class Producer implements ProducerInterface
      *                          both it and the plain-name sequence (GitHub #931). The
      *                          producer resumes at max(querySequence(), $sequenceFloor)
      *                          + 1, on construction and after every re-declare.
-     * @throws InvalidArgumentException If $redeclareTimeout or
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                          sendBatchCompressed() batch (default 32 MiB). Consumers
+     *                          must accept it: see their maxUncompressedChunkSize.
+     * @throws InvalidArgumentException If $maxUncompressedBatchSize is below 1,
+     *                          $redeclareTimeout or
      *                          $closeConfirmDrainTimeout is negative, or $name is longer
      *                          than 255 bytes.
      * @throws ConnectionException If the socket is not connected or the
@@ -228,7 +232,11 @@ class Producer implements ProducerInterface
         private readonly ?int $sequenceFloor = null,
         private readonly ?int $batchSize = null,
         private readonly ?float $lingerSeconds = null,
+        private readonly int $maxUncompressedBatchSize = self::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ) {
+        if ($this->maxUncompressedBatchSize < 1) {
+            throw new InvalidArgumentException('maxUncompressedBatchSize must be at least 1');
+        }
         if ($this->redeclareTimeout < 0) {
             throw new InvalidArgumentException('redeclareTimeout must be >= 0');
         }
@@ -815,7 +823,8 @@ class Producer implements ProducerInterface
      *
      * Empty arrays are a no-op. The batch is limited to 65535 messages (the
      * sub-batch record count is a uint16), an uncompressed inner payload of
-     * 32 MiB (the consumer's per-chunk gzip budget) and the connection's
+     * maxUncompressedBatchSize bytes (default 32 MiB, like the consumer's
+     * per-chunk budget) and the connection's
      * negotiated outgoing frame size, all checked before the frame is sent.
      * Needs the ext-zlib extension.
      *
@@ -829,7 +838,7 @@ class Producer implements ProducerInterface
      * @throws InvalidArgumentException If the serialized compressed Publish
      *                           request exceeds the negotiated outgoing frame size, ext-zlib
      *                           is not loaded, the batch contains more than 65535 messages,
-     *                           its uncompressed records exceed 32 MiB, or the batch contains
+     *                           its uncompressed records exceed maxUncompressedBatchSize, or the batch contains
      *                           more messages than a positive maxPendingConfirms limit, or the
      *                           producer is named (compressed batches would silently weaken
      *                           deduplication, #1135).
@@ -890,19 +899,13 @@ class Producer implements ProducerInterface
         foreach ($messages as $message) {
             // Reject an oversized raw payload before paying for AMQP encoding
             // and another copy; the exact encoded check below still applies.
-            if (strlen($uncompressed) + 4 + strlen($message) > self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE) {
-                throw new InvalidArgumentException(sprintf(
-                    'Compressed batch uncompressed records exceed the %d-byte (32 MiB) limit',
-                    self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE
-                ));
+            if (strlen($uncompressed) + 4 + strlen($message) > $this->maxUncompressedBatchSize) {
+                throw $this->uncompressedBatchTooLarge();
             }
             $encoded = AmqpMessageEncoder::encodeDataSection($message);
             $uncompressed .= pack('N', strlen($encoded)) . $encoded;
-            if (strlen($uncompressed) > self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE) {
-                throw new InvalidArgumentException(sprintf(
-                    'Compressed batch uncompressed records exceed the %d-byte (32 MiB) limit',
-                    self::MAX_COMPRESSED_BATCH_UNCOMPRESSED_SIZE
-                ));
+            if (strlen($uncompressed) > $this->maxUncompressedBatchSize) {
+                throw $this->uncompressedBatchTooLarge();
             }
         }
 
@@ -943,6 +946,14 @@ class Producer implements ProducerInterface
             $this->linkedConfirmGroups[$leadId] = $linkedIds;
         }
         $this->publishingId = $leadId + $count;
+    }
+
+    private function uncompressedBatchTooLarge(): InvalidArgumentException
+    {
+        return new InvalidArgumentException(sprintf(
+            'Compressed batch uncompressed records exceed the %d-byte limit (maxUncompressedBatchSize)',
+            $this->maxUncompressedBatchSize
+        ));
     }
 
     /**

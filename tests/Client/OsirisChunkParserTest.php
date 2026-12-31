@@ -623,6 +623,62 @@ class OsirisChunkParserTest extends TestCase
         $this->assertCount(1, iterator_to_array(OsirisChunkParser::parseMessages($chunk), false));
     }
 
+    public function testRaisedMaxUncompressedChunkSizeAcceptsAChunkAboveTheDefaultOnBothPaths(): void
+    {
+        $this->requireZlib();
+        // gzipZeros() writes whole 64 KiB pieces.
+        $size = 32 * 1024 * 1024 + 65536;
+        $chunk = $this->chunkWithDataSection(
+            $this->subBatchEntry(1, 1, $size, $this->gzipZeros($size)),
+            numEntries: 1,
+            numRecords: 1
+        );
+
+        $this->assertCount(1, OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: $size));
+        $this->assertCount(1, iterator_to_array(
+            OsirisChunkParser::parseMessages($chunk, maxUncompressedChunkSize: $size),
+            false
+        ));
+    }
+
+    public function testLoweredMaxUncompressedChunkSizeRejectsTheChunkAndNamesTheOption(): void
+    {
+        $this->requireZlib();
+        $inner = $this->innerRecords(['test']);
+        $chunk = $this->chunkWithDataSection(
+            $this->subBatchEntry(1, 1, strlen($inner), self::gzipBytes($inner)),
+            numEntries: 1,
+            numRecords: 1
+        );
+        $this->assertCount(1, OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: strlen($inner)));
+
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('above the per-chunk budget of 7 bytes (raise maxUncompressedChunkSize');
+        OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: 7);
+    }
+
+    public function testMaxUncompressedChunkSizeBelowOneIsRejected(): void
+    {
+        $chunk = $this->chunkWithDataSection('', numEntries: 0, numRecords: 0);
+        $calls = [
+            static fn(): array => OsirisChunkParser::parse($chunk, maxUncompressedChunkSize: 0),
+            static fn(): array => iterator_to_array(
+                OsirisChunkParser::parseEntries($chunk, maxUncompressedChunkSize: 0)
+            ),
+            static fn(): array => iterator_to_array(
+                OsirisChunkParser::parseMessages($chunk, maxUncompressedChunkSize: -1)
+            ),
+        ];
+        foreach ($calls as $call) {
+            try {
+                $call();
+                self::fail('The limit must be rejected.');
+            } catch (InvalidArgumentException $exception) {
+                $this->assertSame('maxUncompressedChunkSize must be at least 1', $exception->getMessage());
+            }
+        }
+    }
+
     public function testTruncatedSimpleEntryThrowsException(): void
     {
         // Valid 48-byte header + a simple entry that claims 11 bytes but only 6 are present.

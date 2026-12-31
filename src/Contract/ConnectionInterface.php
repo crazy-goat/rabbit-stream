@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Contract;
 
 use CrazyGoat\RabbitStream\Client\AmqpDecoder;
 use CrazyGoat\RabbitStream\Client\Consumer;
+use CrazyGoat\RabbitStream\Client\OsirisChunkParser;
 use CrazyGoat\RabbitStream\Client\Producer;
 use CrazyGoat\RabbitStream\Client\Routing\RoutingStrategy;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
@@ -387,6 +388,10 @@ interface ConnectionInterface
      * @param float $closeConfirmDrainTimeout Seconds close() waits for outstanding
      *                                 publish confirms before abandoning them; defaults to
      *                                 Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                                 sendBatchCompressed() batch
+     *                                 (default 32 MiB). A value below 1 throws
+     *                                 InvalidArgumentException.
      * @return ProducerInterface A declared producer whose publisher id stays reserved by
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -413,6 +418,7 @@ interface ConnectionInterface
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $batchSize = null,
         ?float $lingerSeconds = null,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): ProducerInterface;
 
     /**
@@ -454,6 +460,10 @@ interface ConnectionInterface
      * @param float|null $autoCommitIntervalSeconds Time-based auto-commit trigger in seconds (#1158).
      *                                 Enables auto-commit on its own: close() and a deactivation then
      *                                 also store the final offset.
+     * @param int $maxUncompressedChunkSize Maximum total uncompressed size of the compressed
+     *                                 sub-batches of one delivered chunk
+     *                                 (default 32 MiB). A higher value allows more memory per
+     *                                 chunk. A value below 1 throws InvalidArgumentException.
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -487,6 +497,7 @@ interface ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): ConsumerInterface;
 
     /**
@@ -521,6 +532,10 @@ interface ConnectionInterface
      *                                 partition's Producer.
      * @param float $closeConfirmDrainTimeout Close-confirm drain timeout, passed
      *                                 through to every partition's Producer.
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                                 sendBatchCompressed() batch, on every partition
+     *                                 (default 32 MiB). A value below 1 throws
+     *                                 InvalidArgumentException.
      * @return SuperStreamProducerInterface A producer that resolves partitions up front
      *                                 and opens one underlying Producer per partition lazily.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -543,6 +558,7 @@ interface ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): SuperStreamProducerInterface;
 
     /**
@@ -575,6 +591,10 @@ interface ConnectionInterface
      *                                 through to every partition Consumer (#1158).
      *                                 Enables auto-commit on its own: close() and a deactivation then
      *                                 also store the final offset.
+     * @param int $maxUncompressedChunkSize Maximum total uncompressed size of the compressed
+     *                                 sub-batches of one delivered chunk, on every partition
+     *                                 (default 32 MiB). A higher value allows more memory per
+     *                                 chunk. A value below 1 throws InvalidArgumentException.
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -607,6 +627,7 @@ interface ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): SuperStreamConsumerInterface;
 
     /**

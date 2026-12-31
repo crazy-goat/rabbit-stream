@@ -1027,9 +1027,39 @@ class ProducerTest extends TestCase
         $producer = new Producer($connection, 'test-stream', 1);
 
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('exceed the 33554432-byte (32 MiB) limit');
+        $this->expectExceptionMessage('exceed the 33554432-byte limit (maxUncompressedBatchSize)');
 
         $producer->sendBatchCompressed([str_repeat('a', 32 * 1024 * 1024 + 1)]);
+    }
+
+    public function testMaxUncompressedBatchSizeLimitsTheEncodedRecords(): void
+    {
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->once())->method('sendMessage');
+
+        // 'abc' takes 4 (length prefix) + the Data section of 3 bytes.
+        $size = 4 + strlen(AmqpMessageEncoder::encodeDataSection('abc'));
+        (new Producer($connection, 'test-stream', 1, maxUncompressedBatchSize: $size))
+            ->sendBatchCompressed(['abc']);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(sprintf(
+            'exceed the %d-byte limit (maxUncompressedBatchSize)',
+            $size - 1
+        ));
+        (new Producer($connection, 'test-stream', 2, maxUncompressedBatchSize: $size - 1))
+            ->sendBatchCompressed(['abc']);
+    }
+
+    public function testMaxUncompressedBatchSizeBelowOneIsRejectedBeforeDeclare(): void
+    {
+        $connection = $this->createMock(StreamConnection::class);
+        $connection->expects($this->never())->method('request');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('maxUncompressedBatchSize must be at least 1');
+
+        new Producer($connection, 'test-stream', 1, maxUncompressedBatchSize: 0);
     }
 
     public function testFailedCompressedBatchSendDoesNotLeavePendingConfirmsBehind(): void

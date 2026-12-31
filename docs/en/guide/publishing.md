@@ -82,9 +82,9 @@ Requirements and limits:
 - Requires the PHP `ext-zlib` extension, both to publish and to consume gzip
   sub-batches.
 - A sub-batch entry holds at most 65535 records.
-- The uncompressed inner records must be at most 32 MiB (33 554 432 bytes), the
-  same per-chunk gzip budget the library's consumer enforces on decode. A larger
-  batch throws `InvalidArgumentException` before anything is sent.
+- The uncompressed inner records must be at most `maxUncompressedBatchSize`
+  bytes (default 32 MiB, 33 554 432; see [Uncompressed size limits](#uncompressed-size-limits)).
+  A larger batch throws `InvalidArgumentException` before anything is sent.
 - The negotiated outgoing `frame_max` is checked against the serialized
   compressed frame before the send, not against the uncompressed messages.
 - Confirmation and back-pressure semantics match `sendBatch()`: each message
@@ -96,10 +96,43 @@ Requirements and limits:
 - Empty arrays are a no-op. Like `sendBatch()`, this uses Publish v1, so there
   is no per-message filter value; use `sendBatch()` or `sendWithFilter()` when
   filtering is needed.
-- If a broker merges several compressed batches into one chunk, the consumer's
-  per-chunk gzip budget sums their declared uncompressed sizes. Keep the total
-  uncompressed size of concurrently written compressed batches below 32 MiB per
-  chunk.
+
+#### Uncompressed size limits
+
+Two options, both 32 MiB by default, limit the memory that compressed data can use:
+
+| Side | Option | Applies to | Set on |
+|------|--------|------------|--------|
+| Producer | `maxUncompressedBatchSize` | one `sendBatchCompressed()` batch (per partition batch on a super stream) | `createProducer()`, `createSuperStreamProducer()` |
+| Consumer | `maxUncompressedChunkSize` | the sum of the compressed sub-batches of one chunk | `createConsumer()`, `createSuperStreamConsumer()` |
+
+```php
+$producer = $connection->createProducer('events', maxUncompressedBatchSize: 64 * 1024 * 1024);
+$consumer = $connection->createConsumer(
+    'events',
+    OffsetSpec::first(),
+    maxUncompressedChunkSize: 64 * 1024 * 1024
+);
+```
+
+- Raise the consumer limit first, then the producer limit. A consumer that reads
+  a chunk above its limit throws `DeserializationException` before it inflates
+  the sub-batch that crosses the limit.
+- The consumer limit is per chunk, not per batch. The broker can put several
+  batches in one chunk, also batches of different producers. So batches that are
+  each within the producer limit can together exceed the consumer limit. Give
+  the consumer room for this.
+- A higher limit means more memory per chunk. PHP needs the inflated data in
+  memory, and a publish needs the plain and the compressed batch at the same
+  time, so check `memory_limit` too.
+- A value below 1 throws `InvalidArgumentException`.
+- Frame size limits apply to the compressed bytes and are independent of these
+  options. On publish, the negotiated `frame_max` (the broker's default is
+  1 MiB) is reached first when the data does not compress well enough: a batch
+  within `maxUncompressedBatchSize` is rejected if its compressed frame is
+  larger. Raise `stream.frame_max` on the broker for that. On consume, the
+  library rejects a Deliver frame above `maxDeliverFrameSize` (default 64 MiB,
+  see `Connection::create()`).
 
 ### Message Encoding
 

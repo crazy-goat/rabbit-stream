@@ -1525,6 +1525,10 @@ class Connection implements ConnectionInterface
      *                                 to Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT.
      * @param float|null $lingerSeconds Time-based flush: flush the send() buffer once its oldest
      *                                 message is this many seconds old (#1154). Requires $batchSize.
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                                 sendBatchCompressed() batch
+     *                                 (default 32 MiB). A value below 1 throws
+     *                                 InvalidArgumentException.
      * @return ProducerInterface A declared producer whose publisher id stays reserved by
      *                                 this connection until the producer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -1551,6 +1555,7 @@ class Connection implements ConnectionInterface
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
         ?int $batchSize = null,
         ?float $lingerSeconds = null,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): ProducerInterface {
         return $this->newProducer(
             $stream,
@@ -1561,7 +1566,8 @@ class Connection implements ConnectionInterface
             $closeConfirmDrainTimeout,
             null,
             $batchSize,
-            $lingerSeconds
+            $lingerSeconds,
+            $maxUncompressedBatchSize
         );
     }
 
@@ -1584,6 +1590,7 @@ class Connection implements ConnectionInterface
         ?int $sequenceFloor = null,
         ?int $batchSize = null,
         ?float $lingerSeconds = null,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): Producer {
         if (
             $this->maxPublishers < self::MAX_CONCURRENT_PUBLISHERS
@@ -1618,6 +1625,7 @@ class Connection implements ConnectionInterface
             sequenceFloor: $sequenceFloor,
             batchSize: $batchSize,
             lingerSeconds: $lingerSeconds,
+            maxUncompressedBatchSize: $maxUncompressedBatchSize,
         );
         $this->producers[$publisherId] = $producer;
         return $producer;
@@ -1746,6 +1754,10 @@ class Connection implements ConnectionInterface
      *                                 passed through from createConsumer() (#1158).
      *                                 Enables auto-commit on its own: close() and a deactivation then
      *                                 also store the final offset.
+     * @param int $maxUncompressedChunkSize Maximum total uncompressed size of the compressed
+     *                                 sub-batches of one delivered chunk
+     *                                 (default 32 MiB). A higher value allows more memory per
+     *                                 chunk. A value below 1 throws InvalidArgumentException.
      * @return ConsumerInterface A subscribed consumer whose subscription id stays reserved
      *                                 by this connection until the consumer is closed.
      * @throws ConnectionException If the socket is not connected, a write or read fails, or
@@ -1780,6 +1792,7 @@ class Connection implements ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): ConsumerInterface {
         if (
             $this->maxSubscribers < self::MAX_CONCURRENT_SUBSCRIPTIONS
@@ -1821,6 +1834,7 @@ class Connection implements ConnectionInterface
             postFilter: $postFilter,
             autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
             logger: $this->logger,
+            maxUncompressedChunkSize: $maxUncompressedChunkSize,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
@@ -1860,6 +1874,10 @@ class Connection implements ConnectionInterface
      *                                 partition's Producer.
      * @param float $closeConfirmDrainTimeout Seconds each partition's Producer waits
      *                                 for outstanding confirms when it closes.
+     * @param int $maxUncompressedBatchSize Maximum uncompressed record bytes of one
+     *                                 sendBatchCompressed() batch, on every partition
+     *                                 (default 32 MiB). A value below 1 throws
+     *                                 InvalidArgumentException.
      * @return SuperStreamProducerInterface A producer that resolves partitions up front
      *                                 and opens one underlying Producer per partition lazily.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -1882,12 +1900,17 @@ class Connection implements ConnectionInterface
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): SuperStreamProducerInterface {
         if ($name !== null && $name !== '') {
             // Partition producers are opened lazily on send(); check the name now,
             // before any frame goes out. An empty name means an anonymous producer,
             // as in createProducer().
             ReferenceLength::assertValid($name, 'producer name');
+        }
+        if ($maxUncompressedBatchSize < 1) {
+            // Partition producers are opened lazily; fail before any frame goes out.
+            throw new InvalidArgumentException('maxUncompressedBatchSize must be at least 1');
         }
         $partitions = $this->partitions($superStream);
         $strategy ??= new HashRoutingStrategy();
@@ -1897,7 +1920,8 @@ class Connection implements ConnectionInterface
             $onConfirm,
             $maxPendingConfirms,
             $redeclareTimeout,
-            $closeConfirmDrainTimeout
+            $closeConfirmDrainTimeout,
+            $maxUncompressedBatchSize
         ): ProducerInterface {
             // The plain name on every partition: the broker stores the sequence
             // per stream and reference, so this keeps per-partition resume and
@@ -1914,6 +1938,7 @@ class Connection implements ConnectionInterface
                 $redeclareTimeout,
                 $closeConfirmDrainTimeout,
                 sequenceFloor: $sequenceFloor,
+                maxUncompressedBatchSize: $maxUncompressedBatchSize,
             );
         };
 
@@ -1974,6 +1999,10 @@ class Connection implements ConnectionInterface
      *                                 through to every partition Consumer (#1158).
      *                                 Enables auto-commit on its own: close() and a deactivation then
      *                                 also store the final offset.
+     * @param int $maxUncompressedChunkSize Maximum total uncompressed size of the compressed
+     *                                 sub-batches of one delivered chunk, on every partition
+     *                                 (default 32 MiB). A higher value allows more memory per
+     *                                 chunk. A value below 1 throws InvalidArgumentException.
      * @return SuperStreamConsumerInterface A consumer aggregating one plain Consumer per
      *                                 partition.
      * @throws ProtocolException If the super stream does not exist or has zero partitions,
@@ -2007,6 +2036,7 @@ class Connection implements ConnectionInterface
         int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE,
         ?callable $postFilter = null,
         ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): SuperStreamConsumerInterface {
         $partitions = $this->partitions($superStream);
         if (
@@ -2037,6 +2067,7 @@ class Connection implements ConnectionInterface
             maxBufferSize: $maxBufferSize,
             postFilter: $postFilter,
             autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
+            maxUncompressedChunkSize: $maxUncompressedChunkSize,
         ));
 
         /** @var array<string, ConsumerInterface> $consumers partition stream name => Consumer */

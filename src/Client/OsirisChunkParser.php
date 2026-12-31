@@ -50,9 +50,9 @@ use CrazyGoat\RabbitStream\Internal\OsirisChunkBounds;
  * (SNAPPY, LZ4, ZSTD, and reserved values) throw DeserializationException. A gzip sub-batch
  * must inflate to exactly its declared uncompressedSize, and the inflate stops at that size
  * (issue #399). The declared uncompressedSize values of all gzip sub-batches in one chunk
- * total at most 32 MiB (33 554 432 bytes). The parser checks this total before it inflates
- * anything, so one chunk cannot make it allocate more than that budget. Decoding gzip needs
- * the ext-zlib extension.
+ * total at most $maxUncompressedChunkSize bytes (default 32 MiB, 33 554 432). The parser
+ * checks this total before it inflates a sub-batch, so one chunk cannot make it inflate
+ * more than that budget. Decoding gzip needs the ext-zlib extension.
  *
  * @see https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_stream/docs/PROTOCOL.adoc
  * @see https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/osiris/src/osiris_log.erl
@@ -70,12 +70,14 @@ class OsirisChunkParser
     private const CODEC_NAMES = ['NONE', 'GZIP', 'SNAPPY', 'LZ4', 'ZSTD'];
 
     /**
-     * Budget for the declared uncompressedSize of all gzip sub-batches in one chunk: 32 MiB.
+     * Default budget for the declared uncompressedSize of all compressed sub-batches
+     * in one chunk: 32 MiB.
      *
      * The declared size comes from the chunk and can be up to 4 GiB, so it cannot bound the
-     * memory that an inflate uses. This budget does. It is private and is not configurable.
+     * memory that an inflate uses. This budget does. Callers can change it per call via
+     * $maxUncompressedChunkSize.
      */
-    private const MAX_GZIP_UNCOMPRESSED_PER_CHUNK = 33554432;
+    public const DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE = 33554432;
 
     /**
      * Default ceiling for entries produced from a single chunk.
@@ -112,21 +114,34 @@ class OsirisChunkParser
      *                        section (default true). Disable only in throughput-
      *                        critical deployments that accept the risk of silently
      *                        consuming corrupted chunks.
+     * @param int $maxUncompressedChunkSize Ceiling in bytes for the total declared
+     *                        uncompressedSize of the compressed sub-batches of the chunk.
+     *                        Defaults to DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE; a higher
+     *                        value allows more memory per chunk.
      * @return ChunkEntry[]
      * @throws DeserializationException If the chunk violates the declared sizes, declares
      *                                  implausible record counts, exceeds the entry ceiling,
      *                                  or fails CRC verification
-     * @throws InvalidArgumentException If $maxEntriesPerChunk is less than 1
+     * @throws InvalidArgumentException If $maxEntriesPerChunk or $maxUncompressedChunkSize is
+     *                                  less than 1
      */
     public static function parse(
         string $chunkBytes,
         int $maxEntriesPerChunk = self::DEFAULT_MAX_ENTRIES_PER_CHUNK,
         int $offset = 0,
         ?int $length = null,
-        bool $verifyCrc = true
+        bool $verifyCrc = true,
+        int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
     ): array {
         return iterator_to_array(
-            self::parseEntries($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc),
+            self::parseEntries(
+                $chunkBytes,
+                $maxEntriesPerChunk,
+                $offset,
+                $length,
+                $verifyCrc,
+                $maxUncompressedChunkSize
+            ),
             false
         );
     }
@@ -141,6 +156,7 @@ class OsirisChunkParser
      * @param int $offset See parse().
      * @param ?int $length See parse().
      * @param bool $verifyCrc See parse().
+     * @param int $maxUncompressedChunkSize See parse().
      * @return \Generator<int, ChunkEntry>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
@@ -150,9 +166,17 @@ class OsirisChunkParser
         int $maxEntriesPerChunk = self::DEFAULT_MAX_ENTRIES_PER_CHUNK,
         int $offset = 0,
         ?int $length = null,
-        bool $verifyCrc = true
+        bool $verifyCrc = true,
+        int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
     ): \Generator {
-        $entries = self::parseRaw($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc);
+        $entries = self::parseRaw(
+            $chunkBytes,
+            $maxEntriesPerChunk,
+            $offset,
+            $length,
+            $verifyCrc,
+            $maxUncompressedChunkSize
+        );
         foreach ($entries as [$entryOffset, $data, $timestamp]) {
             yield new ChunkEntry($entryOffset, $data, $timestamp);
         }
@@ -182,6 +206,7 @@ class OsirisChunkParser
      * @param int $maxDepth Maximum AMQP nesting depth accepted when a yielded Message is
      *                        decoded; carried on each Message because that decode is lazy (#450).
      * @param bool $verifyCrc See parse().
+     * @param int $maxUncompressedChunkSize See parse().
      * @return \Generator<int, Message>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
@@ -194,8 +219,16 @@ class OsirisChunkParser
         ?string $stream = null,
         int $maxDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
+        int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): \Generator {
-        $views = self::parseRawViews($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc);
+        $views = self::parseRawViews(
+            $chunkBytes,
+            $maxEntriesPerChunk,
+            $offset,
+            $length,
+            $verifyCrc,
+            $maxUncompressedChunkSize
+        );
         foreach ($views as [$entryOffset, $timestamp, $buffer, $start, $len]) {
             yield Message::fromChunkView($entryOffset, $timestamp, $buffer, $start, $len, $stream, $maxDepth);
         }
@@ -213,6 +246,7 @@ class OsirisChunkParser
      * @param int $offset See parse().
      * @param ?int $length See parse().
      * @param bool $verifyCrc See parse().
+     * @param int $maxUncompressedChunkSize See parse().
      * @return \Generator<int, array{0: int, 1: string, 2: int}>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
@@ -222,15 +256,17 @@ class OsirisChunkParser
         int $maxEntriesPerChunk,
         int $offset = 0,
         ?int $length = null,
-        bool $verifyCrc = true
+        bool $verifyCrc = true,
+        int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
     ): \Generator {
+        self::assertValidMaxUncompressedChunkSize($maxUncompressedChunkSize);
         [$numEntries, $numRecords, $timestamp, $chunkFirstOffset, $pos, $dataEnd] =
             self::parseChunkHeader($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc);
 
         $entryCount = 0;
         $recordCount = 0;
         $currentOffset = $chunkFirstOffset;
-        $gzipDeclaredTotal = 0;
+        $declaredUncompressedTotal = 0;
 
         for ($i = 0; $i < $numEntries; $i++) {
             if ($entryCount >= $maxEntriesPerChunk) {
@@ -274,7 +310,11 @@ class OsirisChunkParser
                 $subBatchData = OsirisChunkBounds::readBytesAt($chunkBytes, $dataEnd, $pos, $compressedSize);
 
                 if ($codec === self::CODEC_GZIP) {
-                    $gzipDeclaredTotal = self::reserveGzipBudget($gzipDeclaredTotal, $uncompressedSize);
+                    $declaredUncompressedTotal = self::reserveUncompressedBudget(
+                        $declaredUncompressedTotal,
+                        $uncompressedSize,
+                        $maxUncompressedChunkSize
+                    );
                     $subBatchData = self::decompressGzip($subBatchData, $uncompressedSize);
                 }
 
@@ -442,6 +482,7 @@ class OsirisChunkParser
      * @param int $offset See parse().
      * @param ?int $length See parse().
      * @param bool $verifyCrc See parse().
+     * @param int $maxUncompressedChunkSize See parse().
      * @return \Generator<int, array{0: int, 1: int, 2: string, 3: int, 4: int}>
      * @throws DeserializationException See parse().
      * @throws InvalidArgumentException See parse().
@@ -451,15 +492,17 @@ class OsirisChunkParser
         int $maxEntriesPerChunk,
         int $offset = 0,
         ?int $length = null,
-        bool $verifyCrc = true
+        bool $verifyCrc = true,
+        int $maxUncompressedChunkSize = self::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE
     ): \Generator {
+        self::assertValidMaxUncompressedChunkSize($maxUncompressedChunkSize);
         [$numEntries, $numRecords, $timestamp, $chunkFirstOffset, $pos, $dataEnd] =
             self::parseChunkHeader($chunkBytes, $maxEntriesPerChunk, $offset, $length, $verifyCrc);
 
         $entryCount = 0;
         $recordCount = 0;
         $currentOffset = $chunkFirstOffset;
-        $gzipDeclaredTotal = 0;
+        $declaredUncompressedTotal = 0;
 
         for ($i = 0; $i < $numEntries; $i++) {
             if ($entryCount >= $maxEntriesPerChunk) {
@@ -497,7 +540,11 @@ class OsirisChunkParser
                 if ($codec === self::CODEC_GZIP) {
                     // The inflated records are not in $chunkBytes, so they form their own
                     // buffer. The inner entries are views into that buffer.
-                    $gzipDeclaredTotal = self::reserveGzipBudget($gzipDeclaredTotal, $uncompressedSize);
+                    $declaredUncompressedTotal = self::reserveUncompressedBudget(
+                        $declaredUncompressedTotal,
+                        $uncompressedSize,
+                        $maxUncompressedChunkSize
+                    );
                     $subBuffer = self::decompressGzip(
                         substr($chunkBytes, $subBatchStart, $compressedSize),
                         $uncompressedSize
@@ -532,29 +579,40 @@ class OsirisChunkParser
     }
 
     /**
-     * Adds the declared uncompressedSize of one gzip sub-batch to the total of its chunk
-     * and returns the new total. Call it before decompressGzip(), so a chunk that goes over
-     * MAX_GZIP_UNCOMPRESSED_PER_CHUNK is rejected without any inflate.
+     * Adds the declared uncompressedSize of one compressed sub-batch to the total of its
+     * chunk and returns the new total. Call it before the inflate, so a sub-batch that
+     * goes over the budget is rejected without inflating it.
      *
-     * @param int $declaredTotal Sum of the uncompressedSize values of the earlier gzip
+     * @param int $declaredTotal Sum of the uncompressedSize values of the earlier compressed
      *                           sub-batches of the same chunk.
      * @return int The new total, including $uncompressedSize.
-     * @throws DeserializationException If the new total is above the per-chunk budget.
+     * @throws DeserializationException If the new total is above $maxUncompressedChunkSize.
      */
-    private static function reserveGzipBudget(int $declaredTotal, int $uncompressedSize): int
-    {
+    private static function reserveUncompressedBudget(
+        int $declaredTotal,
+        int $uncompressedSize,
+        int $maxUncompressedChunkSize
+    ): int {
         $newTotal = $declaredTotal + $uncompressedSize;
-        if ($newTotal > self::MAX_GZIP_UNCOMPRESSED_PER_CHUNK) {
+        if ($newTotal > $maxUncompressedChunkSize) {
             throw new DeserializationException(sprintf(
                 'GZIP sub-batch declares uncompressedSize %d; the chunk total of declared GZIP sizes ' .
-                'would be %d, above the per-chunk budget of %d bytes (32 MiB)',
+                'would be %d, above the per-chunk budget of %d bytes (raise maxUncompressedChunkSize ' .
+                'to accept this chunk)',
                 $uncompressedSize,
                 $newTotal,
-                self::MAX_GZIP_UNCOMPRESSED_PER_CHUNK
+                $maxUncompressedChunkSize
             ));
         }
 
         return $newTotal;
+    }
+
+    private static function assertValidMaxUncompressedChunkSize(int $maxUncompressedChunkSize): void
+    {
+        if ($maxUncompressedChunkSize < 1) {
+            throw new InvalidArgumentException('maxUncompressedChunkSize must be at least 1');
+        }
     }
 
     /**
