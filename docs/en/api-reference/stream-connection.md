@@ -184,6 +184,19 @@ longer blocks later redials and the next failure is not reported as a
 deliberate server close. The method is internal to the automatic reconnect and
 is not meant for application code.
 
+### setReadDeadline()
+
+Sets an absolute time limit for all reads; `null` removes it.
+
+```php
+public function setReadDeadline(?float $deadline): void
+```
+
+This method is `@internal`: `Connection` calls it during an automatic reconnect, so
+a peer that sends a handshake reply slowly cannot hold the recovery past
+`maxElapsedSeconds`. While it is set, received bytes do not restart the
+`socketTimeout` read deadline (#1000).
+
 ## Frame I/O Methods
 
 ### sendMessage()
@@ -584,7 +597,11 @@ The rule for a read depends on the heartbeat:
   time to receive the largest frame.
 
 A per-call timeout is not checked in the middle of a frame. A call that started to
-read a slow frame can therefore return after its own timeout.
+read a slow frame can therefore return after its own timeout. With heartbeats on,
+a peer that keeps sending slowly has no total time limit: it can hold the call until
+the frame is complete, up to the frame cap (`maxFrameSize`, or `maxDeliverFrameSize`
+for Deliver frames). Only silence ends the read. The handshake of an automatic
+reconnect is the exception: `maxElapsedSeconds` limits its reads in total.
 
 On a TLS connection only decrypted bytes restart the deadline. The bytes of an
 incomplete TLS record (up to 16 KiB) do not.

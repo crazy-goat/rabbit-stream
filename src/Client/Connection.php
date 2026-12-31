@@ -636,6 +636,10 @@ class Connection implements ConnectionInterface
         $attempt = 0;
         $lastFailure = null;
 
+        // An absolute limit for the handshake reads: with heartbeats on, a peer
+        // that sends slowly would otherwise restart the read timeout (#1000).
+        $this->streamConnection->setReadDeadline($deadline);
+
         try {
             while ($attempt < $settings->maxAttempts) {
                 $remaining = $deadline - microtime(true);
@@ -712,6 +716,7 @@ class Connection implements ConnectionInterface
                 // the library (for example with a publish) and must not inherit
                 // the recovery budget as their socket timeout.
                 $this->streamConnection->setSocketTimeout($observedSocketTimeout);
+                $this->streamConnection->setReadDeadline(null);
 
                 // The new socket knows neither the publishers nor the
                 // subscriptions of the old one. Marking them stale/lost routes
@@ -768,6 +773,7 @@ class Connection implements ConnectionInterface
             );
         } finally {
             $this->streamConnection->setSocketTimeout($observedSocketTimeout);
+            $this->streamConnection->setReadDeadline(null);
         }
     }
 

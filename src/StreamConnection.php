@@ -252,7 +252,8 @@ class StreamConnection
      * mid-frame hangs the client and every documented timeout
      * (Consumer::read(), readFrame(), readLoop()) silently becomes infinite
      * (GitHub #402). This bounds a single I/O call, not a whole operation:
-     * the per-call timeouts remain the ones the caller asks for.
+     * the per-call timeouts remain the ones the caller asks for. With heartbeats
+     * on, it bounds the silence of a read, see {@see setSocketTimeout()}.
      */
     public const DEFAULT_SOCKET_TIMEOUT = 30.0;
 
@@ -266,6 +267,12 @@ class StreamConnection
     public const DEFAULT_MAX_DELIVER_FRAME_SIZE = 64 * 1024 * 1024;
 
     private float $socketTimeout;
+
+    /**
+     * Absolute microtime() limit for every read during an automatic reconnect,
+     * or null in normal operation. See {@see setReadDeadline()}.
+     */
+    private ?float $readDeadline = null;
     private int $maxFrameSize = self::DEFAULT_MAX_FRAME_SIZE;
     private int $maxDeliverFrameSize = self::DEFAULT_MAX_DELIVER_FRAME_SIZE;
     private int $outgoingMaxFrameSize = 0;
@@ -426,7 +433,8 @@ class StreamConnection
      * (enforced by the stream_select() loops in readBytes()/writeAll()), which is
      * what keeps a stalled peer from hanging the client forever (GitHub #402).
      * With heartbeats on, each received byte restarts the read budget, so it
-     * limits the silence and not the whole frame (GitHub #1000).
+     * limits the silence and not the whole frame (GitHub #1000). A peer that
+     * keeps sending slowly then has no total time limit, up to the frame cap.
      *
      * @param float $socketTimeout Seconds; must be > 0
      * @throws InvalidArgumentException If $socketTimeout is not positive
@@ -622,6 +630,24 @@ class StreamConnection
     {
         $this->serverCloseCode = null;
         $this->serverCloseReason = null;
+    }
+
+    /**
+     * Set an absolute time limit for all reads, or remove it with null.
+     *
+     * Connection::reconnect() sets it for the recovery, so a peer that sends a
+     * handshake reply slowly cannot hold the recovery past its wall-clock
+     * budget. While it is set, received bytes do not restart the read deadline:
+     * the heartbeat interval of the lost session is still set during the redial,
+     * and Tune sets it again before the Open reply (GitHub #1000).
+     *
+     * @internal Called by Connection during an automatic reconnect.
+     *
+     * @param float|null $deadline Absolute microtime(), or null for normal reads
+     */
+    public function setReadDeadline(?float $deadline): void
+    {
+        $this->readDeadline = $deadline;
     }
 
     /**
@@ -2190,6 +2216,9 @@ class StreamConnection
      * deadline, so $socketTimeout limits the silence and not the whole read
      * (GitHub #1000). With heartbeats off, $socketTimeout is the total budget
      * for this read, so a peer that sends single bytes cannot hold it (GitHub #402).
+     * With heartbeats on, such a peer has no total time limit: it can hold the
+     * read until the frame is complete, up to the frame cap. During an automatic
+     * reconnect the read budget is always total, see {@see setReadDeadline()}.
      *
      * On a receive timeout (bounded by $socketTimeout via the stream_select()
      * loops, see {@see self::DEFAULT_SOCKET_TIMEOUT}) the outcome depends on
@@ -2224,7 +2253,11 @@ class StreamConnection
 
         $data = $prefix;
         $remaining = $length - strlen($prefix);
-        $deadline = microtime(true) + $this->socketTimeout;
+        $now = microtime(true);
+        $budget = $this->readDeadline === null
+            ? $this->socketTimeout
+            : min($this->socketTimeout, max(0.0, $this->readDeadline - $now));
+        $deadline = $now + $budget;
 
         while ($remaining > 0) {
             $read = [$stream];
@@ -2260,7 +2293,7 @@ class StreamConnection
             }
 
             $remainingTime = $deadline - microtime(true);
-            if ($remainingTime <= 0 && $this->readTimeout($data, $length, $mustComplete)) {
+            if ($remainingTime <= 0 && $this->readTimeout($data, $length, $mustComplete, $budget)) {
                 return null;
             }
 
@@ -2350,8 +2383,8 @@ class StreamConnection
             // A received byte is inbound activity, so a slow frame that keeps
             // sending is not treated as a silent peer (see maintainHeartbeat()).
             $this->lastReadAt = microtime(true);
-            if ($this->heartbeatInterval > 0) {
-                $deadline = $this->lastReadAt + $this->socketTimeout;
+            if ($this->heartbeatInterval > 0 && $this->readDeadline === null) {
+                $deadline = $this->lastReadAt + $budget;
             }
         }
 
@@ -2364,7 +2397,7 @@ class StreamConnection
      * again; mid-frame the consumed bytes cannot be pushed back (GitHub #390),
      * so the connection is closed with an explicit error.
      */
-    private function readTimeout(string $data, int $length, bool $mustComplete): bool
+    private function readTimeout(string $data, int $length, bool $mustComplete, float $budget): bool
     {
         if (!$mustComplete && $data === '') {
             return true;
@@ -2373,8 +2406,8 @@ class StreamConnection
         throw new ConnectionException(sprintf(
             'Read timed out after %.1fs%s with an incomplete frame (%d of %d bytes); ' .
             'connection closed because the byte stream can no longer be resynchronised',
-            $this->socketTimeout,
-            $this->heartbeatInterval > 0 ? ' without inbound data' : '',
+            $budget,
+            $this->heartbeatInterval > 0 && $this->readDeadline === null ? ' without inbound data' : '',
             strlen($data),
             $length
         ), 0, $failure);
