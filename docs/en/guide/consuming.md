@@ -680,10 +680,13 @@ recovers on its own:
   stream is shorter than what was consumed (the stream's committed offset is
   below it), the consumer falls back to the initial `OffsetSpec` instead. It
   then forgets its position in the old stream, so a later loss or auto-commit
-  does not use the old offset on the new stream.
+  does not use the old offset on the new stream. This happens at the re-subscribe:
+  with auto-commit, a `close()` before it still stores the old offset, also when the
+  stream was recreated.
   **Limit:** a recreated stream that already grew past the consumer's last
   offset looks like a healthy stream: the consumer resumes after its last
-  offset and skips the first messages of the new stream.
+  offset and skips the first messages of the new stream. This is also true when an
+  earlier re-subscribe attempt already found the stream missing.
 - `committed_offset` -1 alone does not prove a recreate. After a leader election a
   healthy replicated stream reports it for a short time (5-160 ms on RabbitMQ 4),
   while `last_chunk_id` shows that the data is there. The consumer then waits with
