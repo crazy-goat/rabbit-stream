@@ -100,9 +100,6 @@ final class Lz4FrameDecoder
                 // With a maximum size, lz4_uncompress() reads the block at the given offset
                 // and allocates that maximum. Offset 0 means 4 to it, hence the 4 bytes.
                 $block = ExtensionCall::string('LZ4', $uncompress, "\0\0\0\0" . $block, $max, 4);
-                if (strlen($block) > $max) {
-                    throw self::corrupt('a block is larger than allowed');
-                }
             }
             $output .= $block;
         }

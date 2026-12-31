@@ -128,7 +128,8 @@ final class ZstdFrameDecoder
             $window = $base + ($base >> 3) * ($byte & 7);
         }
         $dictionaryLength = [0, 1, 2, 4][$descriptor & 3];
-        if ($dictionaryLength > 0 && self::uintLe(self::take($data, $pos, $dictionaryLength)) !== 0) {
+        // No field and a zero dictionary ID both read as 0: no dictionary.
+        if (self::uintLe(self::take($data, $pos, $dictionaryLength)) !== 0) {
             throw new DeserializationException('ZSTD sub-batch uses a dictionary, which is not supported');
         }
 

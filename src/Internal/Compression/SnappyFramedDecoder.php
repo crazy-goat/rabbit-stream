@@ -71,10 +71,6 @@ final class SnappyFramedDecoder
             if ($type > 0x01) {
                 throw self::corrupt(sprintf('unknown chunk type 0x%02x', $type));
             }
-            if ($chunkLength < 4) {
-                throw self::corrupt('chunk without checksum');
-            }
-
             $body = substr($chunk, 4);
             // The size of the block is checked before anything allocates it.
             $blockSize = $type === 0x00 ? self::preamble($body) : strlen($body);
@@ -88,9 +84,6 @@ final class SnappyFramedDecoder
                 ));
             }
             $block = $type === 0x00 ? ExtensionCall::string('SNAPPY', $uncompress, $body) : $body;
-            if (strlen($block) !== $blockSize) {
-                throw self::corrupt('a block does not have the length it declares');
-            }
             self::assertChecksum($block, substr($chunk, 0, 4));
             $output .= $block;
         }

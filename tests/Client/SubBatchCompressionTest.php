@@ -60,6 +60,11 @@ class SubBatchCompressionTest extends TestCase
     private const ZSTD_CLI_REPEATED = '28b52ffd6440007d0000406162636465666768010035530b174be72dfe';
 
     /**
+     * A 2 byte content size (stored minus 256) and one RLE block of 300 bytes.
+     */
+    private const ZSTD_RLE = '28b52ffd602c0063090061';
+
+    /**
      * @return iterable<string, array{int, string}>
      */
     public static function recordsVectorProvider(): iterable
@@ -218,138 +223,283 @@ class SubBatchCompressionTest extends TestCase
     }
 
     /**
-     * Headers that declare too much. The fake extension functions fail the test when
-     * called, so these run without the extensions.
+     * The guards of the snappy framing, with hand-built bytes. The fake extension
+     * function fails the test when called, so these run without the extension.
      *
-     * @return iterable<string, array{int, string, int, string}>
+     * @return iterable<string, array{string, int, string}>
      */
-    public static function oversizedHeaderProvider(): iterable
+    public static function snappyGuardProvider(): iterable
     {
-        $identifier = "\xff\x06\x00\x00sNaPpY";
-        yield 'snappy preamble above the declared size' => [
-            self::SNAPPY,
-            $identifier . "\x00\x07\x00\x00" . "\x00\x00\x00\x00" . "\x80\x80\x01",
+        $id = "\xff\x06\x00\x00sNaPpY";
+        $abc = self::snappyChunk(0x01, 'abc');
+
+        yield 'raw block without framing' => ["\x05\x10hello", 5, 'does not start with the snappy framing'];
+        yield 'truncated chunk header' => [$id . "\x01\x07", 3, 'truncated chunk header'];
+        yield 'truncated chunk' => [substr($id . $abc, 0, -1), 3, 'truncated chunk'];
+        yield 'bad repeated identifier' => [$id . "\xff\x06\x00\x00sNaPpX", 0, 'bad stream identifier'];
+        yield 'unskippable chunk type' => [$id . "\x02\x00\x00\x00", 0, 'unknown chunk type 0x02'];
+        yield 'compressed chunk without checksum' => [$id . "\x00\x02\x00\x00ab", 3, 'bad block length'];
+        yield 'stored chunk without checksum' => [$id . "\x01\x02\x00\x00ab", 0, 'checksum mismatch'];
+        yield 'checksum mismatch' => [$id . substr($abc, 0, -1) . 'X', 3, 'checksum mismatch'];
+        yield 'block length of more than 5 bytes' => [
+            $id . self::snappyChunk(0x00, "\x80\x80\x80\x80\x80\x00"),
+            100,
+            'bad block length',
+        ];
+        yield 'compressed block above 65536' => [
+            $id . self::snappyChunk(0x00, "\x81\x80\x04"),
+            100000,
+            'a chunk of 65537 bytes is above the limit of 65536',
+        ];
+        yield 'stored block above 65536' => [
+            $id . self::snappyChunk(0x01, str_repeat('a', 65537)),
+            100000,
+            'a chunk of 65537 bytes is above the limit of 65536',
+        ];
+        yield 'compressed block above the declared size' => [
+            $id . self::snappyChunk(0x00, "\x80\x80\x01"),
             100,
             'holds more than its uncompressedSize 100',
         ];
-        yield 'snappy preamble above the chunk limit' => [
-            self::SNAPPY,
-            $identifier . "\x00\x09\x00\x00" . "\x00\x00\x00\x00" . "\xff\xff\xff\xff\x0f",
-            100,
-            'above the limit of 65536',
-        ];
-        yield 'snappy raw block without framing' => [
-            self::SNAPPY,
-            "\x05\x10hello",
+        yield 'compressed block above the rest of the declared size' => [
+            $id . $abc . self::snappyChunk(0x00, "\x03"),
             5,
-            'does not start with the snappy framing stream identifier',
+            'holds more than its uncompressedSize 5',
         ];
-        yield 'lz4 content size' => [
-            self::LZ4,
-            self::bytes(self::LZ4_CHECKSUMS),
-            42,
-            'declares a content size that differs from the uncompressedSize 42',
-        ];
-        yield 'lz4 dependent blocks' => [
-            self::LZ4,
-            "\x04\x22\x4d\x18\x40\x40\x00",
-            5,
-            'dependent blocks, which are not supported',
-        ];
-        yield 'zstd content size' => [
-            self::ZSTD,
-            self::bytes(self::ZSTD_CLI_REPEATED),
-            319,
-            'declares a content size that differs from the uncompressedSize 319',
-        ];
-        yield 'zstd 8 byte content size' => [
-            self::ZSTD,
-            "\x28\xb5\x2f\xfd\xe0" . str_repeat("\xff", 8),
-            320,
-            'declares a content size that differs',
-        ];
-        yield 'zstd window' => [
-            self::ZSTD,
-            "\x28\xb5\x2f\xfd\x00\x70",
-            320,
-            'needs a window of 16777216 bytes, above the limit of 8388608',
-        ];
-        yield 'zstd dictionary' => [
-            self::ZSTD,
-            "\x28\xb5\x2f\xfd\x01\x58\x07",
-            320,
-            'uses a dictionary',
-        ];
+        yield 'less than the declared size' => [$id . $abc, 4, 'holds 3 bytes but declares uncompressedSize 4'];
     }
 
-    #[DataProvider('oversizedHeaderProvider')]
-    public function testHeaderIsRejectedBeforeTheExtensionIsCalled(
-        int $codec,
-        string $body,
-        int $size,
-        string $message
-    ): void {
-        $never = static function (): string {
-            self::fail('The extension must not be called');
+    #[DataProvider('snappyGuardProvider')]
+    public function testSnappyGuard(string $body, int $size, string $message): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage($message);
+
+        (new SnappyFramedDecoder(self::neverCalled()))->decode($body, $size);
+    }
+
+    public function testSnappySkippableChunksAreSkippedAndAnEmptyBodyIsEmpty(): void
+    {
+        $decoder = new SnappyFramedDecoder(self::neverCalled());
+        // Skippable (0x80) and padding (0xfe) chunks around the data.
+        $body = "\xff\x06\x00\x00sNaPpY" . "\x80\x01\x00\x00x" . self::snappyChunk(0x01, 'abc') . "\xfe\x00\x00\x00";
+
+        $this->assertSame('abc', $decoder->decode($body, 3));
+        $this->assertSame('', $decoder->decode('', 0));
+    }
+
+    public function testLz4BlockAndContentChecksumsAreAccepted(): void
+    {
+        $checksum = static fn (string $data): string => pack('V', (int) hexdec(hash('xxh32', $data)));
+        $frame = self::lz4Frame(
+            0x74,
+            0x40,
+            self::lz4Stored('abc') . $checksum('abc') . pack('V', 0) . $checksum('abc')
+        );
+
+        $this->assertSame('abc', (new Lz4FrameDecoder(self::neverCalled()))->decode($frame, 3));
+    }
+
+    public function testZstdZeroDictionaryIdMeansNoDictionary(): void
+    {
+        $decoder = new ZstdFrameDecoder(
+            static fn (): object => new \stdClass(),
+            static fn (): string => 'abc'
+        );
+
+        $this->assertSame('abc', $decoder->decode("\x28\xb5\x2f\xfd\x01\x00\x00" . self::zstdBlock(0, 'abc', true), 3));
+    }
+
+    /**
+     * @return iterable<string, array{string, int, string}>
+     */
+    public static function lz4GuardProvider(): iterable
+    {
+        $stored = self::lz4Stored('abc');
+        $end = pack('V', 0);
+        $frame = self::lz4Frame(0x60, 0x40, $stored . $end);
+
+        yield 'not a frame' => ['garbage', 3, 'it is not an LZ4 frame'];
+        yield 'version bits' => [self::lz4Frame(0x20, 0x40, $stored . $end), 3, 'bad frame descriptor'];
+        yield 'reserved flag bit' => [self::lz4Frame(0x62, 0x40, $stored . $end), 3, 'bad frame descriptor'];
+        yield 'reserved block size bit' => [self::lz4Frame(0x60, 0x41, $stored . $end), 3, 'bad frame descriptor'];
+        yield 'block size code below 4' => [self::lz4Frame(0x60, 0x30, $stored . $end), 3, 'bad frame descriptor'];
+        yield 'dependent blocks' => [self::lz4Frame(0x40, 0x40, $stored . $end), 3, 'dependent blocks'];
+        yield 'dictionary' => [self::lz4Frame(0x61, 0x40, $stored . $end), 3, 'uses a dictionary'];
+        yield 'content size' => [
+            self::lz4Frame(0x68, 0x40, $stored . $end, pack('P', 4)),
+            3,
+            'declares a content size that differs from the uncompressedSize 3',
+        ];
+        yield 'header checksum' => [
+            substr_replace($frame, chr(ord($frame[6]) ^ 1), 6, 1),
+            3,
+            'header checksum mismatch',
+        ];
+        yield 'truncated frame' => [substr($frame, 0, -4), 3, 'truncated frame'];
+        yield 'empty block' => [self::lz4Frame(0x60, 0x40, pack('V', 0x80000000) . $end), 3, 'bad block size'];
+        yield 'block above the maximum of the frame' => [
+            self::lz4Frame(0x60, 0x40, self::lz4Stored(str_repeat('a', 65537)) . $end),
+            65537,
+            'bad block size',
+        ];
+        yield 'block checksum' => [
+            self::lz4Frame(0x70, 0x40, $stored . pack('V', 1) . $end),
+            3,
+            'block checksum mismatch',
+        ];
+        yield 'stored block above the declared size' => [$frame, 2, 'holds more than its uncompressedSize 2'];
+        // lz4_uncompress() reads a maximum of 0 as no maximum, so it must not get one.
+        yield 'compressed block after the declared size is full' => [
+            self::lz4Frame(0x60, 0x40, $stored . pack('V', 1) . 'x' . $end),
+            3,
+            'holds more than its uncompressedSize 3',
+        ];
+        yield 'content checksum' => [
+            self::lz4Frame(0x64, 0x40, $stored . $end . pack('V', 1)),
+            3,
+            'content checksum mismatch',
+        ];
+        yield 'bytes after the frame' => [$frame . 'x', 3, 'bytes follow the frame'];
+        yield 'less than the declared size' => [$frame, 4, 'holds 3 bytes but declares uncompressedSize 4'];
+    }
+
+    #[DataProvider('lz4GuardProvider')]
+    public function testLz4Guard(string $body, int $size, string $message): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage($message);
+
+        (new Lz4FrameDecoder(self::neverCalled()))->decode($body, $size);
+    }
+
+    public function testLz4StoredBlockIsCopied(): void
+    {
+        $frame = self::lz4Frame(0x60, 0x40, self::lz4Stored('abc') . self::lz4Stored('def') . pack('V', 0));
+
+        $this->assertSame('abcdef', (new Lz4FrameDecoder(self::neverCalled()))->decode($frame, 6));
+    }
+
+    /**
+     * @return iterable<string, array{int, int}>
+     */
+    public static function lz4MaximumProvider(): iterable
+    {
+        yield 'the rest of the declared size' => [30, 20];
+        yield 'the block maximum of the frame' => [100000, 65536];
+    }
+
+    #[DataProvider('lz4MaximumProvider')]
+    public function testLz4BlockGetsABoundedMaximum(int $size, int $maximum): void
+    {
+        $calls = [];
+        $fake = static function (string $data, int $max, int $offset) use (&$calls): string {
+            $calls[] = [$data, $max, $offset];
+
+            return str_repeat('b', 20);
         };
+        $frame = self::lz4Frame(0x60, 0x40, self::lz4Stored(str_repeat('a', 10)) . pack('V', 1) . 'x' . pack('V', 0));
+
+        try {
+            (new Lz4FrameDecoder($fake))->decode($frame, $size);
+        } catch (DeserializationException) {
+            // The larger declared size is not reached; only the arguments matter here.
+        }
+
+        $this->assertSame([["\0\0\0\0x", $maximum, 4]], $calls);
+    }
+
+    /**
+     * Each block of the fake output is 10 bytes.
+     *
+     * @return iterable<string, array{string, int, string}>
+     */
+    public static function zstdGuardProvider(): iterable
+    {
+        $magic = "\x28\xb5\x2f\xfd";
+        $header = $magic . "\x00\x00";
+        $last = self::zstdBlock(0, 'abc', true);
+
+        yield 'not a frame' => ['garbage', 10, 'it is not a zstd frame'];
+        yield 'reserved header bit' => [$magic . "\x08\x00" . $last, 10, 'reserved bit set'];
+        yield 'dictionary' => [$magic . "\x01\x00\x07" . $last, 10, 'uses a dictionary'];
+        yield 'content size' => [
+            $magic . "\x20\x0b" . $last,
+            10,
+            'declares a content size that differs from the uncompressedSize 10',
+        ];
+        yield '8 byte content size' => [
+            $magic . "\xe0" . str_repeat("\xff", 8),
+            10,
+            'declares a content size that differs',
+        ];
+        yield 'window' => [$magic . "\x00\x70", 10, 'window of 16777216 bytes, above the limit of 8388608'];
+        yield 'window mantissa' => [$magic . "\x00\x69", 10, 'window of 9437184 bytes, above the limit of 8388608'];
+        // The window passes, as the declared size is as large. The frame then ends.
+        yield 'window up to the declared size' => [$magic . "\x00\x69", 9437184, 'truncated frame'];
+        yield 'reserved block type' => [$header . self::zstdBlock(3, 'abc', true), 10, 'bad block header'];
+        yield 'block above 128 KiB' => [
+            $header . self::zstdBlock(0, str_repeat('a', 131073), true),
+            10,
+            'bad block header',
+        ];
+        yield 'missing checksum' => [$magic . "\x04\x00" . $last, 10, 'truncated frame'];
+        yield 'bytes after the frame' => [$header . $last . 'x', 10, 'bytes follow the frame'];
+        yield 'output above the declared size stops at once' => [
+            $header . self::zstdBlock(0, 'abc', false) . $last,
+            5,
+            'holds more than its uncompressedSize 5',
+        ];
+        yield 'less than the declared size' => [$header . $last, 11, 'holds 10 bytes but declares uncompressedSize 11'];
+    }
+
+    #[DataProvider('zstdGuardProvider')]
+    public function testZstdGuard(string $body, int $size, string $message): void
+    {
+        $decoder = new ZstdFrameDecoder(
+            static fn (): object => new \stdClass(),
+            static fn (): string => str_repeat('a', 10)
+        );
 
         $this->expectException(DeserializationException::class);
         $this->expectExceptionMessage($message);
 
-        match ($codec) {
-            self::SNAPPY => (new SnappyFramedDecoder($never))->decode($body, $size),
-            self::LZ4 => (new Lz4FrameDecoder($never))->decode($body, $size),
-            default => (new ZstdFrameDecoder($never, $never))->decode($body, $size),
-        };
+        $decoder->decode($body, $size);
     }
 
-    public function testUncompressedSnappyChunkAndSkippableChunksAreRead(): void
+    public function testZstdContextThatCannotBeCreatedThrowsWithoutAWarning(): void
     {
-        $never = static function (): string {
-            self::fail('The extension must not be called');
-        };
-        // A padding chunk (0xfe) after the data.
-        $body = self::bytes(self::SNAPPY_RECORDS) . "\xfe\x02\x00\x00\x00\x00";
+        $init = static function (): bool {
+            trigger_error('no context', E_USER_WARNING);
 
-        $this->assertSame(
-            self::bytes(self::RECORDS),
-            (new SnappyFramedDecoder($never))->decode($body, 43)
+            return false;
+        };
+        $decoder = new ZstdFrameDecoder($init, self::neverCalled());
+
+        $this->assertCorruptWithoutWarning(
+            static fn (): string => $decoder->decode(self::bytes(self::ZSTD_REPEATED), 320)
         );
     }
 
-    public function testSnappyChecksumMismatchIsRejected(): void
+    public function testZstdRleBlockIsOneByteInTheFrame(): void
     {
-        $body = substr_replace(self::bytes(self::SNAPPY_RECORDS), 'X', -1);
+        $slices = [];
+        $add = static function (object $context, string $slice) use (&$slices): string {
+            $slices[] = bin2hex($slice);
 
-        $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('SNAPPY sub-batch is corrupt: checksum mismatch');
-
-        (new SnappyFramedDecoder(static fn (): string => ''))->decode($body, 43);
-    }
-
-    /**
-     * @return iterable<string, array{int, string}>
-     */
-    public static function truncatedProvider(): iterable
-    {
-        yield 'snappy' => [self::SNAPPY, substr(self::bytes(self::SNAPPY_RECORDS), 0, -1)];
-        yield 'lz4 without end mark' => [self::LZ4, substr(self::bytes(self::LZ4_RECORDS), 0, -4)];
-        yield 'zstd without checksum' => [self::ZSTD, substr(self::bytes(self::ZSTD_RECORDS), 0, -4)];
-    }
-
-    #[DataProvider('truncatedProvider')]
-    public function testTruncatedStreamIsRejected(int $codec, string $body): void
-    {
-        $fake = static fn (): string => str_repeat('a', 43);
-
-        $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('truncated');
-
-        match ($codec) {
-            self::SNAPPY => (new SnappyFramedDecoder($fake))->decode($body, 43),
-            self::LZ4 => (new Lz4FrameDecoder($fake))->decode($body, 43),
-            default => (new ZstdFrameDecoder(static fn (): object => new \stdClass(), $fake))->decode($body, 43),
+            return str_repeat('a', 300);
         };
+        $decoder = new ZstdFrameDecoder(static fn (): object => new \stdClass(), $add);
+
+        $this->assertSame(str_repeat('a', 300), $decoder->decode(self::bytes(self::ZSTD_RLE), 300));
+        $this->assertSame([self::ZSTD_RLE], $slices);
+    }
+
+    public function testZstdRleBlockIsDecoded(): void
+    {
+        $this->requireCodec(self::ZSTD);
+
+        $this->assertSame(str_repeat('a', 300), self::decode(self::ZSTD, self::bytes(self::ZSTD_RLE), 300));
     }
 
     /**
@@ -409,6 +559,45 @@ class SubBatchCompressionTest extends TestCase
             self::LZ4 => Lz4FrameDecoder::create()->decode($body, $size),
             default => ZstdFrameDecoder::create()->decode($body, $size),
         };
+    }
+
+    private static function neverCalled(): \Closure
+    {
+        return static function (): string {
+            self::fail('The extension must not be called');
+        };
+    }
+
+    /**
+     * A snappy chunk with the masked CRC-32C of $data (right for a stored chunk only).
+     */
+    private static function snappyChunk(int $type, string $data): string
+    {
+        $crc = (int) hexdec(hash('crc32c', $data));
+        $masked = ((($crc >> 15) | ($crc << 17)) + 0xa282ead8) & 0xffffffff;
+
+        return pack('V', $type | ((strlen($data) + 4) << 8)) . pack('V', $masked) . $data;
+    }
+
+    /**
+     * An LZ4 frame with a valid header checksum.
+     */
+    private static function lz4Frame(int $flags, int $blockCode, string $rest, string $contentSize = ''): string
+    {
+        $descriptor = pack('CC', $flags, $blockCode) . $contentSize;
+        $checksum = chr(((int) hexdec(hash('xxh32', $descriptor)) >> 8) & 0xff);
+
+        return "\x04\x22\x4d\x18" . $descriptor . $checksum . $rest;
+    }
+
+    private static function lz4Stored(string $data): string
+    {
+        return pack('V', 0x80000000 | strlen($data)) . $data;
+    }
+
+    private static function zstdBlock(int $type, string $content, bool $last): string
+    {
+        return substr(pack('V', (strlen($content) << 3) | ($type << 1) | (int) $last), 0, 3) . $content;
     }
 
     private static function bytes(string $hex): string

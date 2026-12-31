@@ -277,7 +277,8 @@ the extension), for corrupt or truncated data, and for these unsupported feature
 - LZ4 dependent (linked) blocks, dictionaries, legacy and skippable frames, and bytes after the frame
 - Zstd dictionaries, skippable frames, more than one frame, and a window above 8 MiB (or above `uncompressedSize`, if larger)
 
-The Java and Go clients use none of these with their default codecs.
+The Java and Go clients use none of these with their default codecs. A custom LZ4 codec (.NET, Python)
+must write independent blocks.
 
 ### Handling Unsupported Codecs
 

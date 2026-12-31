@@ -83,7 +83,8 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
-          extensions: ${{ matrix.compression && 'snappy, lz4, zstd' || '' }}
+          # No apt or PECL package exists for snappy: build tag 0.2.3 from source.
+          extensions: ${{ matrix.compression && 'snappy-kjdev/php-ext-snappy@d31b77d63955dbbf1a302ca13c4795292f91d140, lz4, zstd' || '' }}
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
