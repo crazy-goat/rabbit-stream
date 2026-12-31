@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Util;
 
+use CrazyGoat\RabbitStream\Bin\DocsFenceChecker;
 use FilesystemIterator;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -98,7 +100,7 @@ class CheckDocsSymbolsTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runGate($docs);
 
         $this->assertSame(0, $exit, $stderr);
-        $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
+        $this->assertStringContainsString('All class references, constructor calls and method calls', $stdout);
     }
 
     public function testFailsOnUnimportedBareConstructorClass(): void
@@ -124,7 +126,7 @@ class CheckDocsSymbolsTest extends TestCase
     public function testAllowsBareConstructorClassFromAllowList(): void
     {
         $docs = $this->makeDocs([
-            'guide/example.md' => "```php\nnew producer(1);\n```\n",
+            'guide/example.md' => "```php\nnew producer(...\$args);\n```\n",
         ]);
 
         [$exit, , $stderr] = $this->runGate($docs);
@@ -178,7 +180,7 @@ class CheckDocsSymbolsTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runGate($docs);
 
         $this->assertSame(0, $exit, $stderr);
-        $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
+        $this->assertStringContainsString('All class references, constructor calls and method calls', $stdout);
     }
 
     public function testFenceTagDocsLintIgnoreSuppressesPhpFence(): void
@@ -220,22 +222,16 @@ class CheckDocsSymbolsTest extends TestCase
     {
         // GitHub #1137: a namespace whose src/ directory has no PHP file yet
         // must still be known, so docs can name a planned namespace.
-        $probeName = 'Probe' . bin2hex(random_bytes(4));
-        $probeDir = dirname(__DIR__, 2) . '/src/' . $probeName;
-        mkdir($probeDir);
+        $project = $this->makeDocs([
+            'src/Planned/.keep' => '',
+            'docs/example.md' => "See `\\CrazyGoat\\RabbitStream\\Planned` .\n",
+        ]);
 
-        try {
-            $docs = $this->makeDocs([
-                'guide/example.md' => "See `\\CrazyGoat\\RabbitStream\\" . $probeName . "` .\n",
-            ]);
+        [$exit, , $stderr] = $this->runGate($project . '/docs', $this->composerFile(), $project);
 
-            [$exit, , $stderr] = $this->runGate($docs);
-
-            $this->assertSame(0, $exit, $stderr);
-        } finally {
-            rmdir($probeDir);
-        }
+        $this->assertSame(0, $exit, $stderr);
     }
+
     public function testUnknownNamespaceInUseIsNotTreatedAsClass(): void
     {
         $docs = $this->makeDocs([
@@ -265,7 +261,8 @@ class CheckDocsSymbolsTest extends TestCase
 
     public function testAllowsImportFromCustomTestPrefixInComposerJson(): void
     {
-        $composer = $this->makeComposer('{"autoload-dev": {"psr-4": {"Foo\\\\Tests\\\\": "tests/"}}}');
+        $composer = $this->makeComposer('{"autoload": {"psr-4": {"CrazyGoat\\\\RabbitStream\\\\": "src/"}},'
+            . ' "autoload-dev": {"psr-4": {"Foo\\\\Tests\\\\": "tests/"}}}');
         $docs = $this->makeDocs([
             'guide/example.md' => "```php\nuse Foo\\Tests\\Request\\SomeTest;\n```\n",
         ]);
@@ -273,12 +270,13 @@ class CheckDocsSymbolsTest extends TestCase
         [$exit, $stdout, $stderr] = $this->runGate($docs, $composer);
 
         $this->assertSame(0, $exit, $stderr);
-        $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
+        $this->assertStringContainsString('All class references, constructor calls and method calls', $stdout);
     }
 
     public function testDefaultTestNamespaceIsNotAllowedWhenComposerJsonNamesAnotherPrefix(): void
     {
-        $composer = $this->makeComposer('{"autoload-dev": {"psr-4": {"Foo\\\\Tests\\\\": "tests/"}}}');
+        $composer = $this->makeComposer('{"autoload": {"psr-4": {"CrazyGoat\\\\RabbitStream\\\\": "src/"}},'
+            . ' "autoload-dev": {"psr-4": {"Foo\\\\Tests\\\\": "tests/"}}}');
         $docs = $this->makeDocs([
             'guide/example.md' => "```php\nuse CrazyGoat\\RabbitStream\\Tests\\Request\\SomeTest;\n```\n",
         ]);
@@ -352,13 +350,374 @@ class CheckDocsSymbolsTest extends TestCase
         $this->assertStringContainsString('has no autoload-dev PSR-4 prefix', $stderr);
     }
 
+    public function testFailsOnCallToMethodThatDoesNotExist(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\RabbitStream\Buffer\WriteBuffer;',
+                '$buffer = new WriteBuffer();',
+                '$frame = $buffer->getBytes();',
+            ],
+            'guide/example.md:4: unknown method CrazyGoat\RabbitStream\Buffer\WriteBuffer::getBytes()'
+        );
+    }
+
+    public function testFailsOnUnknownMethodThroughFactoryReturnTypes(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\RabbitStream\Client\Connection;',
+                '$connection = Connection::create();',
+                "\$producer = \$connection->createProducer('s');",
+                '$producer->publish("x");',
+            ],
+            'guide/example.md:5: unknown method CrazyGoat\RabbitStream\Contract\ProducerInterface::publish()'
+        );
+    }
+
+    public function testFailsOnUnknownStaticMethodTypedParameterAndCaughtException(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\RabbitStream\Client\Connection;',
+                'use CrazyGoat\RabbitStream\Exception\ProtocolException;',
+                'Connection::connect();',
+                'function run(Connection $c): void { $c->nope(); }',
+                'try { } catch (ProtocolException $e) { $e->nope(); }',
+                '(new Connection())->other();',
+            ],
+            'guide/example.md:4: unknown method CrazyGoat\RabbitStream\Client\Connection::connect()',
+            'guide/example.md:5: unknown method CrazyGoat\RabbitStream\Client\Connection::nope()',
+            'guide/example.md:6: unknown method CrazyGoat\RabbitStream\Exception\ProtocolException::nope()'
+        );
+    }
+
+    public function testSkipsMethodCallsWhenTheReceiverTypeIsNotCertain(): void
+    {
+        $this->assertPhpFencePasses([
+            'use CrazyGoat\RabbitStream\Buffer\WriteBuffer;',
+            'use CrazyGoat\RabbitStream\Client\Connection;',
+            '$assumed->nope();',
+            '$a = new WriteBuffer(); $a = makeSomething(); $a->nope();',
+            '$b = new WriteBuffer(); foreach ($list as $b) { $b->nope(); }',
+            '$c = new WriteBuffer(); function f($c) { $c->nope(); }',
+            '$d = $flag ? new WriteBuffer() : other(); $d->nope();',
+            '$e = new WriteBuffer(); if ($e instanceof Other) { $e->nope(); }',
+            '$f = new WriteBuffer(); [$f] = pair(); $f->nope();',
+            '$g->nope(); $g = new WriteBuffer();',
+            '$connection = Connection::create();',
+            '$connection->createProducer("s")->querySequence();',
+            'class Mine { public function x(): void { $this->nope(); self::nope(); } }',
+            '$m = new Mine(); $m->nope();',
+        ]);
+    }
+
+    public function testBracketsInInterpolatedStringsDoNotCountAsArguments(): void
+    {
+        $this->assertPhpFencePasses([
+            'use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;',
+            'new DeclarePublisherRequestV1(1, "$a) b", "stream");',
+        ]);
+    }
+
+    public function testSkipsClassDeclaredByTheFence(): void
+    {
+        $this->assertPhpFencePasses([
+            'class Producer { }',
+            '$p = new Producer(); $p->nope();',
+        ]);
+    }
+
+    public function testFailsOnMissingRequiredConstructorArgument(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;',
+                "\$declare = new DeclarePublisherRequestV1(1, 'my-stream');",
+            ],
+            'guide/example.md:3: missing required argument $stream for '
+            . \CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1::class
+        );
+    }
+
+    public function testAllowsElidedSpreadAndNamedConstructorArguments(): void
+    {
+        $this->assertPhpFencePasses([
+            'use CrazyGoat\RabbitStream\Request\DeclarePublisherRequestV1;',
+            'new DeclarePublisherRequestV1(...$args);',
+            'new DeclarePublisherRequestV1(1, /* ... */);',
+            'new DeclarePublisherRequestV1(' . "\n    // ...\n" . ');',
+            "new DeclarePublisherRequestV1(stream: 's', publisherId: 1, publisherReference: 'r');",
+        ]);
+    }
+
+    public function testFailsOnPrivateConstructor(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\RabbitStream\Client\Connection;',
+                "\$connection = new Connection('localhost', 5552);",
+            ],
+            'guide/example.md:3: constructor of CrazyGoat\RabbitStream\Client\Connection is not public'
+        );
+    }
+
+    public function testChecksConstructorArgumentsOfAllowListedBareName(): void
+    {
+        $this->assertPhpFenceFails(
+            ['new WriteBuffer(nope: 1);', 'new DeclarePublisherRequestV1(1);'],
+            'guide/example.md:2: unknown named argument nope for CrazyGoat\RabbitStream\Buffer\WriteBuffer',
+            'guide/example.md:3: missing required argument'
+        );
+    }
+
+    public function testSourceNamespaceComesFromComposerJson(): void
+    {
+        $composer = $this->makeComposer(
+            '{"autoload": {"psr-4": {"Other\\\\": "src/"}}, "autoload-dev": {"psr-4": {"Foo\\\\": "tests/"}}}'
+        );
+        $docs = $this->makeDocs(['guide/example.md' => "See `\\Other\\Client` and `\\Other\\Missing\\Ghost`.\n"]);
+
+        [$exit, , $stderr] = $this->runGate($docs, $composer);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('unknown class Other\Missing\Ghost', $stderr);
+        $this->assertStringNotContainsString('unknown class Other\Client', $stderr);
+    }
+
+    public function testFailsWhenComposerJsonHasNoAutoloadEntryForSrc(): void
+    {
+        $composer = $this->makeComposer('{"autoload-dev": {"psr-4": {"Foo\\\\": "tests/"}}}');
+        $docs = $this->makeDocs(['guide/example.md' => "# Example\n"]);
+
+        [$exit, , $stderr] = $this->runGate($docs, $composer);
+
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('has no autoload PSR-4 prefix for src/: ' . $composer, $stderr);
+    }
+
+    public function testReadsEveryAutoloadDevPrefix(): void
+    {
+        $composer = $this->makeComposer(
+            '{"autoload": {"psr-4": {"CrazyGoat\\\\RabbitStream\\\\": "src/"}},'
+            . ' "autoload-dev": {"psr-4": {"Foo\\\\": "a/", "CrazyGoat\\\\RabbitStream\\\\Bench\\\\": "b/"}}}'
+        );
+        $docs = $this->makeDocs([
+            'guide/example.md' => "```php\nuse CrazyGoat\\RabbitStream\\Bench\\Run\\SomeBench;\n```\n",
+        ]);
+
+        [$exit, , $stderr] = $this->runGate($docs, $composer);
+
+        $this->assertSame(0, $exit, $stderr);
+    }
+
+    public function testFailsWhenDocsPageCannotBeRead(): void
+    {
+        $docs = $this->makeDocs(['secret.md' => "# Secret\n"]);
+        $path = $docs . '/secret.md';
+        $this->makeUnreadable($path);
+
+        [$exit, $stdout, $stderr] = $this->runGate($docs);
+
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('Cannot read docs page: ' . $path, $stderr);
+        $this->assertStringNotContainsString('Warning', $stderr);
+        $this->assertSame('', $stdout);
+    }
+
+    public function testFailsWhenSourceFileCannotBeRead(): void
+    {
+        $project = $this->makeDocs(['src/Unreadable.php' => "<?php\n", 'docs/example.md' => "# Example\n"]);
+        $path = $project . '/src/Unreadable.php';
+        $this->makeUnreadable($path);
+
+        [$exit, , $stderr] = $this->runGate($project . '/docs', $this->composerFile(), $project);
+
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('Cannot read source file: ' . $path, $stderr);
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function correctFences(): iterable
+    {
+        $connection = 'use CrazyGoat\\RabbitStream\\Client\\Connection;';
+        yield 'declared Message' => [[
+            'class Message { public function __construct(public string $text) {} }',
+            "new Message(text: 'a');",
+        ]];
+        yield 'declared Producer' => [[
+            'class Producer { public function __construct(private int $batch = 1) {} }',
+            'new Producer(batch: 2);',
+        ]];
+        yield 'bare names in a foreign namespace' => [[
+            'namespace App;',
+            'new Producer(batch: 2);',
+            "\$m = new Message('a'); \$m->render();",
+        ]];
+        yield 'destructuring after else' => [[
+            'use CrazyGoat\\RabbitStream\\Buffer\\WriteBuffer;',
+            '$a = new WriteBuffer(); if ($x) foo(); else [$a] = make(); $a->zz();',
+        ]];
+        yield 'chained destructuring' => [[
+            'use CrazyGoat\\RabbitStream\\Buffer\\WriteBuffer;',
+            '$a = new WriteBuffer(); $r = [$a] = make(); $a->zz();',
+        ]];
+        yield 'name bound in another function' => [[
+            $connection,
+            'function a() { $c = Connection::create(); $c->close(); }',
+            'function b($items) { $c->whatever(); }',
+        ]];
+        yield 'name bound outside the function' => [[
+            $connection,
+            '$c = Connection::create();',
+            'function b() { $c->whatever(); }',
+            'class X { public function y(): void { $c->whatever(); } }',
+            '$f = function () { $c->whatever(); };',
+        ]];
+        yield 'name bound in a closure' => [[
+            $connection,
+            '$f = function () { $c = Connection::create(); };',
+            '$g = fn (Connection $d) => $d->close();',
+            '$c->whatever(); $d->whatever();',
+        ]];
+    }
+
+    /**
+     * @param list<string> $code
+     */
+    #[DataProvider('correctFences')]
+    public function testPassesCorrectFence(array $code): void
+    {
+        $this->assertPhpFencePasses($code);
+    }
+
+    public function testFailsWithExitTwoWhenSubdirectoryCannotBeRead(): void
+    {
+        $docs = $this->makeDocs(['sub/example.md' => "# Example\n"]);
+        $path = $docs . '/sub';
+        chmod($path, 0);
+
+        try {
+            if (is_readable($path)) {
+                $this->markTestSkipped('File permissions are not enforced (running as root?)');
+            }
+
+            [$exit, , $stderr] = $this->runGate($docs);
+
+            $this->assertSame(2, $exit, $stderr);
+            $this->assertStringContainsString('Cannot read directory', $stderr);
+        } finally {
+            chmod($path, 0700);
+        }
+    }
+
+    public function testSharesVariablesWithClosureUseAndArrowFunction(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\\RabbitStream\\Client\\Connection;',
+                '$c = Connection::create();',
+                '$f = function () use ($c) { $c->first(); };',
+                '$g = fn () => $c->second();',
+            ],
+            'Connection::first()',
+            'Connection::second()'
+        );
+    }
+
+    public function testIndexBeforeAssignmentIsNotDestructuring(): void
+    {
+        $this->assertPhpFenceFails(
+            [
+                'use CrazyGoat\\RabbitStream\\Client\\Connection;',
+                '$c = Connection::create();',
+                '$map[$c->close()] = 1;',
+                '$c->nope();',
+            ],
+            'guide/example.md:5: unknown method'
+        );
+    }
+
+    public function testClassWithMagicCallAcceptsEveryMethod(): void
+    {
+        require_once dirname(__DIR__, 2) . '/bin/lib/DocsFenceChecker.php';
+        $magic = new class {
+            /** @param array<mixed> $arguments */
+            public function __call(string $name, array $arguments): mixed
+            {
+                return $this->hidden();
+            }
+
+            private function hidden(): int
+            {
+                return 1;
+            }
+        };
+
+        $checker = new DocsFenceChecker(
+            '$m = new Magic(); $m->anything(); $m->hidden(); Magic::nope();',
+            1,
+            'page.md',
+            ['magic' => $magic::class],
+            [],
+            [$magic::class],
+            'CrazyGoat\\RabbitStream'
+        );
+
+        $errors = $checker->check();
+
+        $this->assertCount(1, $errors, implode("\n", $errors));
+        $this->assertStringContainsString('::nope()', $errors[0]);
+    }
+
+    private function composerFile(): string
+    {
+        return dirname(__DIR__, 2) . '/composer.json';
+    }
+
+    /** @param list<string> $code */
+    private function assertPhpFenceFails(array $code, string ...$messages): void
+    {
+        [$exit, , $stderr] = $this->runGate($this->makeFence($code));
+
+        $this->assertSame(1, $exit, $stderr);
+        foreach ($messages as $message) {
+            $this->assertStringContainsString($message, $stderr);
+        }
+    }
+
+    /** @param list<string> $code */
+    private function assertPhpFencePasses(array $code): void
+    {
+        [$exit, , $stderr] = $this->runGate($this->makeFence($code));
+
+        $this->assertSame(0, $exit, $stderr);
+    }
+
+    /** @param list<string> $code */
+    private function makeFence(array $code): string
+    {
+        return $this->makeDocs(['guide/example.md' => "```php\n" . implode("\n", $code) . "\n```\n"]);
+    }
+
+    private function makeUnreadable(string $path): void
+    {
+        chmod($path, 0);
+        if (is_readable($path)) {
+            $this->markTestSkipped('File permissions are not enforced (running as root?)');
+        }
+    }
+
     /** @return array{int, string, string} */
-    private function runGate(string $docs, ?string $composer = null): array
+    private function runGate(string $docs, ?string $composer = null, ?string $project = null): array
     {
         $script = dirname(__DIR__, 2) . '/bin/check-docs-symbols.php';
         $command = [PHP_BINARY, $script, $docs];
         if ($composer !== null) {
             $command[] = $composer;
+        }
+        if ($project !== null) {
+            $command[] = $project;
         }
         $process = proc_open(
             $command,
