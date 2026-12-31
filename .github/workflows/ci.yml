@@ -135,7 +135,8 @@ jobs:
           # Every change needs lint.
           [ "$LINT" = "success" ] || exit 1
           # Documentation-only changes skip the unit and E2E tests; code changes need all jobs.
-          if [ "$CODE" = "true" ]; then
+          # An empty value (no answer from `changes`) counts as a code change.
+          if [ "$CODE" != "false" ]; then
             for r in $RESULTS; do
               [ "$r" = "success" ] || exit 1
             done
