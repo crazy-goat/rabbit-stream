@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **SuperStreamConsumer: a rejected credit grant no longer silently stops a partition (#1273)** — `read()` never reported it, and `readOne()` never did either, or threw before it returned a buffered message. Both now return the buffered messages of the partition first and then throw a `ProtocolException` that names the partition. The error stays, as on a plain `Consumer`, and the other partitions keep delivering between two reports.
+
 ## [1.13.3] - 2026-12-31
 
 ### Fixed
