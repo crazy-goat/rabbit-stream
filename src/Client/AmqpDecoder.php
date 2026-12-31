@@ -66,9 +66,9 @@ class AmqpDecoder
     private const LIST_FORMAT_CODES = [0x45, 0xc0, 0xd0];
 
     /**
-     * Format codes of decimal32, decimal64 and decimal128.
+     * Format codes of vbin8 (0xa0) and vbin32 (0xb0).
      */
-    private const DECIMAL_FORMAT_CODES = [0x74, 0x84, 0x94];
+    private const BINARY_FORMAT_CODES = [0xa0, 0xb0];
 
     /**
      * Default maximum nesting depth accepted while decoding (#397). Public so the
@@ -262,11 +262,9 @@ class AmqpDecoder
      *
      * A Properties section (0x73) whose value is a map, a scalar or a described value
      * (not list0, list8 or list32) throws a DeserializationException. A null value
-     * decodes as no properties. The forms below are tolerated malformed input (issue
-     * #944). The decoder accepts them and does not throw:
+     * decodes as no properties. A Data section (0x75) must carry vbin8 or vbin32.
+     * The forms below are tolerated malformed input (issue #944):
      * - A Properties section (0x73) whose value is null (0x40) decodes as [].
-     * - A Data section (0x75) whose value is str8 or sym8 (AMQP 1.0 requires binary).
-     *   The string bytes become the body.
      * - An AmqpValue (0x77) or AmqpSequence (0x76) section mixed with Data sections in
      *   one message (AMQP 1.0 allows one body kind). Data bytes after a string AmqpValue
      *   are joined to it. A Data section after an AmqpSequence or a non-string AmqpValue
@@ -369,14 +367,11 @@ class AmqpDecoder
                     break;
 
                 case 0x75: // Data (body)
-                    // AMQP 1.0 defines Data as binary, so anything else is malformed.
-                    // Silently dropping it (the pre-#452 behaviour) handed the caller
-                    // an empty body with no exception and no way to notice the loss.
-                    // A decimal decodes to a string, but it is a number, not binary.
-                    if (!is_string($value) || in_array($valueFormatCode, self::DECIMAL_FORMAT_CODES, true)) {
+                    // Several AMQP types decode to PHP strings. Check the wire format code.
+                    if (!is_string($value) || !in_array($valueFormatCode, self::BINARY_FORMAT_CODES, true)) {
                         throw new DeserializationException(sprintf(
-                            'Data section (0x75) must carry binary data, got %s',
-                            is_string($value) ? 'decimal' : get_debug_type($value)
+                            'Data section (0x75) must carry binary data, got format code 0x%02x',
+                            $valueFormatCode ?? 0x00
                         ));
                     }
                     if (!$isAccumulatingDataBody) {

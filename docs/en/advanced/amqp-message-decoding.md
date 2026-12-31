@@ -350,7 +350,7 @@ Beyond depth, a payload is rejected (with `DeserializationException`) when:
 | A compound's elements consume exactly its declared `size` | A lying `size` otherwise desynchronises everything decoded after it |
 | A map's `count` is even | Keys and values are counted separately |
 | A map key is an int or string that does not collide with an earlier key | A non-scalar or float/bool key would be lost or retyped, and a colliding key would overwrite an earlier entry silently |
-| A Data section (0x75) carries a PHP string | Any other value (a list, a map, a number) throws. Before #452 it was dropped silently, leaving an empty body. A `str8` or `sym8` string is tolerated, see below |
+| A Data section (0x75) carries `vbin8` or `vbin32` | Other AMQP types raise a `DeserializationException` with the format code |
 | A Properties section (0x73) is a list (list0, list8 or list32), or null | A map, a scalar or a described value used to give empty properties, or shifted keys read as field indexes, with no error |
 | Every variable-width length fits the frame | Bounds are compared as subtractions, so a 32-bit length cannot overflow the check |
 
@@ -363,7 +363,6 @@ being valid AMQP 1.0.
 | Input | Result |
 |-------|--------|
 | A Properties section (0x73) whose value is null (0x40) | No properties (`[]`) |
-| A Data section (0x75) whose value is `str8` or `sym8`, not binary | The string bytes become the body |
 | A string AmqpValue (0x77) followed by a Data section | The Data bytes are joined to the AmqpValue string, for example `XY` |
 | An AmqpSequence (0x76) or a non-string AmqpValue (0x77) followed by a Data section | The Data body replaces the earlier body, with no error. For example, an AmqpSequence `[42]` then Data `Y` gives `Y` |
 | A Data section followed by an AmqpValue (0x77) | The AmqpValue replaces the Data body, for example `X` |

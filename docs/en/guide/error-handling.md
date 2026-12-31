@@ -432,7 +432,7 @@ message body the decoder refuses rather than silently repairs:
 | `List8/List32/Map8/Map32 size mismatch: declared N bytes, elements consumed M` | The compound's `size` field disagrees with its elements. A lying size used to be accepted, leaving the cursor in the wrong place for whatever came next. |
 | `Map8/Map32 count must be even ...` | An AMQP map counts keys and values separately, so an odd count cannot describe whole pairs. |
 | `... declares N content bytes but only M remain in the frame` | The compound claims more bytes than the entry holds. |
-| `Data section (0x75) must carry binary data, got array` | A Data section holding something other than binary. Previously dropped silently, leaving an empty body. |
+| `Data section (0x75) must carry binary data, got format code 0xc0` | A list8 (0xc0) appeared in a Data section. AMQP Data sections require `vbin8` or `vbin32`. |
 | `Expected described type marker (0x00) ...` | The entry is not AMQP-framed at all — typically a raw body published before #413. Such entries can only be read as raw bytes, via `OsirisChunkParser::parseEntries()` and `ChunkEntry::getData()`. |
 | `AMQP recursion depth limit exceeded (max N)` | Nesting deeper than the consumer's `maxDecodeDepth` (default 32). |
 

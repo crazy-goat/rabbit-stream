@@ -1171,7 +1171,7 @@ class AmqpDecoderTest extends TestCase
         $message = "\x00\x53\x75" . "\xc0\x03\x01\x52\x2a";
 
         $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('Data section (0x75) must carry binary data, got array');
+        $this->expectExceptionMessage('Data section (0x75) must carry binary data, got format code 0xc0');
 
         AmqpDecoder::decodeMessage($message);
     }
