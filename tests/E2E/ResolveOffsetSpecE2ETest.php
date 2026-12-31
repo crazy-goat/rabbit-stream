@@ -140,7 +140,7 @@ class ResolveOffsetSpecE2ETest extends E2ETestCase
             );
             $this->assertSame(
                 $endOffset,
-                $connection->resolveOffsetSpec($stream, OffsetSpec::timestamp((time() + 60) * 1000))
+                $connection->resolveOffsetSpec($stream, OffsetSpec::timestamp((int) (microtime(true) * 1000) + 60_000))
             );
         } finally {
             $connection->deleteStream($stream);

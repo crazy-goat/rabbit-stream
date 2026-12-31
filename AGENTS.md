@@ -104,11 +104,12 @@ Bypass in an emergency with `git push --no-verify`; CI runs the same
 
 ## CI
 
-`.github/workflows/ci.yml` ends in the `ci-ok` job, the only required check. Documentation-only
-changes skip the heavy jobs. There is no coverage gate; do not add one. Workflows of fork pull
-requests need a maintainer's approval (repository setting "Require approval for fork pull request
-workflows"). A maintainer must read the changes to `.github/workflows/` (and anything CI executes,
-such as `composer.json` scripts) before approving the run.
+`.github/workflows/ci.yml` ends in the `ci-ok` job, the only required check. The `lint` job
+(`bin/lint.sh`) runs for every change; documentation-only changes skip the unit and E2E tests.
+There is no coverage gate; do not add one. Workflows of fork pull requests need a maintainer's
+approval (repository setting "Require approval for fork pull request workflows"). A maintainer
+must read the changes to `.github/workflows/` (and anything CI executes, such as `composer.json`
+scripts) before approving the run.
 
 ---
 

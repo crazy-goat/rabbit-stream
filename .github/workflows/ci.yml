@@ -29,8 +29,7 @@ jobs:
 
   lint:
     name: lint
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # No `needs`/`if`: it also checks the documentation, so it runs for every change.
     runs-on: ubuntu-latest
     steps:
       # Full history and tags: bin/check-api-signature.php compares src/ with the last release tag.
@@ -125,6 +124,7 @@ jobs:
       - name: Check results
         env:
           CODE: ${{ needs.changes.outputs.code }}
+          LINT: ${{ needs.lint.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Code changes: $CODE"
@@ -132,8 +132,11 @@ jobs:
           for r in $RESULTS; do
             case "$r" in failure|cancelled) exit 1 ;; esac
           done
-          # Documentation-only changes skip the heavy jobs; code changes need all of them.
-          if [ "$CODE" = "true" ]; then
+          # Every change needs lint.
+          [ "$LINT" = "success" ] || exit 1
+          # Documentation-only changes skip the unit and E2E tests; code changes need all jobs.
+          # An empty value (no answer from `changes`) counts as a code change.
+          if [ "$CODE" != "false" ]; then
             for r in $RESULTS; do
               [ "$r" = "success" ] || exit 1
             done

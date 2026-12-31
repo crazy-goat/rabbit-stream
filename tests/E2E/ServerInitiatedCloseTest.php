@@ -140,9 +140,9 @@ class ServerInitiatedCloseTest extends E2ETestCase
     {
         $url = sprintf('http://%s:%d/api/connections', self::$host, self::$managementPort);
         $maxWait = 10;
-        $start = time();
+        $deadline = microtime(true) + $maxWait;
 
-        while (time() - $start < $maxWait) {
+        while (microtime(true) < $deadline) {
             $connections = json_decode($this->curlGet($url) ?? '', true);
             foreach (is_array($connections) ? $connections : [] as $conn) {
                 if (!is_array($conn)) {

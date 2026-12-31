@@ -1305,7 +1305,8 @@ class StreamConnectionTest extends TestCase
 
         // Single-active-consumer scenario (#496): while the outer request() waits
         // for its SubscribeResponse (correlation 1), the broker pushes a
-        // ConsumerUpdate, whose handler issues its own request() (correlation 2).
+        // ConsumerUpdate for another subscription, whose handler issues its own
+        // request() (correlation 2).
         // The server then answers 1 before 2.
         fwrite($serverSocket, $this->buildFrame(0x001a, 1, pack('N', 9) . pack('C', 1) . pack('C', 1)));
         fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1) . pack('n', 1)));

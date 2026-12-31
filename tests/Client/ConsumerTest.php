@@ -2907,7 +2907,18 @@ class ConsumerTest extends TestCase
         ));
     }
 
-    public function testStaleChunkDuringResubscribeKeepsResumeOffsetFilter(): void
+    /** @return iterable<string, array{class-string}> */
+    public static function requestsOfAResubscribe(): iterable
+    {
+        yield 'StreamStats of resumeOffset()' => [StreamStatsRequestV1::class];
+        yield 'Subscribe' => [SubscribeRequestV1::class];
+    }
+
+    /**
+     * @dataProvider requestsOfAResubscribe
+     * @param class-string $staleDuring
+     */
+    public function testStaleChunkDuringResubscribeKeepsResumeOffsetFilter(string $staleDuring): void
     {
         $deliverCallback = null;
         $metadataHandler = null;
@@ -2927,21 +2938,25 @@ class ConsumerTest extends TestCase
             );
         $connection->expects($this->any())->method('sendMessage');
         $connection->expects($this->any())->method('request')
-            ->willReturnCallback(function (object $request) use (&$subscribes, &$deliverCallback): object {
-                if ($request instanceof StreamStatsRequestV1) {
-                    return new StreamStatsResponseV1([
-                        new Statistic('committed_offset', 109),
-                    ]);
-                }
-                if ($request instanceof SubscribeRequestV1) {
-                    $subscribes++;
-                    if ($subscribes === 2 && $deliverCallback !== null) {
-                        // A stale Deliver of the old subscription arrives inside the re-subscribe request().
+            ->willReturnCallback(
+                function (object $request) use (&$subscribes, &$deliverCallback, $staleDuring): object {
+                    if ($request instanceof SubscribeRequestV1) {
+                        $subscribes++;
+                    }
+                    // The first Subscribe is the one of the constructor.
+                    $resubscribing = !$request instanceof SubscribeRequestV1 || $subscribes === 2;
+                    if ($request instanceof $staleDuring && $resubscribing && $deliverCallback !== null) {
+                        // A stale Deliver of the old subscription arrives inside this request().
                         $deliverCallback($this->deliverOf($this->buildChunk(['m105', 'm106', 'm107'], 105)));
                     }
+                    if ($request instanceof StreamStatsRequestV1) {
+                        return new StreamStatsResponseV1([
+                            new Statistic('committed_offset', 109),
+                        ]);
+                    }
+                    return new \stdClass();
                 }
-                return new \stdClass();
-            });
+            );
 
         $consumer = new Consumer($connection, 'test-stream', 1, OffsetSpec::first());
         (new \ReflectionProperty($consumer, 'lastOffset'))->setValue($consumer, 104);
@@ -3075,7 +3090,8 @@ class ConsumerTest extends TestCase
     public function testResubscribeRethrowsNonRetryableErrors(): void
     {
         $handlers = new CapturedClosures();
-        $calls = 0;
+        /** @var CapturedObjects<object> $requests */
+        $requests = new CapturedObjects();
         $connection = $this->createMock(StreamConnection::class);
         $connection->expects($this->any())
             ->method('registerMetadataUpdateHandler')
@@ -3084,9 +3100,9 @@ class ConsumerTest extends TestCase
             });
         $connection->expects($this->any())
             ->method('request')
-            ->willReturnCallback(function () use (&$calls): object {
-                $calls++;
-                if ($calls > 1) {
+            ->willReturnCallback(function (object $request) use ($requests): object {
+                $requests->add($request);
+                if ($requests->count() > 1) {
                     throw new ProtocolException('nope', responseCode: ResponseCodeEnum::ACCESS_REFUSED);
                 }
                 return new \stdClass();
@@ -3097,8 +3113,18 @@ class ConsumerTest extends TestCase
             new MetadataUpdateResponseV1(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, 'test-stream')
         );
 
-        $this->expectException(ProtocolException::class);
-        $consumer->resubscribeIfLost();
+        // Every attempt throws, and the subscription stays lost, so the next call tries again.
+        foreach ([2, 3] as $expectedRequests) {
+            try {
+                $consumer->resubscribeIfLost();
+                self::fail('A non-retryable error must be rethrown');
+            } catch (ProtocolException $exception) {
+                $this->assertSame(ResponseCodeEnum::ACCESS_REFUSED, $exception->getResponseCode());
+            }
+            $this->assertTrue($consumer->isSubscriptionLost());
+            $this->assertSame($expectedRequests, $requests->count());
+            $this->assertInstanceOf(SubscribeRequestV1::class, $requests->at($expectedRequests - 1));
+        }
     }
 
     public function testCloseOnLostSubscriptionSkipsUnsubscribe(): void

@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\Routing\HashRoutingStrategy;
 use CrazyGoat\RabbitStream\Client\Routing\KeyRoutingStrategy;
 use CrazyGoat\RabbitStream\Client\Routing\Murmur3;
+use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Exception\NoRouteForKeyException;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
@@ -50,26 +51,21 @@ class SuperStreamProducerE2ETest extends E2ETestCase
 
         $producer = $this->connection->createSuperStreamProducer($this->superStreamName);
 
+        $keys = [];
+        $expected = [];
         for ($i = 0; $i < 60; $i++) {
+            $keys[] = "key-{$i}";
+            $expected[] = "message-{$i}";
             $producer->send("message-{$i}", "key-{$i}");
         }
         $producer->waitForConfirms(timeout: 5.0);
         $producer->close();
 
-        $totalReceived = 0;
+        $expectedCounts = $this->expectedCountsPerPartition($keys);
+        $allReceived = [];
         foreach ($partitions as $partitionIndex => $partition) {
             $consumer = $this->connection->createConsumer($partition, OffsetSpec::first());
-            $received = [];
-            $deadline = time() + 5;
-            while (time() < $deadline) {
-                $messages = $consumer->read(timeout: 0.5);
-                if ($messages === []) {
-                    break;
-                }
-                foreach ($messages as $msg) {
-                    $received[] = $msg->getBody();
-                }
-            }
+            $received = $this->readBodies($consumer, $expectedCounts[$partitionIndex]);
             $consumer->close();
 
             foreach ($received as $body) {
@@ -84,10 +80,13 @@ class SuperStreamProducerE2ETest extends E2ETestCase
                     "expected partition {$expectedPartitionIndex}"
                 );
             }
-            $totalReceived += count($received);
+            $allReceived = [...$allReceived, ...$received];
         }
 
-        $this->assertSame(60, $totalReceived);
+        // Compare the bodies, not the count: a duplicate must not hide a lost message.
+        sort($expected);
+        sort($allReceived);
+        $this->assertSame($expected, $allReceived);
     }
 
     public function testSendBatchCompressedPublishesCompressedSubBatchesPerPartition(): void
@@ -111,7 +110,9 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         $producer = $this->connection->createSuperStreamProducer($this->superStreamName);
         $pairs = [];
         $expected = [];
+        $keys = [];
         for ($i = 0; $i < 20; $i++) {
+            $keys[] = "key-{$i}";
             $pairs[] = ["compressed-{$i}", "key-{$i}"];
             $expected[] = "compressed-{$i}";
         }
@@ -119,19 +120,11 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         $producer->waitForConfirms(timeout: 5.0);
         $producer->close();
 
+        $expectedCounts = $this->expectedCountsPerPartition($keys);
         $received = [];
-        foreach ($partitions as $partition) {
+        foreach ($partitions as $partitionIndex => $partition) {
             $consumer = $this->connection->createConsumer($partition, OffsetSpec::first());
-            $deadline = time() + 5;
-            while (time() < $deadline) {
-                $messages = $consumer->read(timeout: 0.5);
-                if ($messages === []) {
-                    break;
-                }
-                foreach ($messages as $msg) {
-                    $received[] = $msg->getBody();
-                }
-            }
+            $received = [...$received, ...$this->readBodies($consumer, $expectedCounts[$partitionIndex])];
             $consumer->close();
         }
 
@@ -139,6 +132,7 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         sort($expected);
         $this->assertSame($expected, $received);
     }
+
     public function testKeyRoutingUsesBrokerBindings(): void
     {
         $this->assertNotNull($this->connection);
@@ -164,8 +158,8 @@ class SuperStreamProducerE2ETest extends E2ETestCase
             $partition = $this->superStreamName . '-' . $index;
             $consumer = $this->connection->createConsumer($partition, OffsetSpec::first());
             $received = [];
-            $deadline = time() + 5;
-            while (count($received) < 1 && time() < $deadline) {
+            $deadline = microtime(true) + 5;
+            while (count($received) < 1 && microtime(true) < $deadline) {
                 foreach ($consumer->read(timeout: 0.5) as $msg) {
                     $received[] = $msg->getBody();
                 }
@@ -264,5 +258,45 @@ class SuperStreamProducerE2ETest extends E2ETestCase
         $plain = $this->connection->createProducer($partitions[0], name: $producerName);
         $this->assertSame(4, $plain->querySequence());
         $plain->close();
+    }
+
+    /**
+     * How many of these keys hash routing sends to each of three partitions.
+     *
+     * @param list<string> $keys
+     * @return array{int, int, int}
+     */
+    private function expectedCountsPerPartition(array $keys): array
+    {
+        $counts = [0, 0, 0];
+        foreach ($keys as $key) {
+            $counts[Murmur3::hash32($key, HashRoutingStrategy::SEED) % 3]++;
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Reads until the expected number of messages has arrived and the next poll
+     * is empty, so that surplus messages are still collected. An empty poll before
+     * that means a slow broker, so the loop polls on until the deadline.
+     *
+     * @return list<mixed>
+     */
+    private function readBodies(ConsumerInterface $consumer, int $expected): array
+    {
+        $bodies = [];
+        $deadline = microtime(true) + 5;
+        while (microtime(true) < $deadline) {
+            $messages = $consumer->read(timeout: 0.5);
+            if ($messages === [] && count($bodies) >= $expected) {
+                break;
+            }
+            foreach ($messages as $msg) {
+                $bodies[] = $msg->getBody();
+            }
+        }
+
+        return $bodies;
     }
 }

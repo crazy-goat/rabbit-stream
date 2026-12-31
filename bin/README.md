@@ -112,20 +112,25 @@ fences after the code formatters.
 
 ## check-docs-symbols.php
 
-Checks that the class names and named constructor arguments in the documentation still exist.
+Checks that the classes, constructor calls and method calls in the documentation still exist.
 The default scope is `docs/en`; `docs/archive/` is excluded on purpose (#766) because its
 notes describe past development states, not the current API. An explicit docs-root argument
 is honoured as given. The second argument names the `composer.json` the script reads for the
-`autoload-dev` PSR-4 prefix, so the test namespace and its classes can appear in examples
-without an edit here.
+namespaces: the `autoload` PSR-4 prefix of `src/` and every `autoload-dev` PSR-4 prefix.
 
 The script walks every `*.md` file below the docs root and reports:
 
-- a `CrazyGoat\RabbitStream\...` reference that names no class or namespace in `src/`,
-- a `new ClassName(...)` call that uses a named argument the constructor does not declare,
-- a `new` call whose class is neither imported, fully qualified, nor on the short
-  `$allowedUnqualifiedClasses` list at the top of the script. The fence cannot be checked in
-  that case, so the script asks for a `use` statement or the fully qualified name.
+- a fully qualified project name that is no class or namespace in `src/`,
+- a `new ClassName(...)` call with an unknown named argument, a missing required argument or a
+  constructor that is not public,
+- a method call on a project class that has no such public method,
+- a `new` call whose class is neither imported, fully qualified, declared in the fence, nor on
+  the short `$allowedUnqualifiedClasses` list at the top of the script. A listed name that is
+  the short name of one project class is checked as that class.
+
+A method call is checked only when the fence shows the type of the receiver: `new`, a declared
+return type, a typed parameter or a `catch`. A variable that the fence only assumes is skipped.
+The script header lists all the limits.
 
 Only fenced blocks tagged `php` are parsed; other fences are ignored. A fence that shows
 deliberately illustrative code can opt out by putting `<!-- docs-lint: ignore -->` on the
@@ -138,11 +143,25 @@ only fence contents can be ignored.
 php bin/check-docs-symbols.php                  # docs/en and the repository composer.json
 php bin/check-docs-symbols.php path/to/docs     # another docs root
 php bin/check-docs-symbols.php docs custom.json # another composer file
+php bin/check-docs-symbols.php docs custom.json path/to/root # for the tests: src/ of another root; only classes that
+                                                              # this repository autoloads get call checks
 ```
 
-Exit codes: `0` every class and named argument resolves, `1` an unknown class, unknown named
-argument or unchecked `new`, `2` usage or composer-config error. The check runs inside
-`bin/lint.sh` as the `docs-symbols` step.
+Exit codes: `0` no error found, `1` a documentation error, `2` usage, composer-config or
+unreadable input file. The check runs inside `bin/lint.sh` as the `docs-symbols` step.
+
+## check-api-reference.php
+
+Checks that the pages in `docs/en/api-reference` and their classes agree, in both directions:
+each public method of a mapped class is documented, and each documented method exists. A page
+that is not mapped to a class and is not on the `$nonClassPages` list fails the check.
+
+```bash
+php bin/check-api-reference.php                  # docs/en/api-reference
+php bin/check-api-reference.php path/to/pages    # another directory
+```
+
+Exit codes: `0` no error found, `1` drift, `2` usage or unreadable page.
 
 ## check-docs-frame-keys.php
 

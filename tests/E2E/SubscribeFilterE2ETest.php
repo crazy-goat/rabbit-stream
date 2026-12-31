@@ -88,8 +88,8 @@ class SubscribeFilterE2ETest extends E2ETestCase
         // Message::getBody() is not narrowed to string, so the loop below asserts
         // that every delivered body really is one before matching on its value.
         $received = [];
-        $deadline = time() + 3;
-        while (time() < $deadline) {
+        $deadline = microtime(true) + 3;
+        while (microtime(true) < $deadline) {
             foreach ($consumer->read(timeout: 0.5) as $msg) {
                 $received[] = $msg->getBody();
             }
@@ -128,8 +128,8 @@ class SubscribeFilterE2ETest extends E2ETestCase
         );
 
         $received = [];
-        $deadline = time() + 3;
-        while (count($received) < 3 && time() < $deadline) {
+        $deadline = microtime(true) + 3;
+        while (count($received) < 3 && microtime(true) < $deadline) {
             foreach ($consumer->read(timeout: 0.5) as $msg) {
                 $received[] = $msg->getBody();
             }
