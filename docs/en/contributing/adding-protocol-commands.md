@@ -335,30 +335,16 @@ cd <worktree path printed by the script>
 bin/worktree.sh 9 feat
 ```
 
-## After Merging
+## Before Merging
 
-After your PR is merged to `main`:
+Include the following in the pull request that implements the command:
 
-1. **Close the GitHub issue**:
-   ```bash
-   gh issue close {issue-number}
-   ```
+1. **Update `README.md`**: change `❌` to `✅` in the Protocol Implementation Status table.
+2. **Update `CHANGELOG.md`**: add your change to the `[Unreleased]` section.
+3. **Close the issue from the pull request**: put `Closes #N` in the pull request description so merging closes the issue.
 
-2. **Update `README.md`**:
-   - Change `❌` to `✅` in the Protocol Implementation Status table
-
-3. **Update `CHANGELOG.md`**:
-   - Add your change to the `[Unreleased]` section
-
-4. **Commit directly to `main`**:
-   ```bash
-   git checkout main
-   git pull
-   # Update README and CHANGELOG
-   git add README.md CHANGELOG.md
-   git commit -m "docs: mark {Command} as implemented in README, close issue #{number}"
-   git push
-   ```
+`main` only takes changes through a pull request with a green `ci-ok`; see
+[docs/workflow.md](../../workflow.md) for the full workflow.
 
 ## Protocol Reference
 
