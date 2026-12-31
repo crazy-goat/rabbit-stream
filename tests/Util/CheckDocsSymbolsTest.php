@@ -648,9 +648,9 @@ class CheckDocsSymbolsTest extends TestCase
                 return $this->hidden();
             }
 
-            private function hidden(): null
+            private function hidden(): int
             {
-                return null;
+                return 1;
             }
         };
 
