@@ -973,6 +973,17 @@ Internal. `true` when the latest exception that left a server-push handler is
 public function wasThrownByHandler(Throwable $exception): bool
 ```
 
+### isReplyTimeout()
+
+```php
+public function isReplyTimeout(Throwable $exception): bool
+```
+
+Internal. The consumer re-subscribe uses it to tell a request without a reply from
+a write that could not start.
+
+Not part of the public API; do not call it from application code.
+
 ### registerConnectionLostHandler()
 
 Register a handler called with the reason when the connection can no longer carry frames.

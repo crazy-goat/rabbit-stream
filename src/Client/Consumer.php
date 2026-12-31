@@ -494,6 +494,7 @@ class Consumer implements ConsumerInterface
      * A request without a reply also returns false; a Subscribe that was not answered
      * is removed with an Unsubscribe before the next one. A nested call, made by a
      * handler while this consumer re-subscribes, returns false without a request.
+     * On a closed consumer there is nothing to do: it returns true without a request.
      *
      * @return bool True when the subscription is live again (or was never lost),
      *                            false when the stream is still unavailable, or its
@@ -515,6 +516,10 @@ class Consumer implements ConsumerInterface
      */
     public function resubscribeIfLost(): bool
     {
+        // The subscription id is released and can belong to another consumer.
+        if ($this->closed) {
+            return true;
+        }
         $resubscribed = $this->subscription->resubscribeIfLost(
             $this->hasProcessedMessage,
             $this->lastOffset,
@@ -530,10 +535,15 @@ class Consumer implements ConsumerInterface
                 // Reconnect now, not inside the Subscribe request: the reconnect
                 // would clear the "Subscribe sent" mark of the request it precedes.
                 $this->subscription->reconnectIfLost();
+                // A handler run since the start of this re-subscribe can have closed the consumer.
+                if ($this->closed) {
+                    return;
+                }
                 $this->sendSubscribe($offset, $confirm, $this->subscription->getSubscribeTimeout());
             },
         );
-        if ($resubscribed === null) {
+        // Also when a handler closed the consumer during the re-subscribe: no Credit then.
+        if ($resubscribed === null || $this->closed) {
             return true;
         }
         if (!$resubscribed) {
@@ -541,6 +551,18 @@ class Consumer implements ConsumerInterface
         }
         $this->sendPendingCredits();
         return true;
+    }
+
+    /**
+     * Whether resubscribeIfLost() of this consumer is running now.
+     *
+     * @internal For SuperStreamConsumer; not part of the public API.
+     *
+     * @return bool True while a re-subscribe is in progress.
+     */
+    public function isResubscribing(): bool
+    {
+        return $this->subscription->isResubscribing();
     }
 
     /**
@@ -1345,6 +1367,8 @@ class Consumer implements ConsumerInterface
                 }
             }
         } finally {
+            // Nothing is sent for the released id from here on.
+            $this->subscription->markSubscribeAnswered();
             $this->buffer = [];
             $this->bufferHead = 0;
             $this->unreadCount = 0;

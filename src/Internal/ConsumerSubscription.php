@@ -54,11 +54,13 @@ final class ConsumerSubscription
      * Bounds of the StreamStats and Unsubscribe requests of a re-subscribe (#1256).
      * The wait is what is left of the caller's read, but at least the floor, so
      * that a short read() can still make progress, and at most the maximum. The
-     * floor doubles after a request without a reply, up to the maximum, so a
-     * slow broker is not asked with a too short wait for ever.
+     * floor doubles after a request without a reply, up to 30 s (the default of
+     * StreamConnection::request()), so a slow broker is not asked with a too
+     * short wait for ever.
      */
     private float $minRequestTimeout = 1.0;
     private float $maxRequestTimeout = 5.0;
+    private float $maxRequestFloor = 30.0;
 
     /**
      * Timeout of the Subscribe of a re-subscribe. It does not follow the caller's
@@ -242,9 +244,9 @@ final class ConsumerSubscription
         $remaining = $this->readDeadline === null
             ? $this->maxRequestTimeout
             : $this->readDeadline - microtime(true);
-        $floor = $this->minRequestTimeout * 2 ** $this->requestTimeouts;
+        $floor = min($this->maxRequestFloor, $this->minRequestTimeout * 2 ** $this->requestTimeouts);
 
-        return min($this->maxRequestTimeout, max($floor, $remaining));
+        return max($floor, min($this->maxRequestTimeout, $remaining));
     }
 
     /**
@@ -390,7 +392,12 @@ final class ConsumerSubscription
             $sendSubscribe($resume, $this->streamRecreated, $this->confirmResubscribed(...));
         } catch (TimeoutException $e) {
             // Only a request of this method that got no reply is retried here.
-            if ($this->resubscribeCount !== $resubscribedBefore || $this->connection->wasThrownByHandler($e)) {
+            // A write that could not start is thrown, as is a handler's timeout.
+            if (
+                $this->resubscribeCount !== $resubscribedBefore
+                || !$this->connection->isReplyTimeout($e)
+                || $this->connection->wasThrownByHandler($e)
+            ) {
                 throw $e;
             }
             if ($subscribing) {
@@ -635,7 +642,8 @@ final class ConsumerSubscription
      * probe a stream that is recreated and grows past lastOffset before that
      * read is missed and messages are skipped; no consumer gets an earlier
      * probe of its own. It backs off while the stream is unavailable or its
-     * statistics are not settled; a timeout or an unexpected reply is thrown.
+     * statistics are not settled, or the request gets no reply; an unexpected
+     * reply is thrown.
      *
      * The answers were verified on RabbitMQ 4.4. A broker that does not report
      * `committed_offset` (before RabbitMQ 4.3) leaves the answer inconclusive.

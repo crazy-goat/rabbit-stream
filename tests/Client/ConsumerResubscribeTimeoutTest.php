@@ -6,6 +6,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
+use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
@@ -89,8 +90,10 @@ class ConsumerResubscribeTimeoutTest extends TestCase
         self::assertSame(1.0, $timeout->invoke($subscription));
         $unanswered->setValue($subscription, 1);
         self::assertSame(2.0, $timeout->invoke($subscription));
+        $unanswered->setValue($subscription, 3);
+        self::assertSame(8.0, $timeout->invoke($subscription)); // above the 5 s of a read
         $unanswered->setValue($subscription, 10);
-        self::assertSame(5.0, $timeout->invoke($subscription));
+        self::assertSame(30.0, $timeout->invoke($subscription));
     }
 
     /** @return iterable<string, array{int}> */
@@ -233,6 +236,135 @@ class ConsumerResubscribeTimeoutTest extends TestCase
         self::assertTrue($consumer->resubscribeIfLost());
         self::assertSame(2, $this->sent(KeyEnum::SUBSCRIBE));
         self::assertFalse($consumer->isSubscriptionLost());
+    }
+
+    public function testUnsubscribeWaitGrowsPastTheMaximumOfARead(): void
+    {
+        $consumer = $this->lostConsumer();
+        $this->setWait($consumer, 'maxRequestTimeout', self::WAIT);
+        self::assertFalse($consumer->resubscribeIfLost()); // no Subscribe reply
+        $subscription = $this->subscriptionOf($consumer);
+        $timeout = new ReflectionMethod($subscription, 'requestTimeout');
+        for ($i = 0; $i < 3; $i++) {
+            $this->retryNow($consumer);
+            self::assertFalse($consumer->resubscribeIfLost()); // no Unsubscribe reply
+        }
+
+        self::assertSame(8 * self::WAIT, $timeout->invoke($subscription));
+    }
+
+    public function testRequestThatCannotBeWrittenIsThrownNotRetried(): void
+    {
+        $consumer = $this->lostConsumer();
+        stream_set_blocking($this->client, false);
+        while ((int) @fwrite($this->client, str_repeat("\0", 65536)) > 0) {
+            // Fill the send buffer, so that the Subscribe cannot start.
+        }
+
+        $this->expectException(TimeoutException::class);
+        $this->expectExceptionMessage('Write timeout');
+        $consumer->resubscribeIfLost();
+    }
+
+    public function testAClosedConsumerNeverResubscribes(): void
+    {
+        $consumer = $this->lostConsumer();
+        self::assertFalse($consumer->resubscribeIfLost()); // no Subscribe reply
+        $this->sendUnsubscribeResponse(3);
+        $consumer->close();
+        $this->retryNow($consumer);
+
+        self::assertTrue($consumer->resubscribeIfLost());
+        self::assertSame([], $consumer->read(self::WAIT));
+        self::assertSame(
+            [KeyEnum::SUBSCRIBE, KeyEnum::SUBSCRIBE, KeyEnum::UNSUBSCRIBE],
+            $this->sentSubscriptionFrames()
+        );
+    }
+
+    public function testCloseForgetsTheUnansweredSubscribeAlsoWhenItsUnsubscribeFails(): void
+    {
+        $consumer = $this->lostConsumer();
+        self::assertFalse($consumer->resubscribeIfLost());
+        $this->sendUnsubscribeResponse(3, ResponseCodeEnum::INTERNAL_ERROR->value);
+
+        try {
+            $consumer->close();
+            self::fail('close() reports the rejection');
+        } catch (ProtocolException) {
+        }
+
+        self::assertFalse($this->subscriptionOf($consumer)->isSubscribeOutcomeUnknown());
+    }
+
+    public function testCloseByAHandlerDuringTheStreamStatsWaitSendsNoSubscribe(): void
+    {
+        $this->sendSubscribeResponse(1);
+        $consumer = new Consumer($this->connection, 's', 1, OffsetSpec::first(), creditWindowBytes: 0);
+        $this->sendChunk(1, 0);
+        self::assertCount(1, $consumer->read(1.0));
+        $this->sendMetadataUpdate('s');
+        $this->sendStreamStats(2); // the recreate probe
+        $this->connection->readLoop(maxFrames: 1, timeout: 1);
+        $this->closeFromAHandler($consumer);
+        $this->sendStreamStats(3); // the resume offset
+
+        self::assertTrue($consumer->resubscribeIfLost());
+        self::assertSame([KeyEnum::SUBSCRIBE], $this->sentSubscriptionFrames());
+    }
+
+    public function testCloseByAHandlerDuringTheUnsubscribeWaitSendsNoSubscribe(): void
+    {
+        $consumer = $this->lostConsumer();
+        self::assertFalse($consumer->resubscribeIfLost()); // no Subscribe reply
+        $this->closeFromAHandler($consumer);
+        $this->sendUnsubscribeResponse(3); // of the re-subscribe
+        $this->sendUnsubscribeResponse(4, ResponseCodeEnum::SUBSCRIPTION_ID_NOT_EXIST->value); // of close()
+        $this->retryNow($consumer);
+
+        self::assertTrue($consumer->resubscribeIfLost());
+        self::assertSame(
+            [KeyEnum::SUBSCRIBE, KeyEnum::SUBSCRIBE, KeyEnum::UNSUBSCRIBE, KeyEnum::UNSUBSCRIBE],
+            $this->sentSubscriptionFrames()
+        );
+    }
+
+    public function testNestedSuperStreamReadDuringAResubscribeDoesNotReadTheReply(): void
+    {
+        $consumer = $this->lostConsumer();
+        $superStream = new SuperStreamConsumer(
+            ['s'],
+            ['s' => $consumer],
+            fn(float $timeout): int => $this->connection->readLoop(maxFrames: 1, timeout: $timeout),
+        );
+        $nested = null;
+        $this->connection->registerConsumerUpdateHandler(
+            9,
+            static function () use ($superStream, &$nested): ?OffsetSpec {
+                $nested = [$superStream->read(1.0), $superStream->readOne(1.0)];
+
+                return null;
+            }
+        );
+        $this->sendConsumerUpdate(9);
+        $this->sendSubscribeResponse(2);
+
+        $start = microtime(true);
+        self::assertTrue($consumer->resubscribeIfLost());
+
+        self::assertLessThan(0.9, microtime(true) - $start);
+        self::assertSame([[], null], $nested);
+        self::assertFalse($consumer->isSubscriptionLost());
+    }
+
+    private function closeFromAHandler(Consumer $consumer): void
+    {
+        $this->connection->registerConsumerUpdateHandler(9, static function () use ($consumer): ?OffsetSpec {
+            $consumer->close();
+
+            return null;
+        });
+        $this->sendConsumerUpdate(9);
     }
 
     private function lostConsumer(): Consumer

@@ -590,6 +590,19 @@ Not part of the public API; do not call it from application code.
 
 ---
 
+### isResubscribing()
+
+```php
+public function isResubscribing(): bool
+```
+
+Internal. `SuperStreamConsumer` uses it to not read frames while a partition
+re-subscribes.
+
+Not part of the public API; do not call it from application code.
+
+---
+
 ### setReadDeadline()
 
 ```php
@@ -697,7 +710,8 @@ only `STREAM_NOT_EXIST` proves a recreate there.
 
 A request without a reply is retried, not thrown. Without a read around it, the
 call waits up to 5 s for `StreamStats` or `Unsubscribe` and 10 s for `Subscribe`
-(up to 30 s after unanswered ones). After a `Subscribe` without a reply, or a
+(each up to 30 s after unanswered ones). A closed consumer returns `true` without
+a request. After a `Subscribe` without a reply, or a
 handler exception during that wait, the next attempt first sends `Unsubscribe`,
 because the broker may have created the subscription. A nested call from a
 handler that runs during a re-subscribe of this consumer returns `false` without

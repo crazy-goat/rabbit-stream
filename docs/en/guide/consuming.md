@@ -804,15 +804,21 @@ to 1 s back-off, and the call ends at its timeout.
   `Subscribe`, and accepts "subscription does not exist" as the answer. It does
   the same when a handler throws while the reply is waited for; that exception
   reaches the caller. `close()` also sends this `Unsubscribe`.
-- A `read()` of the same consumer from a handler that runs during its
-  re-subscribe returns at once, without a request.
+- A `read()` of the same consumer, or of the `SuperStreamConsumer` it belongs
+  to, from a handler that runs during its re-subscribe returns at once, without
+  a request. So a handler must not loop on `read()`/`readOne()` of that consumer
+  until a message arrives: the loop never ends.
+- A request that cannot be written within the socket timeout is not retried:
+  `TimeoutException` is thrown.
+- `close()` from a handler during a re-subscribe ends it: no `Subscribe` is sent
+  after it, and a closed consumer never re-subscribes.
 
 A call can still run past its `$timeout` while it waits for one reply:
 
 | Request | Longest wait for the reply |
 |---|---|
 | `StreamStats` probe in the `MetadataUpdate` dispatch | 5 s |
-| `StreamStats` and `Unsubscribe` of a re-subscribe | the rest of `$timeout`, at least 1 s and at most 5 s; the 1 s doubles after each unanswered request, up to 5 s |
+| `StreamStats` and `Unsubscribe` of a re-subscribe | the rest of `$timeout`, at least 1 s and at most 5 s; the 1 s doubles after each unanswered request, up to 30 s, and then also exceeds the 5 s |
 | `Subscribe` of a re-subscribe | 10 s; it doubles after each unanswered `Subscribe`, up to 30 s |
 
 The `Subscribe` wait does not follow `$timeout`, because a `Subscribe` that is
