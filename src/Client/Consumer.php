@@ -824,11 +824,13 @@ class Consumer implements ConsumerInterface
      *                            does not poll the socket.
      * @return Message[] Every buffered unread message, oldest first; an empty array
      *                            when none arrived within $timeout.
-     * @throws ProtocolException If a re-subscribe fails with a non-retryable broker error, the broker
-     *                             rejected a credit grant, the offset query of a single-active-consumer
-     *                             handover fails, or a server-push frame has an unexpected version.
-     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe or the
-     *                             QueryOffset reply of a handover has the wrong type.
+     * @throws ProtocolException If a re-subscribe or an automatic reconnect fails with a
+     *                             non-retryable broker error, the broker rejected a credit grant, the
+     *                             offset query of a single-active-consumer handover fails, or a
+     *                             server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe, the
+     *                             QueryOffset reply of a handover or a reply of an automatic reconnect
+     *                             has the wrong type.
      * @throws ConnectionException If the socket is not connected, or a read or write fails.
      * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
      * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
@@ -1005,11 +1007,13 @@ class Consumer implements ConsumerInterface
      *                            buffered — it does not poll the socket.
      * @return Message|null The oldest unread message, or null when none arrived
      *                            within $timeout.
-     * @throws ProtocolException If a re-subscribe fails with a non-retryable broker error, the broker
-     *                             rejected a credit grant, the offset query of a single-active-consumer
-     *                             handover fails, or a server-push frame has an unexpected version.
-     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe or the
-     *                             QueryOffset reply of a handover has the wrong type.
+     * @throws ProtocolException If a re-subscribe or an automatic reconnect fails with a
+     *                             non-retryable broker error, the broker rejected a credit grant, the
+     *                             offset query of a single-active-consumer handover fails, or a
+     *                             server-push frame has an unexpected version.
+     * @throws UnexpectedResponseException If the StreamStats reply of a re-subscribe, the
+     *                             QueryOffset reply of a handover or a reply of an automatic reconnect
+     *                             has the wrong type.
      * @throws ConnectionException If the socket is not connected, or a read or write fails.
      * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
      * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
@@ -1132,7 +1136,10 @@ class Consumer implements ConsumerInterface
      * attempting the store and the Unsubscribe and reporting their failure. The
      * subscription id is released in every case.
      *
-     * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK response code.
+     * @throws ProtocolException If the broker rejects the Unsubscribe with a non-OK response code, or
+     *                             a ConsumerUpdate handler of a sibling consumer, run while close()
+     *                             waits for the reply, fails with it.
+     * @throws UnexpectedResponseException If such a sibling handler gets a reply of the wrong type.
      * @throws ConnectionException If the socket is not connected or the exchange fails.
      * @throws DeserializationException If the Unsubscribe response frame cannot be deserialized.
      * @throws TimeoutException If a write does not start in time, or the Unsubscribe response does

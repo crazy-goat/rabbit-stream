@@ -203,8 +203,8 @@ public function read(float $timeout = 5.0): array
 
 #### Exceptions
 
-- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
-- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response
+- `ProtocolException` - If re-establishing a lost subscription or an automatic reconnect fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
+- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response, or an automatic reconnect gets a reply of the wrong type
 - `ConnectionException` - If the socket is not connected, or a read or write fails while the consumer sends one of these frames:
   - credit
   - auto-commit `StoreOffset`
@@ -263,8 +263,8 @@ public function readOne(float $timeout = 5.0): ?Message
 
 #### Exceptions
 
-- `ProtocolException` - If re-establishing a lost subscription fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
-- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response
+- `ProtocolException` - If re-establishing a lost subscription or an automatic reconnect fails with a non-retryable broker error, if the broker rejected a credit grant that the consumer sent earlier, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version. The handler runs inside the read loop, so its exception reaches this call.
+- `UnexpectedResponseException` - If the StreamStats reply used while re-subscribing is not a StreamStats response, or the `queryOffset()` reply of a single-active-consumer handler is not a QueryOffset response, or an automatic reconnect gets a reply of the wrong type
 - `ConnectionException` - If the socket is not connected, or a read or write fails while the consumer sends one of these frames:
   - credit
   - auto-commit `StoreOffset`
@@ -345,7 +345,7 @@ public function drain(): array
 - Does not read frames from the socket (no `readLoop()` call)
 - Can write withheld credit and auto-commit `StoreOffset` frames, so it can raise `ConnectionException` or `TimeoutException`
 - Mirrors the tail of `read()` exactly
-- Used internally by `SuperStreamConsumer::read()` to collect each partition's buffered messages after one shared bounded read pass
+- Used internally by `SuperStreamConsumer::read()` to collect each partition's buffered messages after one shared wait
 
 ---
 
@@ -682,7 +682,8 @@ None
 
 #### Exceptions
 
-- `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code
+- `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code, or a `ConsumerUpdate` handler of a sibling consumer, run while `close()` waits for the reply, fails with it
+- `UnexpectedResponseException` - If such a sibling handler gets a reply of the wrong type
 - `ConnectionException` - If the socket is not connected or the exchange fails
 - `DeserializationException` - If the Unsubscribe response frame cannot be deserialized
 - `TimeoutException` - If a write does not start within the socket timeout, or the Unsubscribe response does not arrive in time

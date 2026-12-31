@@ -154,11 +154,12 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param float $timeout Seconds to wait for at least one buffered message.
      * @return Message[] Messages from all partitions, oldest first within each partition.
-     * @throws ProtocolException If a partition refresh or re-subscribe fails with a non-retryable
-     *                             broker error, the offset query of a single-active-consumer handover
+     * @throws ProtocolException If a partition refresh, re-subscribe or automatic reconnect fails
+     *                             with a non-retryable broker error,
+     *                             the offset query of a single-active-consumer handover
      *                             fails, or a server-push frame has an unexpected version.
-     * @throws UnexpectedResponseException If a Partitions, StreamStats or QueryOffset reply has the
-     *                             wrong type.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats, QueryOffset or automatic
+     *                             reconnect reply has the wrong type.
      * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
      *                             finds no free subscription id.
      * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
@@ -185,12 +186,13 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      *
      * @param float $timeout Seconds to wait for a message before giving up.
      * @return Message|null The next message, or null when none arrives in time.
-     * @throws ProtocolException If a partition refresh or re-subscribe fails with a non-retryable
-     *                             broker error, the offset query of a single-active-consumer handover
+     * @throws ProtocolException If a partition refresh, re-subscribe or automatic reconnect fails
+     *                             with a non-retryable broker error,
+     *                             the offset query of a single-active-consumer handover
      *                             fails, the broker rejected a credit grant of the partition read from,
      *                             or a server-push frame has an unexpected version.
-     * @throws UnexpectedResponseException If a Partitions, StreamStats or QueryOffset reply has the
-     *                             wrong type.
+     * @throws UnexpectedResponseException If a Partitions, StreamStats, QueryOffset or automatic
+     *                             reconnect reply has the wrong type.
      * @throws ConnectionException If the socket is not connected, a read or write fails, or a refresh
      *                             finds no free subscription id.
      * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.

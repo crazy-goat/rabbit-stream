@@ -254,6 +254,7 @@ class ContractDocblockTest extends TestCase
             'DeserializationException',
             'TimeoutException',
             'InvalidArgumentException',
+            'UnexpectedResponseException',
         ],
         'ConsumerInterface::isActive' => [],
         'ConsumerInterface::onConsumerUpdate' => [],

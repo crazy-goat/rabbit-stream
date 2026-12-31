@@ -125,8 +125,8 @@ public function read(float $timeout = 5.0): array
 
 #### Exceptions
 
-- `ProtocolException` - If a partition refresh or a re-subscribe fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version
-- `UnexpectedResponseException` - If a Partitions, StreamStats or QueryOffset reply has the wrong type
+- `ProtocolException` - If a partition refresh, a re-subscribe or an automatic reconnect fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version
+- `UnexpectedResponseException` - If a Partitions, StreamStats, QueryOffset or automatic reconnect reply has the wrong type
 - `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
 - `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time
@@ -172,8 +172,8 @@ public function readOne(float $timeout = 5.0): ?Message
 
 #### Exceptions
 
-- `ProtocolException` - If a partition refresh or a re-subscribe fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, if the broker rejected a credit grant of the partition that is read from, or if a server-push frame has an unexpected version
-- `UnexpectedResponseException` - If a Partitions, StreamStats or QueryOffset reply has the wrong type
+- `ProtocolException` - If a partition refresh, a re-subscribe or an automatic reconnect fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, if the broker rejected a credit grant of the partition that is read from, or if a server-push frame has an unexpected version
+- `UnexpectedResponseException` - If a Partitions, StreamStats, QueryOffset or automatic reconnect reply has the wrong type
 - `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
 - `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time
