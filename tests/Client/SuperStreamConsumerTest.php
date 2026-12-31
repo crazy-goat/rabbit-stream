@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CrazyGoat\RabbitStream\Tests\Client;
 
+use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
@@ -65,6 +66,31 @@ class SuperStreamConsumerTest extends TestCase
         $this->assertSame(1, $readLoopCallCount);
         $this->assertSame(3.5, $capturedTimeout);
         $this->assertCount(1, $messages);
+    }
+
+    public function testReadDoesNotWaitWhenAResubscribeBufferedMessages(): void
+    {
+        $buffered = false;
+        $consumer = $this->createMock(Consumer::class);
+        $consumer->method('resubscribeIfLost')->willReturnCallback(function () use (&$buffered): bool {
+            $buffered = true;
+
+            return true;
+        });
+        $consumer->method('hasUnread')->willReturnCallback(function () use (&$buffered): bool {
+            return $buffered;
+        });
+        $consumer->method('drain')->willReturn([]);
+        $readLoops = 0;
+        $superStream = new SuperStreamConsumer(['p0'], ['p0' => $consumer], function () use (&$readLoops): int {
+            $readLoops++;
+
+            return 0;
+        });
+
+        $superStream->read(5.0);
+
+        self::assertSame(0, $readLoops);
     }
 
     public function testReadOneRoundRobinsFairlyAcrossPartitions(): void

@@ -174,11 +174,15 @@ final class ConsumerSubscription
      *
      * @param bool $hasProcessedMessage Whether the consumer already read a message.
      * @param int $lastOffset Offset of the last processed message.
-     * @param callable(OffsetSpec, bool): void $sendSubscribe Sends the Subscribe frame
-     *        for the resume offset (Consumer::sendSubscribe()). The flag is true when
-     *        the stream was recreated: the caller must first forget its old position.
+     * @param callable(OffsetSpec, bool, \Closure(): void): void $sendSubscribe Sends the
+     *        Subscribe frame for the resume offset (Consumer::sendSubscribe()). The flag
+     *        is true when the stream was recreated: the caller must first forget its old
+     *        position. It must call the closure once, when the broker's acceptance is
+     *        read: from then on the subscription is live, and a later MetadataUpdate
+     *        loses it again, also before $sendSubscribe returns (#1270).
      * @return bool|null Null when the subscription was never lost, true when it
-     *                   is live again, false when the stream is still
+     *                   is live again, false when it was lost again while the
+     *                   Subscribe was waited for, the stream is still
      *                   missing/unavailable, or its statistics are not settled
      *                   after a leader election, and the next attempt is scheduled
      *                   (back-off).
@@ -203,14 +207,20 @@ final class ConsumerSubscription
             return false;
         }
 
+        $resubscribedBefore = $this->resubscribeCount;
         try {
             $resume = $this->resumeOffset($hasProcessedMessage, $lastOffset);
             if (!$resume instanceof OffsetSpec) {
                 $this->scheduleRetry();
                 return false;
             }
-            $sendSubscribe($resume, $this->streamRecreated);
+            $this->subscribeAt($resume, $sendSubscribe);
         } catch (ProtocolException $e) {
+            // Once the Subscribe is accepted, the error comes from a later frame
+            // and says nothing about this subscription.
+            if ($this->resubscribeCount !== $resubscribedBefore) {
+                throw $e;
+            }
             $retryable = in_array(
                 $e->getResponseCode(),
                 [ResponseCodeEnum::STREAM_NOT_EXIST, ResponseCodeEnum::STREAM_NOT_AVAILABLE],
@@ -228,12 +238,39 @@ final class ConsumerSubscription
             return false;
         }
 
+        return !$this->subscriptionLost;
+    }
+
+    /**
+     * A method of its own, so PHPStan knows that the call can change the lost flag.
+     *
+     * @param callable(OffsetSpec, bool, \Closure(): void): void $sendSubscribe
+     */
+    private function subscribeAt(OffsetSpec $resume, callable $sendSubscribe): void
+    {
+        $sendSubscribe($resume, $this->streamRecreated, $this->confirmResubscribed(...));
+    }
+
+    /**
+     * The broker accepted the first Subscribe: a loss reported before its reply
+     * was read is about an earlier subscription.
+     */
+    public function confirmSubscribed(): void
+    {
+        $this->subscriptionLost = false;
+    }
+
+    /**
+     * The broker accepted the re-subscribe. Runs while the reply is read, before
+     * any later frame, so it must not do I/O.
+     */
+    private function confirmResubscribed(): void
+    {
         $this->subscriptionLost = false;
         // The position now refers to the stream that answered the Subscribe;
         // a later loss is judged on its own evidence.
         $this->streamRecreated = false;
         $this->resubscribeCount++;
-        return true;
     }
 
     private function scheduleRetry(): void
