@@ -124,6 +124,10 @@ public function read(float $timeout = 5.0): array
 
 `Message[]` - messages from every partition that had data, in no particular cross-partition order. Use `Message::getStream()` to tell which partition each one came from.
 
+#### Exceptions
+
+- `ProtocolException` - If the broker rejected a credit grant of a partition (see [Credit errors](#credit-errors)), among other broker errors
+
 #### Example
 
 ```php
@@ -138,6 +142,7 @@ foreach ($consumer->read(timeout: 5.0) as $message) {
 - If any partition already has buffered messages, this call does not read frames from the socket. It drains every partition's buffer. The drain can write withheld credit and auto-commit `StoreOffset` frames.
 - Otherwise it performs exactly one bounded read-loop pass, then drains whatever arrived
 - May return an empty array if the timeout expires with no messages anywhere
+- A due credit error can be thrown before any frame is read, see [Credit errors](#credit-errors)
 
 ---
 
@@ -160,6 +165,10 @@ public function readOne(float $timeout = 5.0): ?Message
 
 `?Message` - a single message, or `null` if nothing arrived within the timeout
 
+#### Exceptions
+
+- `ProtocolException` - If the broker rejected a credit grant of a partition (see [Credit errors](#credit-errors)), among other broker errors
+
 #### Example
 
 ```php
@@ -173,6 +182,37 @@ while (($message = $consumer->readOne(timeout: 1.0)) !== null) {
 
 - Fair rotation: each call that finds buffered data starts scanning just past the partition it returned from last time, not always from the first partition — so one high-traffic partition can't starve the others
 - Performs connection I/O only when no partition has anything buffered, same as `read()`
+- A due credit error can be thrown before any frame is read, see [Credit errors](#credit-errors)
+
+---
+
+## Credit errors
+
+When the broker rejects a credit grant of one partition, that partition gets no
+more chunks. `read()` and `readOne()` report this with a `ProtocolException`.
+Its message names the partition, `getResponseCode()` is the code of the broker,
+and `getPrevious()` is the exception of the partition consumer.
+
+No message is lost. The order is:
+
+- The buffered messages of the failing partition are returned before the error.
+- `read()` returns everything that is buffered, on all partitions, and the next
+  call throws.
+- `readOne()` keeps its rotation. The failing partition throws in its turn, so
+  each other partition with a buffered message returns one between two throws.
+
+The error stays, as on a plain `Consumer`, and it is thrown again. The other
+partitions still deliver: the call after a throw returns their messages, and it
+waits up to `$timeout` for them. It throws again only when there is no message
+(`read()`), or when the rotation reaches the failing partition (`readOne()`).
+This wait also happens when every partition has failed. It keeps the client
+reading heartbeats and a `MetadataUpdate`, which can clear the error.
+
+To recover, call `close()` and create a new super stream consumer. Resume each
+partition from its stored offset. A `MetadataUpdate` for the partition stream or
+a reconnect also clears the error, because the partition then subscribes again.
+If several partitions fail, `read()` names the first one until its error is
+cleared, and `readOne()` names them in turn.
 
 ---
 
