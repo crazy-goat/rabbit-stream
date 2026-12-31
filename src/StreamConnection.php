@@ -28,9 +28,12 @@ use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
+use Error;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Throwable;
+use TypeError;
+use ValueError;
 
 class StreamConnection
 {
@@ -1351,18 +1354,21 @@ class StreamConnection
             }
 
             $data = $sent === 0 ? $frame : substr($frame, $sent);
-            if (!$this->polling instanceof PollingSocket) {
+            $polling = $this->polling;
+            try {
                 // select() said writable, so on a non-blocking stream fwrite() will
                 // accept at least one byte and never block.
-                $written = @fwrite($stream, $data);
-            } else {
-                $written = $this->polling->write($stream, $data, max(0.0, $deadline - microtime(true)));
+                $written = $polling instanceof PollingSocket
+                    ? $polling->write($stream, $data, max(0.0, $deadline - microtime(true)))
+                    : @fwrite($stream, $data);
+            } catch (TypeError $error) {
+                throw $this->closedDuringCall($stream, $error);
+            }
+            if ($polling instanceof PollingSocket) {
                 if ($written === 0) {
                     // Nothing was accepted. A TLS stream may keep an encrypted record of
                     // these bytes, so only the same bytes may follow on this connection.
                     $tlsRecordPending = $this->tls instanceof TlsConfig;
-                    // A signal handler can close the connection during the sleep.
-                    $this->requireStream();
                     continue;
                 }
                 if ($sent === 0 && $written !== false && $readyDeadline !== null) {
@@ -1576,7 +1582,41 @@ class StreamConnection
      */
     private function wait($stream, bool $forWrite, float $timeout): int|false
     {
-        if (!$this->polling instanceof PollingSocket) {
+        try {
+            $ready = $this->waitOnce($stream, $forWrite, $timeout);
+        } catch (TypeError | ValueError $error) {
+            throw $this->closedDuringCall($stream, $error);
+        }
+        if (!is_resource($stream)) {
+            $this->requireStream();
+        }
+
+        return $ready;
+    }
+
+    /**
+     * A signal handler can close the connection at any point of a wait, read or write.
+     * PHP then reports the closed stream as a TypeError or ValueError.
+     *
+     * @param resource $stream
+     * @throws ConnectionException If the connection is closed
+     */
+    private function closedDuringCall($stream, Error $error): Error
+    {
+        if (!is_resource($stream)) {
+            $this->requireStream();
+        }
+
+        return $error;
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private function waitOnce($stream, bool $forWrite, float $timeout): int|false
+    {
+        $polling = $this->polling;
+        if (!$polling instanceof PollingSocket) {
             $read = $forWrite ? null : [$stream];
             $write = $forWrite ? [$stream] : null;
             $except = null;
@@ -1603,7 +1643,8 @@ class StreamConnection
                 return $ready;
             }
 
-            $this->polling = new PollingSocket($this->tls instanceof TlsConfig);
+            $polling = new PollingSocket($this->tls instanceof TlsConfig);
+            $this->polling = $polling;
             $this->logger->notice(
                 'The socket descriptor is at or above FD_SETSIZE; polling the socket instead of stream_select()'
             );
@@ -1615,13 +1656,7 @@ class StreamConnection
 
         $stopCount = $this->stopCount;
 
-        $ready = $this->polling->waitReadable($stream, $timeout, fn(): bool => $this->stopCount !== $stopCount);
-        // A signal handler closed the connection during the wait.
-        if (!is_resource($stream)) {
-            $this->requireStream();
-        }
-
-        return $ready;
+        return $polling->waitReadable($stream, $timeout, fn(): bool => $this->stopCount !== $stopCount);
     }
 
     private function readResponse(float $timeout, ?int $expectedCorrelationId): object
@@ -2434,10 +2469,13 @@ class StreamConnection
             // incomplete), so an empty read here is retried until the deadline
             // rather than treated as EOF.
             $warnings = [];
-            if ($this->polling instanceof PollingSocket) {
-                $chunk = $this->polling->read($stream, $remaining, $warnings);
-            } else {
-                $chunk = StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
+            $polling = $this->polling;
+            try {
+                $chunk = $polling instanceof PollingSocket
+                    ? $polling->read($stream, $remaining, $warnings)
+                    : StreamTransport::readChunk($stream, $remaining, $warnings, $this->tls instanceof TlsConfig);
+            } catch (TypeError $error) {
+                throw $this->closedDuringCall($stream, $error);
             }
 
             if ($chunk === false || $chunk === '') {

@@ -53,8 +53,7 @@ final class PollingSocket
         $deadline = microtime(true) + $timeout;
 
         while (true) {
-            // A closed stream ends the wait, and StreamConnection then reports that it is not
-            // connected. In the select path a close() from a signal handler gives a ValueError.
+            // A closed stream ends the wait, and StreamConnection then reports that it is not connected.
             if ($this->ready || !is_resource($stream) || $this->attemptRead($stream)) {
                 return 1;
             }
