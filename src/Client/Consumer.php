@@ -1418,11 +1418,6 @@ class Consumer implements ConsumerInterface
     }
 
     /**
-     * Grant back credit (chunk units) that was previously withheld, as far as
-     * buffer headroom (message units, checked as a threshold — see class docblock)
-     * and the adaptive creditTarget cap on outstanding (in-flight) credit allow.
-     */
-    /**
      * The stored credit rejection, null when there is none.
      *
      * @internal For SuperStreamConsumer; not part of the public API.
@@ -1441,6 +1436,11 @@ class Consumer implements ConsumerInterface
         }
     }
 
+    /**
+     * Grant back credit (chunk units) that was previously withheld, as far as
+     * buffer headroom (message units, checked as a threshold — see class docblock)
+     * and the adaptive creditTarget cap on outstanding (in-flight) credit allow.
+     */
     private function sendPendingCredits(): void
     {
         // The broker answers a Credit for an inactive single-active-consumer
