@@ -1361,6 +1361,8 @@ class StreamConnection
                     // Nothing was accepted. A TLS stream may keep an encrypted record of
                     // these bytes, so only the same bytes may follow on this connection.
                     $tlsRecordPending = $this->tls instanceof TlsConfig;
+                    // A signal handler can close the connection during the sleep.
+                    $this->requireStream();
                     continue;
                 }
                 if ($sent === 0 && $written !== false && $readyDeadline !== null) {

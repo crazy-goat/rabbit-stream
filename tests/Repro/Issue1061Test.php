@@ -171,6 +171,24 @@ final class Issue1061Test extends TestCase
         );
     }
 
+    public function testCloseFromASignalHandlerDuringAWriteReportsNotConnected(): void
+    {
+        [$connection] = $this->pollingConnection();
+
+        $this->expectException(ConnectionException::class);
+        $this->expectExceptionMessage('socket is not connected');
+
+        $this->withSignalDuring(
+            static function () use ($connection): void {
+                $connection->close();
+            },
+            static function () use ($connection): void {
+                // More than the socket buffers hold, and the peer does not read.
+                $connection->sendFrame(str_repeat('a', 16 * 1024 * 1024));
+            }
+        );
+    }
+
     public function testReconnectAfterATransportFailureDropsThePollingState(): void
     {
         $server = stream_socket_server('tcp://127.0.0.1:0');

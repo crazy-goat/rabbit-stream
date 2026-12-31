@@ -94,23 +94,23 @@ final class PollingSocketTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, bool, int|false}>
+     * @return array<string, array{string, int|false}>
      */
     public static function emptyWrites(): array
     {
         return [
-            'full buffer' => [FakeSocket::STALLED, true, 0],
-            'TLS error with a warning' => [FakeSocket::WRITE_WARNING, true, false],
-            'end of the stream' => [FakeSocket::WRITE_EOF, true, false],
+            'full buffer' => [FakeSocket::STALLED, 0],
+            'TLS error with a warning' => [FakeSocket::WRITE_WARNING, false],
+            'end of the stream' => [FakeSocket::WRITE_EOF, false],
         ];
     }
 
     #[DataProvider('emptyWrites')]
-    public function testAWriteThatAcceptsNothing(string $mode, bool $tls, int|false $expected): void
+    public function testAWriteThatAcceptsNothing(string $mode, int|false $expected): void
     {
         $stream = FakeSocket::open($mode);
 
-        self::assertSame($expected, (new PollingSocket($tls))->write($stream, 'a', 0.0));
+        self::assertSame($expected, (new PollingSocket(true))->write($stream, 'a', 0.0));
         fclose($stream);
     }
 
