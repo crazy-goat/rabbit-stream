@@ -26,13 +26,41 @@ class ConnectionNameE2ETest extends E2ETestCase
         );
 
         try {
-            $this->assertTrue($this->managementApiSeesConnectionName($name));
+            $this->assertNotNull($this->findClientProperties($name));
         } finally {
             $connection->close();
         }
     }
 
-    private function managementApiSeesConnectionName(string $name): bool
+    public function testBrokerStoresTheClientPropertiesOfTheConnection(): void
+    {
+        // The unique connection name picks out this test's own connection (#1012).
+        $name = 'rabbit-stream-e2e-' . uniqid('', true);
+        $connection = Connection::create(
+            host: self::$host,
+            port: self::$port,
+            connectionName: $name,
+        );
+
+        try {
+            $properties = $this->findClientProperties($name);
+            $this->assertNotNull($properties, 'Could not find the connection in the management API');
+            $this->assertSame('rabbit-stream', $properties['product'] ?? null);
+            $version = $properties['version'] ?? null;
+            $this->assertIsString($version);
+            $this->assertNotSame('', $version);
+            $this->assertSame('PHP ' . PHP_VERSION, $properties['platform'] ?? null);
+        } finally {
+            $connection->close();
+        }
+    }
+
+    /**
+     * Polls the management API for the connection with this `connection_name`.
+     *
+     * @return array<mixed>|null its client properties, or null when it did not appear in time
+     */
+    private function findClientProperties(string $name): ?array
     {
         $url = sprintf('http://%s:%d/api/connections', self::$host, self::$managementPort);
         $deadline = time() + 10;
@@ -52,7 +80,7 @@ class ConnectionNameE2ETest extends E2ETestCase
                             is_array($clientProperties)
                             && ($clientProperties['connection_name'] ?? null) === $name
                         ) {
-                            return true;
+                            return $clientProperties;
                         }
                     }
                 }
@@ -60,7 +88,7 @@ class ConnectionNameE2ETest extends E2ETestCase
             sleep(1);
         }
 
-        return false;
+        return null;
     }
 
     private function curlGet(string $url): ?string
