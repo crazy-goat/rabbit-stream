@@ -8,6 +8,8 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\LengthException;
 use CrazyGoat\RabbitStream\Exception\RabbitStreamExceptionInterface;
 use FilesystemIterator;
+use InvalidArgumentException as NativeInvalidArgumentException;
+use LengthException as NativeLengthException;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -99,8 +101,8 @@ class ExceptionHierarchyTest extends TestCase
     public static function nativeShadowingExceptions(): array
     {
         return [
-            'InvalidArgumentException' => [InvalidArgumentException::class, \InvalidArgumentException::class],
-            'LengthException' => [LengthException::class, \LengthException::class],
+            'InvalidArgumentException' => [InvalidArgumentException::class, NativeInvalidArgumentException::class],
+            'LengthException' => [LengthException::class, NativeLengthException::class],
         ];
     }
 

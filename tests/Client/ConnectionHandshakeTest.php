@@ -34,6 +34,7 @@ use CrazyGoat\RabbitStream\Serializer\BinarySerializerInterface;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\KeyValue;
+use InvalidArgumentException as NativeInvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use ReflectionMethod;
@@ -687,7 +688,7 @@ class ConnectionHandshakeTest extends TestCase
                 return $streamConnection->readMessage();
             });
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxDeliverFrameSize must not be negative');
 
         Connection::create(maxDeliverFrameSize: -1, streamConnection: $streamConnection);
@@ -764,7 +765,7 @@ class ConnectionHandshakeTest extends TestCase
             $this->fail('Expected Connection::create() to reject ' . $argument);
         } catch (RabbitStreamExceptionInterface $e) {
             $this->assertInstanceOf(InvalidArgumentException::class, $e);
-            $this->assertInstanceOf(\InvalidArgumentException::class, $e);
+            $this->assertInstanceOf(NativeInvalidArgumentException::class, $e);
             $this->assertSame($expectedMessage, $e->getMessage());
         }
     }

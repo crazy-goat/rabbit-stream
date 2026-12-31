@@ -34,6 +34,7 @@ use CrazyGoat\RabbitStream\Tests\Support\CapturedClosures;
 use CrazyGoat\RabbitStream\Tests\Support\CapturedObjects;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
+use InvalidArgumentException as NativeInvalidArgumentException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
@@ -1366,7 +1367,7 @@ class ConsumerTest extends TestCase
         $connection->expects($this->any())->method('sendMessage');
         $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxBufferSize must be greater than 0');
 
         new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: 0);
@@ -1379,7 +1380,7 @@ class ConsumerTest extends TestCase
         $connection->expects($this->any())->method('sendMessage');
         $connection->expects($this->any())->method('readMessage')->willReturn(new stdClass());
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxBufferSize must be greater than 0');
 
         new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), maxBufferSize: -1);

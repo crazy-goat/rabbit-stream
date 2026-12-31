@@ -36,6 +36,7 @@ use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\PublishedMessage;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
+use InvalidArgumentException as NativeInvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -453,7 +454,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Max frame size must be >= 0');
 
         $connection->setMaxFrameSize(-1);
@@ -555,7 +556,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Max deliver frame size must be >= 0');
 
         $connection->setMaxDeliverFrameSize(-1);
@@ -663,7 +664,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Outgoing max frame size must be >= 0');
 
         $connection->setOutgoingMaxFrameSize(-1);
@@ -682,7 +683,7 @@ class StreamConnectionTest extends TestCase
     {
         $connection = new StreamConnection('127.0.0.1', 5552);
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('Pre-Open max frame size must be >= 0');
 
         $connection->setPreOpenMaxFrameSize(-1);

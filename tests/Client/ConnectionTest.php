@@ -57,6 +57,7 @@ use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use CrazyGoat\RabbitStream\VO\StreamMetadata;
+use InvalidArgumentException as NativeInvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -1514,7 +1515,7 @@ class ConnectionTest extends TestCase
     {
         $connection = $this->createConnectionWithMock($this->mockForConsumers());
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(NativeInvalidArgumentException::class);
         $this->expectExceptionMessage('maxBufferSize must be greater than 0');
 
         $connection->createConsumer('my-stream', OffsetSpec::first(), maxBufferSize: 0);
