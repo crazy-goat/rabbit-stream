@@ -125,7 +125,7 @@ public function read(float $timeout = 5.0): array
 
 #### Exceptions
 
-- `ProtocolException` - If a partition refresh, a re-subscribe or an automatic reconnect fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, or if a server-push frame has an unexpected version
+- `ProtocolException` - If a partition refresh, a re-subscribe or an automatic reconnect fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, if the broker rejected a credit grant of a partition (see [Credit errors](#credit-errors)), or if a server-push frame has an unexpected version
 - `UnexpectedResponseException` - If a Partitions, StreamStats, QueryOffset or automatic reconnect reply has the wrong type
 - `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
@@ -148,6 +148,7 @@ foreach ($consumer->read(timeout: 5.0) as $message) {
 - If any partition already has buffered messages, this call does not read frames from the socket. It drains every partition's buffer. The drain can write withheld credit and auto-commit `StoreOffset` frames.
 - Otherwise it reads frames until a message arrives or `$timeout` elapses. Frames without messages (heartbeats, confirms, `ConsumerUpdate`) do not end the wait
 - May return an empty array if the timeout expires with no messages anywhere
+- A due credit error can be thrown before any frame is read, see [Credit errors](#credit-errors)
 
 ---
 
@@ -172,7 +173,7 @@ public function readOne(float $timeout = 5.0): ?Message
 
 #### Exceptions
 
-- `ProtocolException` - If a partition refresh, a re-subscribe or an automatic reconnect fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, if the broker rejected a credit grant of the partition that is read from, or if a server-push frame has an unexpected version
+- `ProtocolException` - If a partition refresh, a re-subscribe or an automatic reconnect fails with a non-retryable broker error, if the `queryOffset()` call of a single-active-consumer handler fails, if the broker rejected a credit grant of a partition (see [Credit errors](#credit-errors)), or if a server-push frame has an unexpected version
 - `UnexpectedResponseException` - If a Partitions, StreamStats, QueryOffset or automatic reconnect reply has the wrong type
 - `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
@@ -194,6 +195,37 @@ while (($message = $consumer->readOne(timeout: 1.0)) !== null) {
 
 - Fair rotation: each call that finds buffered data starts scanning just past the partition it returned from last time, not always from the first partition — so one high-traffic partition can't starve the others
 - Performs connection I/O only when no partition has anything buffered, same as `read()`
+- A due credit error can be thrown before any frame is read, see [Credit errors](#credit-errors)
+
+---
+
+## Credit errors
+
+When the broker rejects a credit grant of one partition, that partition gets no
+more chunks. `read()` and `readOne()` report this with a `ProtocolException`.
+Its message names the partition, `getResponseCode()` is the code of the broker,
+and `getPrevious()` is the exception of the partition consumer.
+
+No message is lost. The order is:
+
+- The buffered messages of the failing partition are returned before the error.
+- `read()` returns everything that is buffered, on all partitions, and the next
+  call throws.
+- `readOne()` keeps its rotation. The failing partition throws in its turn, so
+  each other partition with a buffered message returns one between two throws.
+
+The error stays, as on a plain `Consumer`, and it is thrown again. The other
+partitions still deliver: the call after a throw returns their messages, and it
+waits up to `$timeout` for them. It throws again only when there is no message
+(`read()`), or when the rotation reaches the failing partition (`readOne()`).
+This wait also happens when every partition has failed. It keeps the client
+reading heartbeats and a `MetadataUpdate`, which can clear the error.
+
+To recover, call `close()` and create a new super stream consumer. Resume each
+partition from its stored offset. A `MetadataUpdate` for the partition stream or
+a reconnect also clears the error, because the partition then subscribes again.
+If several partitions fail, `read()` names the first one until its error is
+cleared, and `readOne()` names them in turn.
 
 ---
 

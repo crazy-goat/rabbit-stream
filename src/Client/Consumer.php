@@ -1098,6 +1098,23 @@ class Consumer implements ConsumerInterface
         $this->awaitMessages($timeout);
         $this->throwCreditError();
 
+        return $this->readBuffered();
+    }
+
+    /**
+     * The part of readOne() after the wait: take the oldest buffered message, also when
+     * a credit error is stored.
+     *
+     * @internal For SuperStreamConsumer; not part of the public API.
+     *
+     * @throws ConnectionException If the socket is not connected or a write fails while
+     *                            sending withheld credit or auto-commit StoreOffset.
+     * @throws TimeoutException If such a write does not start within the socket timeout.
+     * @return Message|null The oldest unread message, or null when the buffer is empty or
+     *                            the consumer is not active.
+     */
+    public function readBuffered(): ?Message
+    {
         // A paused single-active-consumer member returns nothing until the broker
         // activates it again.
         if ($this->unreadCount === 0 || !$this->active) {
@@ -1401,10 +1418,17 @@ class Consumer implements ConsumerInterface
     }
 
     /**
-     * Grant back credit (chunk units) that was previously withheld, as far as
-     * buffer headroom (message units, checked as a threshold — see class docblock)
-     * and the adaptive creditTarget cap on outstanding (in-flight) credit allow.
+     * The stored credit rejection, null when there is none.
+     *
+     * @internal For SuperStreamConsumer; not part of the public API.
+     *
+     * @return ProtocolException|null The rejection, or null while the broker accepted every grant.
      */
+    public function getCreditError(): ?ProtocolException
+    {
+        return $this->creditError;
+    }
+
     private function throwCreditError(): void
     {
         if ($this->creditError instanceof ProtocolException) {
@@ -1412,6 +1436,11 @@ class Consumer implements ConsumerInterface
         }
     }
 
+    /**
+     * Grant back credit (chunk units) that was previously withheld, as far as
+     * buffer headroom (message units, checked as a threshold — see class docblock)
+     * and the adaptive creditTarget cap on outstanding (in-flight) credit allow.
+     */
     private function sendPendingCredits(): void
     {
         // The broker answers a Credit for an inactive single-active-consumer
