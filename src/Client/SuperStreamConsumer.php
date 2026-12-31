@@ -112,6 +112,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
         return $this->consumers[$partition];
     }
 
+    /** @phpstan-impure A re-subscribe or a read loop can buffer messages. */
     private function anyHasUnread(): bool
     {
         foreach ($this->consumers as $consumer) {
@@ -139,6 +140,10 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
                 if ($consumer instanceof Consumer && !$consumer->resubscribeIfLost()) {
                     $allSubscribed = false;
                 }
+            }
+            // A new subscription can deliver before its Subscribe returns (#1270).
+            if ($this->anyHasUnread()) {
+                break;
             }
             $slice = $allSubscribed ? $timeout : min($timeout, 0.05);
             // 0 dispatched frames = timeout, stop() or disconnect: nothing more to wait for.

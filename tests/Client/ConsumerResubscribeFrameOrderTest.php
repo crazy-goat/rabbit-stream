@@ -7,6 +7,7 @@ namespace CrazyGoat\RabbitStream\Tests\Client;
 use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Enum\KeyEnum;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Request\QueryOffsetRequestV1;
 use CrazyGoat\RabbitStream\StreamConnection;
@@ -230,14 +231,88 @@ class ConsumerResubscribeFrameOrderTest extends TestCase
     {
         $this->sendChunk(1, 500);
         $this->sendSubscribeResponse(1);
-        $this->connection->registerSubscriber(1, static function (): void {
-        });
 
         $consumer = new Consumer($this->connection, 's', 1, OffsetSpec::next());
 
         self::assertSame([], $this->offsets($consumer));
         self::assertSame(10, $this->creditsInFlight($consumer));
         self::assertSame(0, $this->sentFrames(KeyEnum::CREDIT));
+    }
+
+    public function testResubscribeGrowsTheCreditBackToTheAdaptiveTarget(): void
+    {
+        $this->sendSubscribeResponse(1);
+        $consumer = new Consumer($this->connection, 's', 1, OffsetSpec::first(), initialCredit: 2);
+        $this->sendChunk(1, 0);
+        self::assertCount(1, $consumer->read(1.0));
+        $target = $consumer->getCreditTarget();
+        self::assertGreaterThan(2, $target);
+        $this->sendMetadataUpdate('s');
+        $this->sendStreamStats(2, 0); // the recreate probe
+        $this->connection->readLoop(maxFrames: 1, timeout: 1);
+        $this->sentFrames(KeyEnum::CREDIT);
+
+        $this->sendStreamStats(3, 0); // the resume offset
+        $this->sendSubscribeResponse(4);
+
+        self::assertTrue($consumer->resubscribeIfLost());
+        self::assertSame($target, $this->creditsInFlight($consumer));
+        self::assertSame(1, $this->sentFrames(KeyEnum::CREDIT));
+    }
+
+    /** @return iterable<string, array{ResponseCodeEnum}> */
+    public static function retryableCodes(): iterable
+    {
+        yield 'no such stream' => [ResponseCodeEnum::STREAM_NOT_EXIST];
+        yield 'stream not available' => [ResponseCodeEnum::STREAM_NOT_AVAILABLE];
+    }
+
+    /** @dataProvider retryableCodes */
+    public function testRetryableErrorOfALaterFrameIsNotARejectedSubscribe(ResponseCodeEnum $code): void
+    {
+        $consumer = $this->lostConsumer();
+        $this->connection->registerSubscriber(9, static function () use ($code): void {
+            throw new ProtocolException('unrelated', responseCode: $code);
+        });
+        $this->connection->registerConsumerUpdateHandler(9, function (): ?OffsetSpec {
+            $this->connection->request(new QueryOffsetRequestV1('g', 's'));
+
+            return null;
+        });
+
+        $this->sendConsumerUpdate(9);
+        $this->sendSubscribeResponse(2);
+        $this->sendChunk(9, 0);
+
+        $this->expectException(ProtocolException::class);
+        $consumer->resubscribeIfLost();
+    }
+
+    public function testMetadataUpdateBeforeTheFirstSubscribeResponseDoesNotLoseTheSubscription(): void
+    {
+        $this->sendMetadataUpdate('s');
+        $this->sendSubscribeResponse(1);
+
+        $consumer = new Consumer($this->connection, 's', 1, OffsetSpec::first(), creditWindowBytes: 0);
+
+        self::assertFalse($consumer->isSubscriptionLost());
+        self::assertSame(0, $consumer->getResubscribeCount());
+        self::assertSame(10, $this->creditsInFlight($consumer));
+        $this->sendChunk(1, 0);
+        self::assertSame([0], $this->offsets($consumer));
+    }
+
+    public function testMetadataUpdateAfterTheFirstSubscribeResponseStillCounts(): void
+    {
+        $this->singleActiveConsumer(2, 1);
+        $this->sendConsumerUpdate(2);
+        $this->sendSubscribeResponse(2);
+        $this->sendMetadataUpdate('s');
+        $this->sendNoOffset(3);
+
+        $consumer = new Consumer($this->connection, 's', 1, OffsetSpec::first());
+
+        self::assertTrue($consumer->isSubscriptionLost());
     }
 
     private function lostConsumer(): Consumer
@@ -299,6 +374,15 @@ class ConsumerResubscribeFrameOrderTest extends TestCase
     private function sendSubscribeResponse(int $correlationId, int $code = self::OK): void
     {
         $this->send(pack('nnNn', KeyEnum::SUBSCRIBE_RESPONSE->value, 1, $correlationId, $code));
+    }
+
+    private function sendStreamStats(int $correlationId, int $committedOffset): void
+    {
+        $key = 'committed_offset';
+        $this->send(
+            pack('nnNnNn', KeyEnum::STREAM_STATS_RESPONSE->value, 1, $correlationId, self::OK, 1, strlen($key))
+            . $key . pack('J', $committedOffset)
+        );
     }
 
     private function sendMetadataUpdate(string $stream): void

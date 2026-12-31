@@ -193,7 +193,8 @@ interface ConsumerInterface
     /**
      * Try once to re-establish a lost subscription.
      *
-     * @return bool True when live (or never lost), false when unavailable and a retry is scheduled.
+     * @return bool True when live (or never lost), false when unavailable and a retry is scheduled, or when
+     *              the new subscription was lost again before the call returned (no back-off).
      * @throws ProtocolException If the broker rejects re-subscription with a non-retryable error.
      * @throws UnexpectedResponseException If the StreamStats reply is not a StreamStats response.
      * @throws ConnectionException If the socket is not connected or the request fails.

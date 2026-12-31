@@ -796,7 +796,9 @@ does not store the old offset on the new stream.
 `isSubscriptionLost()` reports whether the subscription is currently down, and
 `resubscribeIfLost()` attempts one re-subscribe when it is due (returning `false`
 without a request during the back-off, when the stream is still gone, or when its
-statistics are not settled after a leader election). Any broker error other than
+statistics are not settled after a leader election). It also returns `false` when
+the new subscription was lost again before the call returned; the next attempt is
+then due at once. Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
 rather than retried.
 

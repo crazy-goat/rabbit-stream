@@ -608,7 +608,10 @@ Attempts one re-subscribe when it is due, instead of waiting for the next
 `read()`/`readOne()`. During the back-off it returns `false` without a request. Returns `true` when the subscription is live (or was
 never lost) and `false` when the stream is still missing, or its statistics are not
 settled after a leader election, and the next attempt has been scheduled (back-off
-grows from 50 ms to 1 s). Broker errors other
+grows from 50 ms to 1 s). It also returns `false`
+when a `MetadataUpdate` that follows the `SubscribeResponse` lost the new
+subscription before the call returned; the next attempt is then due at once,
+without a back-off. Broker errors other
 than `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` are thrown as a
 `ProtocolException`.
 

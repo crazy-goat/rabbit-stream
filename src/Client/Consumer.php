@@ -467,12 +467,15 @@ class Consumer implements ConsumerInterface
     /**
      * Try once to re-establish a lost subscription. Returns true when the
      * subscription is live again (or was never lost), false when the stream is
-     * still missing/unavailable and the next attempt is scheduled (back-off).
+     * still missing/unavailable and the next attempt is scheduled (back-off). It is
+     * also false when a MetadataUpdate that follows the SubscribeResponse lost the
+     * new subscription before this call returned; the next attempt is then due at once.
      *
      * @return bool True when the subscription is live again (or was never lost),
      *                            false when the stream is still unavailable, or its
      *                            statistics are not settled after a leader election,
-     *                            and a retry has been scheduled.
+     *                            and a retry has been scheduled; false also when the
+     *                            new subscription was already lost again (no back-off).
      * @throws ProtocolException If the broker rejects the re-subscribe with any
      *                            error other than STREAM_NOT_EXIST / STREAM_NOT_AVAILABLE.
      * @throws UnexpectedResponseException If the StreamStats reply used to pick the
@@ -499,15 +502,7 @@ class Consumer implements ConsumerInterface
                     $this->lastOffset = 0;
                     $this->messagesProcessed = 0;
                 }
-                $this->sendSubscribe($offset, function () use ($confirm): void {
-                    $confirm();
-                    // Chunks can arrive from here on, so the credit accounting of the
-                    // new subscription starts now. The initial credit is in the
-                    // Subscribe; the rest grows it back to the adaptive target of the
-                    // previous subscription.
-                    $this->creditsInFlight = $this->initialCredit;
-                    $this->pendingCredits = $this->creditTarget - $this->initialCredit;
-                });
+                $this->sendSubscribe($offset, $confirm);
             },
         );
         if ($resubscribed === null) {
@@ -766,7 +761,8 @@ class Consumer implements ConsumerInterface
         );
 
         try {
-            $this->sendSubscribe($this->offset);
+            // A MetadataUpdate read before the response is about an earlier subscription.
+            $this->sendSubscribe($this->offset, $this->subscription->confirmSubscribed(...));
         } catch (\Throwable $e) {
             try {
                 $this->connection->unregisterSubscriber($this->subscriptionId);
@@ -790,20 +786,13 @@ class Consumer implements ConsumerInterface
         }
     }
 
-    /** @param (\Closure(): void)|null $onAccepted Runs when the acceptance is read, see ResponseListeners. */
-    private function sendSubscribe(OffsetSpec $offset, ?\Closure $onAccepted = null): void
+    /**
+     * @param \Closure(): void $onAccepted Runs when the acceptance is read, before any later
+     *                                    frame (see ResponseListeners).
+     */
+    private function sendSubscribe(OffsetSpec $offset, \Closure $onAccepted): void
     {
         $this->setDeliveryOffsetFilter($offset);
-
-        // The broker sends the SubscribeResponse before any Deliver or ConsumerUpdate of
-        // the new subscription (rabbit_stream_reader.erl, handle_subscription/5). So a
-        // Deliver that is read before the response belongs to an earlier subscription, and
-        // the deliver callback drops it (#993). A Deliver of this subscription can be
-        // dispatched before request() returns (#1270), so the value is set here. During a
-        // re-subscribe it is set again when the response is read, see resubscribeIfLost().
-        // If the request fails without a broker answer, the value is not used: a lost
-        // subscription sends no Credit, and the next attempt sets it again.
-        $this->creditsInFlight = $this->initialCredit;
 
         // request() correlates the reply. The ConsumerUpdate of this subscription comes
         // after the SubscribeResponse (handle_subscription/5), but other server-push
@@ -818,9 +807,12 @@ class Consumer implements ConsumerInterface
             }
             $accepted = true;
             $this->awaitingSubscribeResponse = false;
-            if ($onAccepted instanceof \Closure) {
-                $onAccepted();
-            }
+            // Chunks can arrive from here on, so the credit accounting starts now. The
+            // initial credit is in the Subscribe; the rest grows it back to the adaptive
+            // target of a previous subscription.
+            $this->creditsInFlight = $this->initialCredit;
+            $this->pendingCredits = $this->creditTarget - $this->initialCredit;
+            $onAccepted();
         };
         try {
             $request = new SubscribeRequestV1(
@@ -839,11 +831,6 @@ class Consumer implements ConsumerInterface
             $this->connection->request($request);
             // Already run by the connection; a test double of it does not do that.
             $accept();
-        } catch (ProtocolException $e) {
-            if (!$accepted) {
-                $this->creditsInFlight = 0;
-            }
-            throw $e;
         } finally {
             $this->awaitingSubscribeResponse = false;
         }

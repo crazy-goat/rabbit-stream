@@ -290,6 +290,15 @@ final class ConsumerSubscription
     }
 
     /**
+     * The broker accepted the first Subscribe: a loss reported before its reply
+     * was read is about an earlier subscription.
+     */
+    public function confirmSubscribed(): void
+    {
+        $this->subscriptionLost = false;
+    }
+
+    /**
      * The broker accepted the re-subscribe. Runs while the reply is read, before
      * any later frame, so it must not do I/O.
      */
