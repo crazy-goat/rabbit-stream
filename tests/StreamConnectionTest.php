@@ -27,6 +27,8 @@ use CrazyGoat\RabbitStream\Response\CreateResponseV1;
 use CrazyGoat\RabbitStream\Response\CreditResponseV1;
 use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 use CrazyGoat\RabbitStream\Response\MetadataUpdateResponseV1;
+use CrazyGoat\RabbitStream\Serializer\BinarySerializerInterface;
+use CrazyGoat\RabbitStream\Serializer\PhpBinarySerializer;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\CommandVersion;
@@ -1108,6 +1110,72 @@ class StreamConnectionTest extends TestCase
 
         fclose($serverSocket);
         fclose($clientSocket);
+    }
+
+    public function testRequestSkipsResponseWithUnreadableCorrelationId(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        // PhpBinarySerializer rejects a payload under 8 bytes, so only a custom
+        // serializer that returns an object for it reaches the branch (#1029).
+        $shortResponse = new class {
+        };
+        $serializer = new class ($shortResponse) implements BinarySerializerInterface {
+            private readonly PhpBinarySerializer $inner;
+
+            public function __construct(private readonly object $shortResponse)
+            {
+                $this->inner = new PhpBinarySerializer();
+            }
+
+            public function serialize(object $request): string
+            {
+                return $this->inner->serialize($request);
+            }
+
+            public function deserialize(string $frame): object
+            {
+                return strlen($frame) < 8 ? $this->shortResponse : $this->inner->deserialize($frame);
+            }
+        };
+
+        $logger = new RecordingLogger();
+        $connection = new StreamConnection('127.0.0.1', 5552, $logger, $serializer);
+        $this->injectSocket($connection, $clientSocket);
+
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1));
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1, pack('N', 1) . pack('n', 1)));
+
+        $response = $connection->request(new CreateRequestV1('a'), 1.0);
+
+        $this->assertInstanceOf(CreateResponseV1::class, $response);
+        $this->assertSame(1, $response->getCorrelationId());
+        $this->assertSame(
+            ['Unsolicited response received while awaiting correlated reply'],
+            $logger->warningMessages()
+        );
+        $this->assertSame([['response' => $shortResponse::class]], $logger->warningContexts());
+
+        fclose($serverSocket);
+        fclose($clientSocket);
+    }
+
+    public function testRequestThrowsOnShortResponseWithDefaultSerializer(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552);
+        $this->injectSocket($connection, $clientSocket);
+
+        fwrite($serverSocket, $this->buildFrame(0x800d, 1));
+
+        try {
+            $this->expectException(DeserializationException::class);
+            $connection->request(new CreateRequestV1('a'), 1.0);
+        } finally {
+            fclose($serverSocket);
+            fclose($clientSocket);
+        }
     }
 
     public function testReadMessageDispatchesCreditErrorBeforeReturningCorrelatedReply(): void

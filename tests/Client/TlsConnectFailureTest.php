@@ -125,8 +125,10 @@ final class TlsConnectFailureTest extends TestCase
         } catch (ConnectionException $e) {
             $message = $e->getMessage();
             self::assertStringStartsWith("Cannot connect to ssl://127.0.0.1:{$port}: ", $message);
-            // The OpenSSL reason is only in the error queue, not in a PHP warning.
-            self::assertStringContainsString('bad decrypt', $message);
+            // The OpenSSL reason is only in the error queue, not in a PHP warning. About 1 time
+            // in 256, a wrong key gives valid padding: OpenSSL then parses garbage and reports
+            // a decoder error instead of "bad decrypt" (GitHub #1077).
+            self::assertMatchesRegularExpression('/bad decrypt|DECODER routines/', $message);
             self::assertStringNotContainsString(self::PASSPHRASE, $message);
             self::assertStringNotContainsString("\n", $message);
         }

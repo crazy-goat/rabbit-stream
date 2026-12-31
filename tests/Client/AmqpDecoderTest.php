@@ -614,7 +614,7 @@ class AmqpDecoderTest extends TestCase
         // PoC payload from issue #397: 6 MB of nested list8 frames, well under the
         // 8 MB frame limit. Must throw a catchable DeserializationException, not a fatal.
         $payload = str_repeat("\xc0\xff\x01", 2_000_000);
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         try {
             AmqpDecoder::decodeValue($payload, 0);
@@ -625,7 +625,7 @@ class AmqpDecoderTest extends TestCase
         }
 
         // The depth check must fire long before the payload can exhaust memory.
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeMessageWithDeeplyNestedBodyThrows(): void
@@ -713,7 +713,7 @@ class AmqpDecoderTest extends TestCase
         // The available-bytes window is exactly size - 4 (= 1 here) since #488 fixed
         // the off-by-one that made it one byte too generous.
         $payload = "\xd0\x00\x00\x00\x05\x00\x80\x00\x00\x40";
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         try {
             AmqpDecoder::decodeValue($payload, 0);
@@ -725,7 +725,7 @@ class AmqpDecoderTest extends TestCase
 
         // The guard must fire long before the array can be allocated: an
         // unguarded decode of count=8,388,608 would need hundreds of MB.
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeMap32WithOversizedCountThrowsBeforeAllocating(): void
@@ -734,7 +734,7 @@ class AmqpDecoderTest extends TestCase
         // count = 8,388,608 with only 1 real content byte available -> throws before
         // allocating the multi-hundred-MB map.
         $payload = "\xd1\x00\x00\x00\x05\x00\x80\x00\x00\x40";
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         try {
             AmqpDecoder::decodeValue($payload, 0);
@@ -744,7 +744,7 @@ class AmqpDecoderTest extends TestCase
             $this->assertInstanceOf(RabbitStreamExceptionInterface::class, $e);
         }
 
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeList32CountWithinAvailableBytesStillDecodes(): void
@@ -832,7 +832,7 @@ class AmqpDecoderTest extends TestCase
         $content = str_repeat("\x40", $count);
         $size = $count + 4; // 4 count bytes + count content bytes
         $payload = "\xd0" . pack('N', $size) . pack('N', $count) . $content;
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         try {
             AmqpDecoder::decodeValue($payload, 0);
@@ -846,7 +846,7 @@ class AmqpDecoderTest extends TestCase
         }
 
         // The guard fires before the loop: no multi-hundred-MB allocation.
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeMap32HonestLargeFrameThrowsBeforeAllocating(): void
@@ -857,7 +857,7 @@ class AmqpDecoderTest extends TestCase
         $content = str_repeat("\x40", $count);
         $size = $count + 4;
         $payload = "\xd1" . pack('N', $size) . pack('N', $count) . $content;
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         try {
             AmqpDecoder::decodeValue($payload, 0);
@@ -870,7 +870,7 @@ class AmqpDecoderTest extends TestCase
             $this->assertInstanceOf(RabbitStreamExceptionInterface::class, $e);
         }
 
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeList32AtElementCapDecodes(): void
@@ -1382,7 +1382,7 @@ class AmqpDecoderTest extends TestCase
         $content = "\x52" . str_repeat("\x00", $count);
         $size = 4 + 1 + $count; // 4 count bytes + constructor + count body bytes
         $payload = "\xf0" . pack('N', $size) . pack('N', $count) . $content;
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         try {
             AmqpDecoder::decodeValue($payload, 0);
@@ -1396,7 +1396,7 @@ class AmqpDecoderTest extends TestCase
         }
 
         // The guard fires before the loop: no multi-hundred-MB allocation.
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeArray32AtElementCapDecodes(): void
@@ -1408,7 +1408,7 @@ class AmqpDecoderTest extends TestCase
         $content = "\x52" . str_repeat("\x00", $count);
         $size = 4 + 1 + $count; // 4 count bytes + constructor + count body bytes
         $payload = "\xf0" . pack('N', $size) . pack('N', $count) . $content;
-        $baseline = memory_get_usage(true);
+        $baseline = memory_get_usage();
 
         [$value, $pos] = AmqpDecoder::decodeValue($payload, 0);
         assert(is_array($value));
@@ -1418,7 +1418,7 @@ class AmqpDecoderTest extends TestCase
 
         // A truthful frame at the cap decodes with bounded memory (~128 KB input
         // + one PHP array), not the multi-hundred-MB blow-up the guard exists for.
-        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage(true) - $baseline);
+        $this->assertLessThan(32 * 1024 * 1024, memory_get_peak_usage() - $baseline);
     }
 
     public function testDecodeArray32CountExceedingAvailableThrows(): void
