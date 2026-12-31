@@ -175,12 +175,21 @@ final class StreamTransport
             restore_error_handler();
             $found = null;
             foreach ($warnings as $warning) {
-                if (str_starts_with($warning, 'stream_select():')) {
+                if (self::isSelectWarning($warning)) {
                     $found = $warning;
                 }
             }
             $lastSelectErrorMessage = $found;
         }
+    }
+
+    /**
+     * Whether a warning comes from stream_select(). With html_errors and docref_root,
+     * PHP puts a link to the manual between the function name and the text.
+     */
+    public static function isSelectWarning(string $warning): bool
+    {
+        return preg_match('/^stream_select\(\)(?: \[<a href=[^\]]*\])?: /', $warning) === 1;
     }
 
     /**

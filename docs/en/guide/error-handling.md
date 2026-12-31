@@ -308,14 +308,17 @@ failed `stream_select()` once per socket.
 
 Polling costs more than `stream_select()`:
 
-- **CPU:** a connection that waits idle uses about 0.2% of one core.
+- **CPU:** a connection that waits idle uses 0.2% to 0.5% of one core.
 - **Latency:** after an idle stretch, data can be noticed up to 10 ms late.
 
 Exceptions, heartbeats, `socketTimeout` and the other timeouts stay as they are,
-with one difference on TLS: when the `sendFrame()` timeout expires while the
-socket accepts nothing, the client closes the connection and throws
-`ConnectionException`, not `TimeoutException`, because a part of the frame can
-already be in an encrypted record. To avoid polling, keep the number of open
+with one difference on TLS. When a write timeout expires while the socket accepts
+nothing, the client closes the connection and throws `ConnectionException`, not
+`TimeoutException`, because a part of the frame can already be in an encrypted
+record. This applies to the `sendFrame()` timeout and to `socketTimeout`, so
+also to a publish or a heartbeat without a timeout of its own. With
+`stream_select()` the same expiry, before the write starts, gives
+`TimeoutException` and keeps the connection. To avoid polling, keep the number of open
 descriptors low, or connect before the application opens many files.
 
 #### Server-initiated close

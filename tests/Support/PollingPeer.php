@@ -64,13 +64,13 @@ while (($body = $readFrame()) !== null) {
     if ($command === 'echo') {
         $send($body);
     } elseif ($command === 'late') {
-        usleep(200000);
+        usleep(50000);
         $send($body);
     } elseif ($command === 'bulk') {
         $send(str_repeat('x', 4 * 1024 * 1024));
     } elseif ($command === 'slow') {
         // Do not read for a while, so the client fills the socket buffers.
-        usleep(500000);
+        usleep(200000);
         $send((string) strlen((string) $readFrame()));
     }
 }

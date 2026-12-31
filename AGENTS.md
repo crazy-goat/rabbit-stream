@@ -393,7 +393,7 @@ The `readLoop()` implementation is done — see `src/StreamConnection.php`.
 
 ### How readMessage() handles server-push frames
 
-`readMessage()` delegates to `readResponse()`, which repeatedly calls `readFrame()`. `readFrame()` waits for readability with `stream_select()` (using non-blocking PHP streams), then the response loop dispatches server-push frames transparently:
+`readMessage()` delegates to `readResponse()`, which repeatedly calls `readFrame()`. `readFrame()` waits for readability with `stream_select()` (using non-blocking PHP streams; a socket it cannot wait on, at or above `FD_SETSIZE`, is polled by `Internal\PollingSocket`), then the response loop dispatches server-push frames transparently:
 
 ```
 readMessage()/request():
@@ -421,7 +421,7 @@ $connection->sendMessage(new PublishRequestV1(...));
 $connection->readLoop(maxFrames: 1); // blocks until 1 server-push frame dispatched
 ```
 
-`readLoop()` waits for readability with `stream_select()`, dispatches server-push frames to callbacks, and discards unexpected non-server-push frames. It can stop after a frame limit or timeout; if both are omitted, it runs until stopped or disconnected.
+`readLoop()` waits for readability with `stream_select()` (or the same polling), dispatches server-push frames to callbacks, and discards unexpected non-server-push frames. It can stop after a frame limit or timeout; if both are omitted, it runs until stopped or disconnected.
 
 ---
 

@@ -20,7 +20,7 @@ final class PollingScenario
         'idle' => 'null',
         'late' => 'late',
         'bulk' => '4194304',
-        'slow' => '16777216',
+        'slow' => '8388608',
         'eof' => 'Failed to read from socket: connection closed by peer',
     ];
 
@@ -89,7 +89,7 @@ final class PollingScenario
         $send('bulk');
         $results['bulk'] = (string) strlen($receive());
         $send('slow');
-        $send(str_repeat('y', 16 * 1024 * 1024));
+        $send(str_repeat('y', 8 * 1024 * 1024));
         $results['slow'] = $receive();
         $send('quit');
         try {

@@ -1161,7 +1161,8 @@ class StreamConnection
      * @throws ProtocolException        If the serialized request exceeds the pre-Open frame size ceiling
      *                                  ({@see setPreOpenMaxFrameSize()} — the broker enforces
      *                                  stream.initial_frame_max until Open completes)
-     * @throws TimeoutException         If the write times out
+     * @throws TimeoutException         If the write times out; a polled TLS connection throws
+     *                                  ConnectionException instead, see {@see sendFrame()}
      */
     public function sendMessage(#[\SensitiveParameter] object $request, ?float $timeout = null): void
     {
@@ -1206,7 +1207,10 @@ class StreamConnection
      * @throws InvalidArgumentException If the frame exceeds the negotiated outgoing frame size limit
      *                                  ({@see setOutgoingMaxFrameSize()} — post-Open only; a pre-Open
      *                                  oversize is a {@see ProtocolException} from {@see sendMessage()})
-     * @throws TimeoutException         If the socket is not ready for writing within the timeout
+     * @throws TimeoutException         If the socket is not ready for writing within the timeout,
+     *                                  or nothing is accepted within $socketTimeout. On a polled
+     *                                  TLS connection (a descriptor at or above FD_SETSIZE) both
+     *                                  cases close the connection and throw ConnectionException
      */
     public function sendFrame(#[\SensitiveParameter] string $frame, ?float $timeout = null): int
     {
@@ -1287,9 +1291,14 @@ class StreamConnection
      * A frame that cannot be finished leaves the peer mid-frame, so there is no
      * way back: the connection is closed rather than left desynchronised.
      *
+     * In the polling mode there is no wait for write readiness, so $readyTimeout (the
+     * sendFrame() timeout) bounds the time until the first byte is accepted.
+     *
      * @return int Number of bytes written (always strlen($frame) on success)
-     * @throws ConnectionException If the write fails or a partial frame cannot be completed
-     * @throws TimeoutException    If nothing at all could be written before the $socketTimeout deadline expired
+     * @throws ConnectionException If the write fails, a partial frame cannot be completed, or a polled TLS
+     *                             write times out after nothing was accepted (the record stays pending)
+     * @throws TimeoutException    If nothing at all could be written before the deadline expired, and
+     *                             the connection is not a polled TLS one with a pending record
      */
     private function writeAll(#[\SensitiveParameter] string $frame, ?float $readyTimeout = null): int
     {
@@ -1297,13 +1306,16 @@ class StreamConnection
 
         $total = strlen($frame);
         $sent = 0;
-        $deadline = microtime(true) + $this->socketTimeout;
+        // The timeout that $deadline counts, for the message of an expired one.
+        $budget = $this->socketTimeout;
+        $deadline = microtime(true) + $budget;
         // Used by the polling mode only, which has no wait for write readiness:
         // the sendFrame() timeout then bounds the time until the first byte is accepted.
         $readyDeadline = $readyTimeout === null ? null : microtime(true) + $readyTimeout;
         $tlsRecordPending = false;
         if ($this->polling instanceof PollingSocket && $readyDeadline !== null) {
             $deadline = $readyDeadline;
+            $budget = $readyTimeout;
         }
 
         while ($sent < $total) {
@@ -1315,7 +1327,7 @@ class StreamConnection
                 ) {
                     throw new TimeoutException("Write timeout: connection not ready for writing");
                 }
-                $this->writeTimeout($sent, $total, $tlsRecordPending);
+                $this->writeTimeout($sent, $total, $budget, $tlsRecordPending);
             }
 
             $ready = $this->wait($stream, true, $remaining);
@@ -1335,11 +1347,11 @@ class StreamConnection
                 );
             }
             if ($ready === 0) {
-                $this->writeTimeout($sent, $total);
+                $this->writeTimeout($sent, $total, $budget);
             }
 
             $data = $sent === 0 ? $frame : substr($frame, $sent);
-            if (!$this->polling instanceof \CrazyGoat\RabbitStream\Internal\PollingSocket) {
+            if (!$this->polling instanceof PollingSocket) {
                 // select() said writable, so on a non-blocking stream fwrite() will
                 // accept at least one byte and never block.
                 $written = @fwrite($stream, $data);
@@ -1353,7 +1365,8 @@ class StreamConnection
                 }
                 if ($sent === 0 && $written !== false && $readyDeadline !== null) {
                     // As after a select: the socketTimeout budget starts when the socket is ready.
-                    $deadline = microtime(true) + $this->socketTimeout;
+                    $budget = $this->socketTimeout;
+                    $deadline = microtime(true) + $budget;
                 }
                 $tlsRecordPending = false;
             }
@@ -1379,23 +1392,31 @@ class StreamConnection
     /**
      * Report a write timeout: TimeoutException when the frame was never started
      * (the caller may retry it), ConnectionException plus close() when a partial
-     * frame is already on the wire (GitHub #389). A TLS write that the polling mode
-     * still has to repeat counts as a partial frame.
+     * frame is already on the wire (GitHub #389). A polled TLS write that accepted
+     * nothing may have left an encrypted record, so it closes the connection too.
      */
-    private function writeTimeout(int $sent, int $total, bool $tlsRecordPending = false): void
+    private function writeTimeout(int $sent, int $total, float $budget, bool $tlsRecordPending = false): void
     {
         if ($sent === 0 && !$tlsRecordPending) {
             throw new TimeoutException(sprintf(
                 'Write timed out after %.1fs: no bytes of a %d byte frame could be sent',
-                $this->socketTimeout,
+                $budget,
                 $total
             ));
         }
         $failure = $this->closeAfterFailure();
+        if ($sent === 0) {
+            throw new ConnectionException(sprintf(
+                'Write timed out after %.1fs with a TLS record still pending (0 of %d bytes accepted); ' .
+                'connection closed because no other bytes may follow that record',
+                $budget,
+                $total
+            ), 0, $failure);
+        }
         throw new ConnectionException(sprintf(
             'Write timed out after %.1fs with a partial frame on the wire (%d of %d bytes); ' .
             'connection closed because the broker cannot resynchronise mid-frame',
-            $this->socketTimeout,
+            $budget,
             $sent,
             $total
         ), 0, $failure);
@@ -1553,7 +1574,7 @@ class StreamConnection
      */
     private function wait($stream, bool $forWrite, float $timeout): int|false
     {
-        if (!$this->polling instanceof \CrazyGoat\RabbitStream\Internal\PollingSocket) {
+        if (!$this->polling instanceof PollingSocket) {
             $read = $forWrite ? null : [$stream];
             $write = $forWrite ? [$stream] : null;
             $except = null;
@@ -1576,14 +1597,10 @@ class StreamConnection
                 $ready = false;
             }
 
-            if (
-                $this->lastSelectErrorMessage === null
-                || !StreamTransport::cannotSelect($stream, $this->lastSelectErrorMessage)
-            ) {
+            if (!StreamTransport::cannotSelect($stream, $this->lastSelectErrorMessage)) {
                 return $ready;
             }
 
-            $this->lastSelectErrorMessage = null;
             $this->polling = new PollingSocket($this->tls instanceof TlsConfig);
             $this->logger->notice(
                 'The socket descriptor is at or above FD_SETSIZE; polling the socket instead of stream_select()'
@@ -1596,11 +1613,13 @@ class StreamConnection
 
         $stopCount = $this->stopCount;
 
-        return $this->polling->waitReadable(
-            $stream,
-            $timeout,
-            fn(): bool => $this->stopCount !== $stopCount
-        );
+        $ready = $this->polling->waitReadable($stream, $timeout, fn(): bool => $this->stopCount !== $stopCount);
+        // A signal handler closed the connection during the wait.
+        if (!is_resource($stream)) {
+            $this->requireStream();
+        }
+
+        return $ready;
     }
 
     private function readResponse(float $timeout, ?int $expectedCorrelationId): object
