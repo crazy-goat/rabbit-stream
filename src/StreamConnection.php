@@ -14,6 +14,7 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use CrazyGoat\RabbitStream\Internal\ResponseListeners;
 use CrazyGoat\RabbitStream\Internal\StreamPushDispatcher;
 use CrazyGoat\RabbitStream\Internal\StreamTransport;
 use CrazyGoat\RabbitStream\Request\HeartbeatRequestV1;
@@ -330,6 +331,9 @@ class StreamConnection
      * @var array<int, true>
      */
     private array $inFlightCorrelationIds = [];
+
+    /** @var array<int, \Closure(object): void> Told when the reply of an in-flight request is read. */
+    private array $responseListeners = [];
 
     /**
      * Correlation ids of requests that already timed out and whose reply, if it
@@ -1430,6 +1434,10 @@ class StreamConnection
         $this->sendMessage($request, $timeout);
         $correlationId = $request->getCorrelationId();
         $this->inFlightCorrelationIds[$correlationId] = true;
+        $listener = ResponseListeners::of($request);
+        if ($listener instanceof \Closure) {
+            $this->responseListeners[$correlationId] = $listener;
+        }
 
         try {
             return $this->readResponse($timeout, $correlationId);
@@ -1443,7 +1451,7 @@ class StreamConnection
         } finally {
             // Runs after abandonCorrelation(), so the id is never free for reuse
             // while a late reply for it can still arrive.
-            unset($this->inFlightCorrelationIds[$correlationId]);
+            unset($this->inFlightCorrelationIds[$correlationId], $this->responseListeners[$correlationId]);
         }
     }
 
@@ -1620,6 +1628,14 @@ class StreamConnection
                     throw $exception;
                 }
                 $result = $exception;
+            }
+
+            // Told here, before the reply is parked or returned: every frame read
+            // after this one follows the reply on the wire (#1270).
+            if ($correlationId !== null && isset($this->responseListeners[$correlationId])) {
+                $listener = $this->responseListeners[$correlationId];
+                unset($this->responseListeners[$correlationId]);
+                $listener($result);
             }
 
             if ($expectedCorrelationId === null) {
