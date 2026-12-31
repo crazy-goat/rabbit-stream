@@ -264,7 +264,7 @@ class OsirisChunkParserTest extends TestCase
     public function testCompressedSubBatchThrowsException(): void
     {
         $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('Unsupported sub-batch codec 2 (SNAPPY)');
+        $this->expectExceptionMessage('Unsupported sub-batch codec 5 (UNKNOWN)');
 
         $chunk = $this->createChunk(
             numEntries: 1,
@@ -272,7 +272,7 @@ class OsirisChunkParserTest extends TestCase
             timestamp: 1234567890,
             chunkFirstOffset: 0,
             entries: [
-                ['type' => 'subbatch', 'codec' => 2, 'entries' => [['data' => 'test']]],
+                ['type' => 'subbatch', 'codec' => 5, 'entries' => [['data' => 'test']]],
             ]
         );
 
@@ -303,24 +303,6 @@ class OsirisChunkParserTest extends TestCase
             $this->assertSame(500 + $i, $entries[$i]->getOffset());
             $this->assertSame(chr($i % 256), $entries[$i]->getData());
         }
-    }
-
-    public function testCompressedSubBatchZstdThrowsException(): void
-    {
-        $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('Unsupported sub-batch codec 4 (ZSTD): only NONE (0) and GZIP (1) are supported');
-
-        $chunk = $this->createChunk(
-            numEntries: 1,
-            numRecords: 1,
-            timestamp: 1234567890,
-            chunkFirstOffset: 0,
-            entries: [
-                ['type' => 'subbatch', 'codec' => 4, 'entries' => [['data' => 'test']]],
-            ]
-        );
-
-        OsirisChunkParser::parse($chunk);
     }
 
     public function testGzipSubBatchDecodesToSameRecordsAsUncompressedSubBatch(): void
@@ -462,10 +444,16 @@ class OsirisChunkParserTest extends TestCase
      */
     public static function unsupportedCodecProvider(): iterable
     {
-        yield 'snappy' => [2, 'Unsupported sub-batch codec 2 (SNAPPY): only NONE (0) and GZIP (1) are supported'];
-        yield 'lz4' => [3, 'Unsupported sub-batch codec 3 (LZ4): only NONE (0) and GZIP (1) are supported'];
-        yield 'reserved 5' => [5, 'Unsupported sub-batch codec 5 (UNKNOWN): only NONE (0) and GZIP (1) are supported'];
-        yield 'reserved 7' => [7, 'Unsupported sub-batch codec 7 (UNKNOWN): only NONE (0) and GZIP (1) are supported'];
+        yield 'reserved 5' => [
+            5,
+            'Unsupported sub-batch codec 5 (UNKNOWN): ' .
+            'only NONE (0), GZIP (1), SNAPPY (2), LZ4 (3) and ZSTD (4) are supported',
+        ];
+        yield 'reserved 7' => [
+            7,
+            'Unsupported sub-batch codec 7 (UNKNOWN): ' .
+            'only NONE (0), GZIP (1), SNAPPY (2), LZ4 (3) and ZSTD (4) are supported',
+        ];
     }
 
     #[DataProvider('unsupportedCodecProvider')]
@@ -578,7 +566,7 @@ class OsirisChunkParserTest extends TestCase
 
         $this->assertDecodeFailsOnBothPaths(
             $chunk,
-            'GZIP sub-batch declares uncompressedSize 33554433; the chunk total of declared GZIP sizes ' .
+            'GZIP sub-batch declares uncompressedSize 33554433; the chunk total of declared compressed sizes ' .
             'would be 33554433, above the per-chunk budget of 33554432 bytes'
         );
     }
@@ -601,7 +589,7 @@ class OsirisChunkParserTest extends TestCase
 
         $this->assertDecodeFailsOnBothPaths(
             $chunk,
-            'GZIP sub-batch declares uncompressedSize 17825792; the chunk total of declared GZIP sizes ' .
+            'GZIP sub-batch declares uncompressedSize 17825792; the chunk total of declared compressed sizes ' .
             'would be 35651584, above the per-chunk budget of 33554432 bytes'
         );
     }

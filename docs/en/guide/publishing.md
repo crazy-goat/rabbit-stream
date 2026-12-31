@@ -116,7 +116,7 @@ $consumer = $connection->createConsumer(
 ```
 
 - Raise the consumer limit first, then the producer limit. A consumer that reads
-  a chunk above its limit throws `DeserializationException` before it inflates
+  a chunk above its limit throws `DeserializationException` before it decompresses
   the sub-batch that crosses the limit.
 - The consumer limit is per chunk, not per batch. The broker can put several
   batches in one chunk, also batches of different producers. So batches that are

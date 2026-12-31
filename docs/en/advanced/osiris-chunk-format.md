@@ -208,27 +208,28 @@ Data:              [32768 bytes of uncompressed message data]
 
 ### Current Status
 
-The parser decodes two sub-batch codecs: none and gzip.
+The parser decodes all five codecs that the Java client defines. Publishing is gzip only:
+`Producer::sendBatchCompressed()` cannot write snappy, lz4 or zstd.
 
 The library currently supports:
 - ✅ Simple entries (uncompressed single messages)
 - ✅ Sub-batches with codec = 0 (no compression)
-- ✅ Sub-batches with codec = 1 (gzip), when the ext-zlib extension is loaded
+- ✅ Decoding sub-batches with codecs 1 to 4, when the PHP extension of the codec is loaded
 - ✅ Publishing gzip sub-batches with `Producer::sendBatchCompressed()` (ext-zlib)
-- ❌ Sub-batches with snappy, lz4 or zstd compression
+- ❌ Publishing snappy, lz4 or zstd sub-batches
 
 ### Codec Values
 
 The codec numbers match the `Compression` enum of the RabbitMQ Stream Java client
 (`NONE=0, GZIP=1, SNAPPY=2, LZ4=3, ZSTD=4`).
 
-| Codec | Value | Status |
-|-------|-------|--------|
-| None | 0 | ✅ Supported |
-| Gzip | 1 | ✅ Supported (needs ext-zlib) |
-| Snappy | 2 | ❌ Not supported |
-| LZ4 | 3 | ❌ Not supported |
-| Zstd | 4 | ❌ Not supported |
+| Codec | Value | Format of the body | PHP extension needed to decode |
+|-------|-------|--------------------|--------------------------------|
+| None | 0 | Records | none |
+| Gzip | 1 | gzip stream (RFC 1952) | ext-zlib |
+| Snappy | 2 | [Snappy framing format](https://github.com/google/snappy/blob/main/framing_format.txt) | ext-snappy |
+| LZ4 | 3 | [LZ4 frame](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md) | ext-lz4 |
+| Zstd | 4 | One [zstd frame](https://www.rfc-editor.org/rfc/rfc8878) | ext-zstd 0.15.0 or later |
 
 The codec field has 3 bits. Values 5 to 7 are not defined, and the parser does not support them.
 
@@ -239,30 +240,49 @@ The parser inflates the body and reads the records from the result. Each record 
 the same offset and timestamp as a record in a simple entry.
 
 The parser follows these rules:
-1. It adds the `uncompressedSize` of each gzip sub-batch to a total for its chunk.
+1. It adds the `uncompressedSize` of each compressed sub-batch to a total for its chunk.
 2. It throws `DeserializationException` before it inflates that sub-batch, if the total is more than `maxUncompressedChunkSize` bytes (default 32 MiB, 33 554 432). The `parse*()` methods take it as the last argument, and `createConsumer()` has the same option. A value below 1 throws `InvalidArgumentException`.
 3. It inflates the body to no more than `uncompressedSize` bytes.
 4. It throws `DeserializationException` if the body is corrupt or inflates to more than `uncompressedSize` bytes.
 5. It throws `DeserializationException` if the inflated size is not exactly `uncompressedSize`.
 6. It throws `DeserializationException` if ext-zlib is not loaded.
 
+Rules 1 and 2 apply to all compressed codecs.
+
 The sender sets `uncompressedSize`, so the declared size does not limit memory by itself. The per-chunk budget limits it. A chunk can use up to about that many bytes for inflated records, so a higher budget means more memory per chunk.
 
 Install the ext-zlib extension to read gzip sub-batches.
 
+### Decoding Snappy, LZ4 and Zstd Sub-Batches
+
+The bodies are the formats that the Java and Go clients write. These PHP extensions cannot
+read such a body safely with one call, so the parser reads the framing itself and gives the
+extension one block at a time:
+
+| Codec | Why one call is not enough | What the extension decodes |
+|-------|----------------------------|----------------------------|
+| Snappy | `snappy_uncompress()` reads only a raw block, not the framing format | each chunk, `snappy_uncompress()` |
+| LZ4 | `lz4_uncompress_frame()` has no output limit | each block, `lz4_uncompress()` with a maximum size |
+| Zstd | `zstd_uncompress()` has no output limit for a frame without a content size | each block, `zstd_uncompress_add()` |
+
+The budget is checked first. Then the parser checks every size that the data declares (the
+snappy block length, the LZ4 and zstd content size, the zstd window) before the extension
+allocates memory. A frame without a content size is accepted, as the Java and Go clients
+write such frames; the block-by-block decoding limits its output. The result must be exactly
+`uncompressedSize` bytes. Checksums in the data are verified.
+
+`DeserializationException` is thrown for a missing extension (the message names the codec and
+the extension), for corrupt or truncated data, and for these unsupported features:
+
+- LZ4 dependent (linked) blocks, dictionaries, legacy and skippable frames, and bytes after the frame
+- Zstd dictionaries, skippable frames, more than one frame, and a window above 8 MiB (or above `uncompressedSize`, if larger)
+
+The Java and Go clients use none of these with their default codecs. A custom LZ4 codec (.NET, Python)
+must write independent blocks.
+
 ### Handling Unsupported Codecs
 
-If a sub-batch uses an unsupported codec, the parser throws:
-
-```php
-throw new DeserializationException(sprintf(
-    'Unsupported sub-batch codec %d (%s): only NONE (0) and GZIP (1) are supported',
-    $codec,
-    $name
-));
-```
-
-The `%s` value is the codec name, or `UNKNOWN` for a value that the Java client does not define.
+If a sub-batch uses codec 5, 6 or 7, the parser throws a `DeserializationException`.
 
 ## OsirisChunkParser
 

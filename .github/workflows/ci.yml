@@ -73,6 +73,8 @@ jobs:
           - { php: "8.1", psr-log: "1.0.0" }
           - { php: "8.5", psr-log: "^1.0" }
           - { php: "8.5", psr-log: "^2.0" }
+          # Adds the compression extensions to one existing job, so their tests run there.
+          - { php: "8.4", psr-log: "^3.0", compression: true }
     steps:
       - uses: actions/checkout@v7
 
@@ -81,6 +83,8 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
+          # No apt or PECL package exists for snappy: build tag 0.2.3 from source.
+          extensions: ${{ matrix.compression && 'snappy-kjdev/php-ext-snappy@d31b77d63955dbbf1a302ca13c4795292f91d140, lz4, zstd' || '' }}
 
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist
@@ -89,6 +93,12 @@ jobs:
         env:
           PSR_LOG: ${{ matrix.psr-log }}
         run: composer update psr/log --with "psr/log:$PSR_LOG" --no-interaction --prefer-dist
+
+      # Without this, the decoding tests would skip and the job would stay green.
+      - name: Require the compression extensions
+        if: matrix.compression
+        run: |
+          php -r 'foreach (["snappy_uncompress", "lz4_uncompress", "zstd_uncompress_init", "zstd_uncompress_add"] as $f) { if (!function_exists($f)) { fwrite(STDERR, "Missing $f\n"); exit(1); } }'
 
       - name: Run unit tests
         run: ./vendor/bin/phpunit --testsuite unit --testdox
