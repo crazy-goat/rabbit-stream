@@ -147,6 +147,7 @@ use CrazyGoat\RabbitStream\Client\OsirisChunkParser;
 use CrazyGoat\RabbitStream\Request\CreditRequestV1;
 use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 
+// processMessage() is a placeholder for your application code.
 // Register subscriber callback
 $connection->registerSubscriber(
     subscriptionId: 1,

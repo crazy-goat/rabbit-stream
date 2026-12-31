@@ -224,6 +224,7 @@ if ($message !== null) {
 Always use try/finally to ensure resources are released:
 
 ```php
+// processMessage() is a placeholder for your application code.
 try {
     while ($message = $consumer->readOne()) {
         processMessage($message);
@@ -233,6 +234,8 @@ try {
     $connection->close();
 }
 ```
+
+`while ($message = $consumer->readOne())` ends at the first 5-second idle period, when `readOne()` returns `null`. It does not mean that the stream has no more messages later. To keep consuming, use `while (true)` and skip the `null` results.
 
 The `close()` method:
 - Sends `Unsubscribe` command to the server
@@ -262,6 +265,7 @@ OffsetSpec::timestamp((time() - 3600) * 1000)
 ```php
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
 
+// processMessage() is a placeholder for your application code.
 try {
     $consumer = $connection->createConsumer('non-existent', OffsetSpec::first());
 } catch (\Exception $e) {

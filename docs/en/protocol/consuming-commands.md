@@ -431,6 +431,7 @@ use CrazyGoat\RabbitStream\Request\UnsubscribeRequestV1;
 use CrazyGoat\RabbitStream\Response\DeliverResponseV1;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
+// processMessage() is a placeholder for your application code.
 $connection = new StreamConnection('localhost', 5552);
 $connection->connect();
 

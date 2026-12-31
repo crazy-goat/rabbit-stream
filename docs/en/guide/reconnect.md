@@ -38,6 +38,13 @@ no unbounded default; when the limits are exhausted the operation throws
 `ConnectionException` with the last attempt's failure as `getPrevious()` and
 the measured elapsed time in the message.
 
+The settings cover a connection that was already open. The first
+`Connection::create()` is not retried. A `createProducer()`, `createConsumer()` or
+`queryOffset()` call made while the broker is still starting can throw
+`ProtocolException`; see
+[What Happens on Connection Loss](#what-happens-on-connection-loss). Producers and
+consumers that already exist retry `STREAM_NOT_AVAILABLE` when they recover.
+
 The budget is separate from the timeout of the call that triggered the
 recovery. A `read(timeout: 2)` can therefore wait longer than two seconds if
 `maxElapsedSeconds` is larger; size the budget for the latency the caller can
@@ -189,11 +196,12 @@ $connection = Connection::create(
 );
 $consumer = $connection->createConsumer('orders', OffsetSpec::first());
 
+// processMessage() is a placeholder for your application code.
 while (true) {
     // A lost socket is reopened inside read(); the subscription resumes from
     // the last processed offset, so no new Consumer object is needed.
     foreach ($consumer->read(timeout: 5.0) as $message) {
-        process($message);
+        processMessage($message);
     }
 }
 ```
@@ -210,7 +218,9 @@ resume point survives the process as well as the socket.
 
 `TimeoutException` extends `ConnectionException`. Catch `TimeoutException` first when you handle a timeout in a different way. A timeout does not always mean that the connection is lost.
 
-After a broker restart, a call can fail with `ProtocolException` and the response code `ResponseCodeEnum::STREAM_NOT_AVAILABLE` until the stream is ready. The snippets below retry this code and stop on any other `ProtocolException`. (Not tested.)
+While the broker starts, `Connection::create()` fails with `ConnectionException`. Shortly after it succeeds, `queryOffset()`, `createProducer()` and `createConsumer()` can still throw `ProtocolException` with the response code `ResponseCodeEnum::STREAM_NOT_AVAILABLE`, because the stream is not ready yet. The snippets below retry this code and stop on any other `ProtocolException`.
+
+This was checked by hand on a single RabbitMQ 4.4.2 node, with a stream that holds data, across `docker restart`, `docker kill` and `rabbitmqctl stop_app`/`start_app`. `Connection::create()` threw only `ConnectionException`. `streamStatus()` and `streamExists()` answered `OK` and `true` on every connection that opened. It has no automated test, and a cluster was not checked.
 
 ## Rules
 
