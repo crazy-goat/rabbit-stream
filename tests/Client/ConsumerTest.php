@@ -1130,6 +1130,79 @@ class ConsumerTest extends TestCase
         $this->assertSame([2], $storedOffsets, 'the store reset the timer, so the next message does not store again');
     }
 
+    public function testCloseStoresTheLastProcessedOffsetWithOnlyTheInterval(): void
+    {
+        // GitHub #1252: the time trigger alone enables auto-commit.
+        [$connection, $stored] = $this->connectionCapturingStoredOffsets();
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            autoCommitIntervalSeconds: 60.0,
+        );
+        $this->setBuffer($consumer, [new Message(100, 0, 'payload')]);
+        $consumer->read(0.0);
+        $this->assertSame([], $this->storedOffsetValues($stored));
+
+        $consumer->close();
+
+        $this->assertSame([100], $this->storedOffsetValues($stored));
+    }
+
+    public function testCloseDoesNotStoreAgainAfterAnIntervalStore(): void
+    {
+        [$connection, $stored] = $this->connectionCapturingStoredOffsets();
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            autoCommitIntervalSeconds: 60.0,
+        );
+        (new \ReflectionProperty($consumer, 'lastAutoCommitAt'))
+            ->setValue($consumer, microtime(true) - 3600);
+        $this->setBuffer($consumer, [new Message(100, 0, 'payload')]);
+        $consumer->read(0.0);
+
+        $consumer->close();
+
+        $this->assertSame([100], $this->storedOffsetValues($stored));
+    }
+
+    public function testCloseStoresNothingWithOnlyTheIntervalWhenNothingWasProcessed(): void
+    {
+        [$connection, $stored] = $this->connectionCapturingStoredOffsets();
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            autoCommitIntervalSeconds: 60.0,
+        );
+
+        $consumer->close();
+
+        $this->assertSame([], $this->storedOffsetValues($stored));
+    }
+
+    public function testNameOver255BytesWithOnlyTheIntervalFailsAtCreation(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        new Consumer(
+            $this->createMock(StreamConnection::class),
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: str_repeat('n', 256),
+            autoCommitIntervalSeconds: 60.0,
+        );
+    }
+
     public function testAutoCommitIntervalMustBePositive(): void
     {
         $connection = $this->createMock(StreamConnection::class);
@@ -2126,6 +2199,32 @@ class ConsumerTest extends TestCase
         $consumer->read(timeout: 0.0);
 
         return [$consumer, $stored];
+    }
+
+    /** @param list<int> $expected */
+    #[\PHPUnit\Framework\Attributes\TestWith([40, [41]])]
+    #[\PHPUnit\Framework\Attributes\TestWith([null, [41]])]
+    #[\PHPUnit\Framework\Attributes\TestWith([51, []])]
+    public function testDeactivationWithOnlyTheIntervalStoresAPositionAhead(?int $storedOffset, array $expected): void
+    {
+        // GitHub #1252, with the monotonic rule of #934.
+        [$connection, $stored] = $this->connectionCapturingStoredOffsets($storedOffset);
+        $consumer = new Consumer(
+            $connection,
+            'test-stream',
+            1,
+            OffsetSpec::first(),
+            name: 'my-consumer',
+            singleActiveConsumer: true,
+            autoCommitIntervalSeconds: 60.0,
+        );
+        $this->setActive($consumer, true);
+        $this->setBuffer($consumer, [new Message(41, 0, 'payload')]);
+        $consumer->read(timeout: 0.0);
+
+        $this->invokeConsumerUpdate($consumer, false);
+
+        $this->assertSame($expected, $this->storedOffsetValues($stored));
     }
 
     public function testDeactivationStoresPositionAheadOfStoredOffset(): void

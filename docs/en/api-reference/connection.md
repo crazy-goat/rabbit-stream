@@ -1198,8 +1198,8 @@ public function createConsumer(
 |-----------|------|----------|-------------|
 | `$stream` | `string` | Yes | Name of the stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification (see `OffsetSpec` factory methods) |
-| `$name` | `?string` | No | Consumer name for offset tracking. Required for `storeOffset()`, `queryOffset()`, and `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or `$autoCommit` is above 0, and at `storeOffset()`/`queryOffset()` otherwise. |
-| `$autoCommit` | `int` | No | Auto-commit interval (number of messages); each store writes the last processed offset. `0` disables auto-commit. |
+| `$name` | `?string` | No | Consumer name for offset tracking. Required for `storeOffset()`, `queryOffset()`, and `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set), and at `storeOffset()`/`queryOffset()` otherwise. |
+| `$autoCommit` | `int` | No | Auto-commit interval (number of messages); each store writes the last processed offset. `0` disables the count trigger. |
 | `$initialCredit` | `int` | No | Initial (and minimum) number of chunks in flight, 1–32767. Default: `10` |
 | `$filterValues` | `array<int, string>` | No | Broker-side stream filtering values (`filter.0`, `filter.1`, ... properties). Chunk-granular — see the [Consumer API reference](consumer.md). |
 | `$matchUnfiltered` | `bool` | No | When `$filterValues` is non-empty, also deliver messages published with no filter value. |
@@ -1210,7 +1210,7 @@ public function createConsumer(
 | `$verifyCrc` | `bool` | No | Verify the CRC32 in every chunk header (default `true`). A mismatching chunk is rejected with `DeserializationException`. Disable only where the cost matters or corruption is handled upstream. |
 | `$maxBufferSize` | `int` | No | **Message**-granular back-pressure ceiling: the target maximum number of unread messages held in memory (default `1000`). Must be positive. A delivered chunk is atomic and is never split or dropped, so the buffer can overshoot by the chunks already in flight; once the unread count reaches the limit no new credit is granted until `read()`/`readOne()` drains the buffer. See [Consumer Flow Control](consumer.md#flow-control). |
 | `$postFilter` | `?callable` | No | Optional client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message (#1155). Null keeps every message. |
-| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit trigger in seconds (#1158): stores the last processed offset when at least this interval elapsed since the last auto-commit store. Must be greater than 0 when set; null disables it. Evaluated when messages are processed (no background timer). Enables auto-commit on its own, so the final offset is also stored by `close()` and on deactivation. |
 
 #### OffsetSpec Factory Methods
 
@@ -1231,7 +1231,7 @@ public function createConsumer(
   - `$maxBufferSize` is not positive, or `$initialCredit` is outside 1 to 32767
   - `$creditWindowBytes` is negative, or `$maxDecodeDepth` is below 1
   - `$singleActiveConsumer` is set without `$name`
-  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or `$autoCommit` is above 0
+  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set)
   - the serialized request exceeds the negotiated outgoing frame size
 - `ProtocolException` - If the broker rejects the Subscribe with a non-OK response code, or the response has an unexpected command or version
 - `DeserializationException` - If a response frame cannot be deserialized
@@ -1366,7 +1366,7 @@ public function createSuperStreamConsumer(
 |-----------|------|----------|-------------|
 | `$superStream` | `string` | Yes | Name of the super stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification, applied to every partition |
-| `$name` | `?string` | No | Consumer name, shared by every partition's subscription. Required for `singleActiveConsumer` — the broker groups the per-partition subscriptions into one single-active-consumer group *per partition* using this shared name. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or `$autoCommit` is above 0, and at `storeOffset()`/`queryOffset()` otherwise. |
+| `$name` | `?string` | No | Consumer name, shared by every partition's subscription. Required for `singleActiveConsumer` — the broker groups the per-partition subscriptions into one single-active-consumer group *per partition* using this shared name. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set), and at `storeOffset()`/`queryOffset()` otherwise. |
 | `$autoCommit` | `int` | No | Auto-commit interval (messages), passed through to every partition's `Consumer` |
 | `$initialCredit` | `int` | No | Initial flow control credits, passed through to every partition's `Consumer` |
 | `$singleActiveConsumer` | `bool` | No | Enables single active consumer per partition. Requires `$name`. |
@@ -1389,7 +1389,7 @@ public function createSuperStreamConsumer(
 - `InvalidArgumentException` - If one of these cases occurs:
   - a Consumer argument is out of range, including a non-positive `$maxBufferSize`
   - `$singleActiveConsumer` is set without `$name`
-  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or `$autoCommit` is above 0
+  - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set)
   - a `partitions()` request or a per-partition `Subscribe` request exceeds the negotiated outgoing frame size
 - `DeserializationException` - If a response frame cannot be deserialized
 - `TimeoutException` - If a response does not arrive in time

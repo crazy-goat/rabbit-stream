@@ -448,8 +448,9 @@ $consumer = $connection->createConsumer(
 ### How It Works
 
 1. **Counter-based**: The consumer counts messages and stores the offset every N messages
-2. **Final commit on close**: When `close()` is called, the final offset is stored
-3. **Requires named consumer**: Auto-commit only works with named consumers
+2. **Time-based**: With `autoCommitIntervalSeconds`, it also stores when the interval has elapsed, checked as messages are processed
+3. **Final commit on close**: When `close()` is called, the final offset is stored, with either trigger set
+4. **Requires named consumer**: Auto-commit only works with named consumers
 
 ### What Gets Stored
 
@@ -672,7 +673,8 @@ if ($consumer->isActive()) {
 
 By default, when this consumer is activated it resumes right after its
 stored offset (or its initial `OffsetSpec` if nothing was stored yet). When
-it is deactivated, it drops its unread messages. With `autoCommit` enabled and a
+it is deactivated, it drops its unread messages. With auto-commit enabled
+(`autoCommit` or `autoCommitIntervalSeconds`) and a
 `name` set, it also stores its position (the offset of the last message it
 processed), but only when that position is ahead of the stored offset. The next
 active consumer resumes one past the stored offset, so at or after that message.

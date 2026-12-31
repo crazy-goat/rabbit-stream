@@ -158,7 +158,10 @@ class Consumer implements ConsumerInterface
      *                            and by single-active-consumer grouping; null for an
      *                            anonymous consumer.
      * @param int $autoCommit Store the last processed offset automatically after
-     *                            this many processed messages; `0` disables auto-commit.
+     *                            this many processed messages; `0` disables the count trigger.
+     *                            With this or $autoCommitIntervalSeconds set, auto-commit
+     *                            is enabled: close() and the deactivation of a single
+     *                            active consumer also store the final offset.
      * @param int $initialCredit Initial (and minimum) number of chunks in flight,
      *                            1..MAX_CREDIT. It is the floor of the adaptive
      *                            credit target, not a cap on outstanding credit:
@@ -222,6 +225,7 @@ class Consumer implements ConsumerInterface
      *                            seconds (#1158): stores the last processed offset at most once
      *                            per interval, evaluated when messages are processed. Must be
      *                            greater than 0 when set; null disables the time trigger.
+     *                            Enables auto-commit on its own, see $autoCommit.
      * @param callable|null $onClose Called with the subscription id once close()
      *                            has run, so the owning Connection can reclaim it.
      * @param bool $verifyCrc Whether every delivered chunk's CRC-32 is verified
@@ -237,7 +241,7 @@ class Consumer implements ConsumerInterface
      *                            negative, $maxDecodeDepth is below 1,
      *                            $singleActiveConsumer is set without $name, $name is
      *                            longer than 255 bytes while $singleActiveConsumer is set
-     *                            or $autoCommit is above 0, or the serialized Subscribe
+     *                            or auto-commit is enabled, or the serialized Subscribe
      *                            request exceeds the negotiated outgoing frame size.
      * @throws ProtocolException If the broker rejects the Subscribe with a non-OK
      *                            response code.
@@ -295,7 +299,7 @@ class Consumer implements ConsumerInterface
         }
         if ($this->singleActiveConsumer) {
             ReferenceLength::assertValid($this->name, 'single-active-consumer name');
-        } elseif ($this->name !== null && $this->autoCommit > 0) {
+        } elseif ($this->name !== null && $this->isAutoCommitEnabled()) {
             // Auto-commit stores the offset after a message is read. A name that the
             // broker rejects would fail there, after the message left the buffer (#932).
             ReferenceLength::assertValid($this->name, 'consumer name');
@@ -581,7 +585,7 @@ class Consumer implements ConsumerInterface
      */
     private function storeOwnPositionIfAhead(int $position, int $processed): void
     {
-        if ($this->autoCommit <= 0 || $this->name === null || $processed === 0) {
+        if (!$this->isAutoCommitEnabled() || $this->name === null || $processed === 0) {
             return;
         }
 
@@ -1176,7 +1180,7 @@ class Consumer implements ConsumerInterface
             // recreated is not stored on the new one (#1104).
             if (
                 $canSend
-                && $this->autoCommit > 0
+                && $this->isAutoCommitEnabled()
                 && $this->name !== null
                 && $this->messagesProcessed > 0
                 && $this->active
@@ -1213,6 +1217,15 @@ class Consumer implements ConsumerInterface
     public function isClosed(): bool
     {
         return $this->closed;
+    }
+
+    /**
+     * Whether a count or a time trigger is set; either one enables the final store
+     * on close() and on deactivation (#1252).
+     */
+    private function isAutoCommitEnabled(): bool
+    {
+        return $this->autoCommit > 0 || $this->autoCommitIntervalSeconds !== null;
     }
 
     private function maybeAutoCommit(): void

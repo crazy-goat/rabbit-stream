@@ -102,14 +102,24 @@ class ConsumerTest extends E2ETestCase
         usleep(250000);
         $producer->send('m1');
         $producer->waitForConfirms(timeout: 5);
-        $producer->close();
 
         $second = $consumer->readOne(timeout: 5.0);
         $this->assertNotNull($second);
         $this->assertSame(1, $second->getOffset());
         $this->assertSame(1, $connection->queryOffset($consumerName, $this->streamName));
 
+        $producer->send('m2');
+        $producer->waitForConfirms(timeout: 5);
+        $producer->close();
+
+        $third = $consumer->readOne(timeout: 5.0);
+        $this->assertNotNull($third);
+        // Not necessarily 2: the offset store above takes an offset in the stream log.
+        $this->assertGreaterThan(1, $third->getOffset());
+
+        // close() stores the final offset with only the time trigger set (#1252).
         $consumer->close();
+        $this->assertSame($third->getOffset(), $connection->queryOffset($consumerName, $this->streamName));
     }
 
     public function testPostFilterDropsRejectedMessages(): void

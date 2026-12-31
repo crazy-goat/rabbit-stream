@@ -1711,7 +1711,7 @@ class Connection implements ConnectionInterface
      *                                 (storeOffset()/queryOffset()) and for
      *                                 $singleActiveConsumer.
      * @param int $autoCommit Number of messages between automatic offset commits;
-     *                                 `0` disables auto-commit.
+     *                                 `0` disables the count trigger.
      * @param int $initialCredit Initial (and minimum) number of chunks in flight,
      *                                 1..Consumer::MAX_CREDIT.
      * @param array<int, string> $filterValues Stream filtering values, sent as `filter.0`,
@@ -1755,7 +1755,7 @@ class Connection implements ConnectionInterface
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
-     *                                 or $autoCommit is above 0, or the serialized request
+     *                                 or auto-commit is enabled, or the serialized request
      *                                 exceeds the negotiated outgoing frame size.
      * @throws ProtocolException If the broker rejects the Subscribe with a non-OK response
      *                                 code, or the response has an unexpected command or version.
@@ -1984,7 +1984,7 @@ class Connection implements ConnectionInterface
      *                                 (including a non-positive $maxBufferSize),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
-     *                                 or $autoCommit is above 0, or a partitions() request
+     *                                 or auto-commit is enabled, or a partitions() request
      *                                 or a per-partition Subscribe request exceeds the
      *                                 negotiated outgoing frame size.
      * @throws DeserializationException If a response frame cannot be deserialized.
