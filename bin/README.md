@@ -257,6 +257,23 @@ php bin/check-e2e-readloop-timeouts.php path/to/root     # any repository root w
 Exit codes: `0` clean, `1` a `readLoop()` call without a bounded timeout, `2` usage error.
 The check runs inside `bin/lint.sh`.
 
+## check-inline-class-names.php
+
+Enforces "never use fully-qualified class names inline" (#1033) in `src/`, `tests/`, `examples/`
+and `bin/`. PHP-CS-Fixer imports most inline names (`fully_qualified_strict_types` and
+`global_namespace_import`, so `bin/lint.sh --fix` repairs them). This script reports every class name
+that is left, for example when the short name is taken in the file and needs `use ... as Alias`.
+Functions, constants, strings and comments (docblocks too) are not checked. PHP-CS-Fixer still
+shortens a global class in a docblock (`\Throwable` to `Throwable`).
+
+```bash
+php bin/check-inline-class-names.php                  # repo root
+php bin/check-inline-class-names.php path/to/root     # any repository root with src/
+```
+
+Exit codes: `0` clean, `1` an inline name or a file that does not parse, `2` usage error.
+The check runs inside `bin/lint.sh`.
+
 ## check-api-signature.php
 
 This script compares the public API of `src/` with the newest release tag (#918). It shows each

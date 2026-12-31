@@ -192,7 +192,10 @@ examples/         # Working usage examples
 - Nullsafe operator and null coalescing where applicable
 
 ### Imports
-- Always use `use` statements; never use fully-qualified class names inline
+- Always use `use` statements; never use fully-qualified class names inline. `bin/lint.sh` enforces this
+  in `src/`, `tests/`, `examples/` and `bin/`: PHP-CS-Fixer imports the names (`bin/lint.sh --fix`), and
+  `bin/check-inline-class-names.php` reports the rest (on a name clash, use `use ... as Alias`).
+  Functions, constants and docblocks are outside the rule
 - Group imports: standard library first, then project namespaces alphabetically
 - No unused imports
 
