@@ -684,7 +684,7 @@ public function getMetadata(array $streams): MetadataResponseV1
 - Each `StreamMetadata` has:
   - `getStreamName()` - Stream name
   - `getResponseCode()` - Response code (OK or error)
-  - `getLeaderReference()` - Leader broker reference
+  - `getLeaderReference()` - Leader broker reference; 65535 (0xFFFF) means no leader is available, even when the response code is OK
   - `getReplicasReferences()` - Replica broker references
 
 #### Exceptions

@@ -218,7 +218,10 @@ foreach ($metadata->getBrokers() as $broker) {
 foreach ($metadata->getStreamMetadata() as $streamMeta) {
     echo "Stream: {$streamMeta->getStreamName()}\n";
     echo "  Response Code: {$streamMeta->getResponseCode()}\n";
-    echo "  Leader: Broker {$streamMeta->getLeaderReference()}\n";
+    $leader = $streamMeta->getLeaderReference();
+    echo $leader === 65535
+        ? "  Leader: none available\n"
+        : "  Leader: Broker {$leader}\n";
     echo "  Replicas: " . implode(', ', $streamMeta->getReplicasReferences()) . "\n";
 }
 ```
