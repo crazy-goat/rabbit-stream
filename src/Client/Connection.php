@@ -70,6 +70,7 @@ use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\KeyValue;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
+use CrazyGoat\RabbitStream\VO\Secret;
 use CrazyGoat\RabbitStream\VO\TlsConfig;
 use OutOfBoundsException;
 use Psr\Log\LoggerInterface;
@@ -1095,11 +1096,13 @@ class Connection implements ConnectionInterface
         $request = new SaslAuthenticateRequestV1($mechanism->value, $credentials->user, $password);
         // Stored when the OK is read, not when request() returns: replies arrive in the order
         // of the requests, so a renewal made by a handler during this call stays the last one.
+        // The connection holds the listener meanwhile, so a dump would show a plain string.
+        $secret = new Secret($password);
         $verdict = null;
-        ResponseListeners::listen($request, function (object $result) use (&$verdict, $credentials, $password): void {
+        ResponseListeners::listen($request, function (object $result) use (&$verdict, $credentials, $secret): void {
             $verdict = $result;
             if ($result instanceof SaslAuthenticateResponseV1) {
-                $credentials->accept($password);
+                $credentials->accept($secret->reveal());
             }
         });
 

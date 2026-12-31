@@ -115,6 +115,29 @@ final class CredentialRenewalE2ETest extends E2ETestCase
         $connection->close();
     }
 
+    public function testDumpInAHandlerDuringARenewalDoesNotShowThePassword(): void
+    {
+        $connection = $this->createConnection();
+        $dump = '';
+        $producer = $connection->createProducer(
+            $this->stream,
+            onConfirm: static function () use (&$dump, $connection): void {
+                $dump = print_r($connection, true);
+            }
+        );
+        $producer->send('message');
+
+        try {
+            // The confirm was sent before the renewal reply, so the handler runs inside the call.
+            $connection->renewCredentials('wrong-S3cr3t');
+            self::fail('Expected AuthenticationException');
+        } catch (AuthenticationException) {
+        }
+
+        self::assertNotSame('', $dump);
+        self::assertStringNotContainsString('S3cr3t', $dump);
+    }
+
     public function testReconnectAfterARenewalAndAfterARejection(): void
     {
         $connection = Connection::create(

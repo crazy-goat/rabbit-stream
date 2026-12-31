@@ -326,6 +326,28 @@ final class CredentialRenewalTest extends TestCase
         self::assertStringNotContainsString('pw-S3cr3t', $dump);
     }
 
+    public function testDumpsDuringARenewalDoNotShowThePassword(): void
+    {
+        $connection = $this->connect(reconnect: true);
+        $dump = '';
+        $this->reply = function (SaslAuthenticateRequestV1 $request) use (&$dump, $connection): object {
+            $this->sent = []; // the mock holds this test case, and so the recorded frames
+            $listener = ResponseListeners::of($request);
+            self::assertNotNull($listener);
+            ob_start();
+            // StreamConnection holds the listener until the reply is read; here it is a mock.
+            var_dump($connection, $request, $listener);
+            $dump = ob_get_clean() . print_r([$connection, $request, $listener], true);
+
+            return $this->ok($request);
+        };
+
+        $connection->renewCredentials('pw-S3cr3t');
+
+        self::assertNotSame('', $dump);
+        self::assertStringNotContainsString('pw-S3cr3t', $dump);
+    }
+
     public function testRenewalPasswordIsASensitiveParameter(): void
     {
         foreach ([[Connection::class, 'renewCredentials', 0], [Connection::class, 'create', 20]] as [$c, $m, $i]) {
