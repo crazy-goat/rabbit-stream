@@ -37,6 +37,7 @@ class Connection
     public function createStream(string $name, array $arguments = []): void;
     public function deleteStream(string $name): void;
     public function streamExists(string $name): bool;
+    public function streamStatus(string $stream): ResponseCodeEnum;
     public function getStreamStats(string $name): array;
     public function getMetadata(array $streams): MetadataResponseV1;
     
@@ -530,7 +531,7 @@ $connection->deleteStream('my-stream');
 
 ### streamExists()
 
-Check if a stream exists.
+Check if the broker reports a stream with the `OK` code.
 
 ```php
 public function streamExists(string $name): bool
@@ -544,7 +545,7 @@ public function streamExists(string $name): bool
 
 #### Return Value
 
-`bool` - `true` if the stream exists, `false` otherwise
+`bool` - `true` only if the broker reports the stream with the `OK` code. `false` does not prove that the stream is missing: it covers every other code, for example `ACCESS_REFUSED` or `STREAM_NOT_AVAILABLE`. It also covers a reply without an entry for the stream. To create a missing stream, use [streamStatus()](#streamstatus).
 
 #### Exceptions
 
@@ -558,7 +559,52 @@ public function streamExists(string $name): bool
 #### Example
 
 ```php
-if (!$connection->streamExists('my-stream')) {
+if ($connection->streamExists('my-stream')) {
+    echo "The stream exists\n";
+}
+```
+
+---
+
+### streamStatus()
+
+Return the response code that the broker reports for a stream.
+
+```php
+public function streamStatus(string $stream): ResponseCodeEnum
+```
+
+#### Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `$stream` | `string` | Yes | Name of the stream to check |
+
+#### Return Value
+
+`ResponseCodeEnum` - the per-stream code from the Metadata response. A non-OK code is a normal result, not an exception:
+
+- `OK` - The stream exists. This does not prove that the leader is available: RabbitMQ 4.4.2 also sends `OK` when the node of the leader is down, with the leader reference 65535 in the metadata.
+- `STREAM_NOT_EXIST` - The stream does not exist
+- `STREAM_NOT_AVAILABLE` - The stream exists but has no leader at the moment. Wait and try again.
+- `ACCESS_REFUSED` - The user has no permission for this stream name. The broker sends this code for a missing stream too.
+- Any other code - The broker did not say whether the stream exists. Do not create the stream.
+
+#### Exceptions
+
+- `ProtocolException` - If the response has no entry for the stream, carries a code that `ResponseCodeEnum` does not know, or has an unexpected command or version
+- `UnexpectedResponseException` - If the server returns an unexpected response
+- `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
+- `ConnectionException` - If the socket is not connected, or a write or read fails
+- `DeserializationException` - If the response frame cannot be deserialized
+- `TimeoutException` - If the response does not arrive in time
+
+#### Example
+
+```php
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
+
+if ($connection->streamStatus('my-stream') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection->createStream('my-stream');
 }
 ```
@@ -1735,12 +1781,13 @@ Creating and managing streams programmatically:
 
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 
 $connection = Connection::create('localhost');
 
 // Ensure stream exists with proper configuration
 $streamName = 'events';
-if (!$connection->streamExists($streamName)) {
+if ($connection->streamStatus($streamName) === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection->createStream($streamName, [
         'max-length-bytes' => '1073741824',  // 1GB
         'max-age' => '7D',                   // 7 days

@@ -19,12 +19,14 @@ class ConnectionTest extends E2ETestCase
 
         // Verify stream exists
         $this->assertTrue($connection->streamExists($streamName));
+        $this->assertSame(ResponseCodeEnum::OK, $connection->streamStatus($streamName));
 
         // Delete stream
         $connection->deleteStream($streamName);
 
         // Verify stream no longer exists
         $this->assertFalse($connection->streamExists($streamName));
+        $this->assertSame(ResponseCodeEnum::STREAM_NOT_EXIST, $connection->streamStatus($streamName));
 
         // Close connection gracefully
         $connection->close();

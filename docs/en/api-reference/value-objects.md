@@ -951,11 +951,12 @@ Used in:
 ```php
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 
 $connection = Connection::create(host: 'localhost', port: 5552);
 
 // Create the stream once. Skip this step when the stream exists.
-if (!$connection->streamExists('my-stream')) {
+if ($connection->streamStatus('my-stream') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection->createStream('my-stream');
 }
 

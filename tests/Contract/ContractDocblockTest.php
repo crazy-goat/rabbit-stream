@@ -103,6 +103,14 @@ class ContractDocblockTest extends TestCase
             'DeserializationException',
             'TimeoutException',
         ],
+        'ConnectionInterface::streamStatus' => [
+            'ProtocolException',
+            'UnexpectedResponseException',
+            'InvalidArgumentException',
+            'ConnectionException',
+            'DeserializationException',
+            'TimeoutException',
+        ],
         'ConnectionInterface::getStreamStats' => [
             'ProtocolException',
             'UnexpectedResponseException',

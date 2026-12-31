@@ -53,6 +53,7 @@ use CrazyGoat\RabbitStream\VO\CommandVersion;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\Statistic;
 use CrazyGoat\RabbitStream\VO\StreamMetadata;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -280,6 +281,70 @@ class ConnectionTest extends TestCase
         $this->assertGreaterThanOrEqual(1, count($capturedRequests));
         $this->assertInstanceOf(MetadataRequestV1::class, $capturedRequests[0]);
         $this->assertEquals(['non-existing-stream'], $capturedRequests[0]->toArray()['streams']);
+    }
+
+    /** @return iterable<string, array{ResponseCodeEnum, bool}> */
+    public static function streamCodeProvider(): iterable
+    {
+        yield 'OK' => [ResponseCodeEnum::OK, true];
+        yield 'STREAM_NOT_EXIST' => [ResponseCodeEnum::STREAM_NOT_EXIST, false];
+        yield 'STREAM_NOT_AVAILABLE' => [ResponseCodeEnum::STREAM_NOT_AVAILABLE, false];
+        yield 'ACCESS_REFUSED' => [ResponseCodeEnum::ACCESS_REFUSED, false];
+    }
+
+    #[DataProvider('streamCodeProvider')]
+    public function testStreamStatusReturnsTheCodeAndStreamExistsOnlyTrueForOk(
+        ResponseCodeEnum $code,
+        bool $exists
+    ): void {
+        $connection = $this->createConnectionWithStreamMetadata(new StreamMetadata('orders', $code->value, 0, []));
+
+        $this->assertSame($code, $connection->streamStatus('orders'));
+        $this->assertSame($exists, $connection->streamExists('orders'));
+    }
+
+    public function testStreamStatusThrowsWhenTheReplyHasNoEntryForTheStream(): void
+    {
+        $connection = $this->createConnectionWithStreamMetadata(new StreamMetadata('other', 0x01, 1, []));
+
+        $this->assertFalse($connection->streamExists('orders'));
+
+        try {
+            $connection->streamStatus('orders');
+            $this->fail('Expected ProtocolException');
+        } catch (ProtocolException $e) {
+            $this->assertSame('Metadata response has no entry for stream "orders"', $e->getMessage());
+            $this->assertNull($e->getResponseCode());
+        }
+    }
+
+    public function testStreamStatusThrowsOnAnUnknownCode(): void
+    {
+        $connection = $this->createConnectionWithStreamMetadata(new StreamMetadata('orders', 0x7f, 0, []));
+
+        $this->assertFalse($connection->streamExists('orders'));
+
+        try {
+            $connection->streamStatus('orders');
+            $this->fail('Expected ProtocolException');
+        } catch (ProtocolException $e) {
+            $this->assertSame(
+                'Unexpected response code for stream "orders": 0x007f (unknown)',
+                $e->getMessage()
+            );
+            $this->assertNull($e->getResponseCode());
+        }
+    }
+
+    /** A connection whose first two replies are a Metadata response with the given entry. */
+    private function createConnectionWithStreamMetadata(StreamMetadata $entry): Connection
+    {
+        $streamConnection = $this->createMockStreamConnection();
+        $metadata = new MetadataResponseV1([], [$entry]);
+        $streamConnection->method('readMessage')
+            ->willReturnOnConsecutiveCalls($metadata, $metadata, new CloseResponseV1());
+
+        return $this->createConnectionWithMock($streamConnection);
     }
 
     public function testDeleteStreamSendsCorrectRequest(): void

@@ -1084,12 +1084,13 @@ class Connection implements ConnectionInterface
     /**
      * Check whether a stream exists on the broker.
      *
-     * Absence is a normal result (`false`), not an exception: the Metadata
-     * response carries a per-stream response code rather than a single top-level
-     * one, so a missing stream is not asserted.
+     * `false` means "not reported as OK", not "does not exist". It covers every other
+     * per-stream code (for example ACCESS_REFUSED or STREAM_NOT_AVAILABLE), an unknown code
+     * and a reply without an entry for the stream. Do not create a stream because this
+     * method returned `false`; use {@see self::streamStatus()} for that.
      *
      * @param string $name Stream name.
-     * @return bool True if the broker reports the stream with an OK response code.
+     * @return bool True only if the broker reports the stream with an OK response code.
      * @throws ProtocolException If the response has an unexpected command or version.
      * @throws UnexpectedResponseException If the server replies with something other than a
      *                                 Metadata response.
@@ -1101,16 +1102,53 @@ class Connection implements ConnectionInterface
      */
     public function streamExists(string $name): bool
     {
-        $response = $this->streamConnection->request(new MetadataRequestV1([$name]));
-        if (!$response instanceof MetadataResponseV1) {
-            throw UnexpectedResponseException::create(MetadataResponseV1::class, $response);
+        return $this->queryStreamCode($name) === ResponseCodeEnum::OK->value;
+    }
+
+    /**
+     * Return the response code that the broker reports for a stream.
+     *
+     * A non-OK code is a normal result, not an exception. Create a missing stream only
+     * when the result is STREAM_NOT_EXIST. OK means that the stream exists, not that its
+     * leader is available.
+     *
+     * @param string $stream Stream name.
+     * @return ResponseCodeEnum The per-stream code from the Metadata response.
+     * @throws ProtocolException If the response has no entry for the stream, carries a code
+     *                                 that ResponseCodeEnum does not know, or has an
+     *                                 unexpected command or version.
+     * @throws UnexpectedResponseException If the server replies with something other than a
+     *                                 Metadata response.
+     * @throws InvalidArgumentException If the serialized request exceeds the negotiated
+     *                                 outgoing frame size.
+     * @throws ConnectionException If the socket is not connected or a write or read fails.
+     * @throws DeserializationException If the response frame cannot be deserialized.
+     * @throws TimeoutException If the response does not arrive in time.
+     */
+    public function streamStatus(string $stream): ResponseCodeEnum
+    {
+        $code = $this->queryStreamCode($stream);
+        if ($code === null) {
+            throw new ProtocolException("Metadata response has no entry for stream \"{$stream}\"");
         }
-        foreach ($response->getStreamMetadata() as $meta) {
-            if ($meta->getStreamName() === $name) {
-                return $meta->getResponseCode() === ResponseCodeEnum::OK->value;
+
+        return ResponseCodeEnum::tryFrom($code) ?? throw new ProtocolException(
+            sprintf('Unexpected response code for stream "%s": 0x%04x (unknown)', $stream, $code)
+        );
+    }
+
+    /**
+     * The raw per-stream Metadata code, or null when the reply has no entry for the stream.
+     */
+    private function queryStreamCode(string $stream): ?int
+    {
+        foreach ($this->getMetadata([$stream])->getStreamMetadata() as $meta) {
+            if ($meta->getStreamName() === $stream) {
+                return $meta->getResponseCode();
             }
         }
-        return false;
+
+        return null;
     }
 
     /**

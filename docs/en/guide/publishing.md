@@ -344,12 +344,13 @@ IDs 1-5:
 ```php
 <?php
 use CrazyGoat\RabbitStream\Client\Connection;
+use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 
 // First run - publish messages with IDs 1-5
 $connection1 = Connection::create(host: '127.0.0.1', port: 5552, user: 'guest', password: 'guest');
 
 // Create the stream once. Skip this step when the stream exists.
-if (!$connection1->streamExists('my-stream')) {
+if ($connection1->streamStatus('my-stream') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $connection1->createStream('my-stream');
 }
 

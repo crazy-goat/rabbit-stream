@@ -203,7 +203,7 @@ After a broker restart, a call can fail with `ProtocolException` and the respons
 2. Call `Connection::create()` to open a new connection.
 3. Create each producer and consumer again on the new connection.
 4. Use the same `name` for a producer or a consumer, so that the broker keeps its state.
-5. Create the stream once, outside the retry loop.
+5. Create the stream once, outside the retry loop. Create it only when `streamStatus()` returns `STREAM_NOT_EXIST`. `streamExists()` also returns `false` for other codes, such as `STREAM_NOT_AVAILABLE` for a stream that exists.
 
 ## Reconnect a Producer
 
@@ -220,7 +220,7 @@ use CrazyGoat\RabbitStream\Exception\ProtocolException;
 
 // Create the stream once, outside the retry loop.
 $setup = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
-if (!$setup->streamExists('orders')) {
+if ($setup->streamStatus('orders') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $setup->createStream('orders');
 }
 $setup->close();
@@ -281,7 +281,7 @@ use CrazyGoat\RabbitStream\VO\OffsetSpec;
 
 // Create the stream once, outside the retry loop.
 $setup = Connection::create(host: 'localhost', port: 5552, user: 'guest', password: 'guest');
-if (!$setup->streamExists('orders')) {
+if ($setup->streamStatus('orders') === ResponseCodeEnum::STREAM_NOT_EXIST) {
     $setup->createStream('orders');
 }
 $setup->close();

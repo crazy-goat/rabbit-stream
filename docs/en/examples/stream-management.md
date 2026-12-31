@@ -483,7 +483,7 @@ try {
     
     // Step 6: Verify deletion
     echo "Step 6: Verifying deletion...\n";
-    if (!$connection->streamExists($streamName)) {
+    if ($connection->streamStatus($streamName) === ResponseCodeEnum::STREAM_NOT_EXIST) {
         echo "✓ Stream no longer exists: confirmed\n\n";
     } else {
         throw new \RuntimeException("Stream should be deleted but still exists");
@@ -663,12 +663,12 @@ class StreamManager
     public function __construct(private Connection $connection) {}
     
     /**
-     * Ensure a stream exists, creating it if necessary.
+     * Create a stream if the broker reports that it does not exist.
      */
     public function ensureStream(string $name, array $args = []): bool
     {
-        if ($this->connection->streamExists($name)) {
-            return false; // Already existed
+        if ($this->connection->streamStatus($name) !== ResponseCodeEnum::STREAM_NOT_EXIST) {
+            return false; // Not reported as missing, so do not create it
         }
         
         $this->connection->createStream($name, $args);
@@ -680,7 +680,7 @@ class StreamManager
      */
     public function deleteIfExists(string $name): bool
     {
-        if (!$this->connection->streamExists($name)) {
+        if ($this->connection->streamStatus($name) === ResponseCodeEnum::STREAM_NOT_EXIST) {
             return false; // Didn't exist
         }
         
