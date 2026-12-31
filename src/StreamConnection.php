@@ -118,6 +118,7 @@ class StreamConnection
     private array $connectionLostHandlers = [];
     /** @var null|callable(string): void */
     private $connectionLostObserver;
+    private bool $closingAfterFailure = false;
     /** @var array<int, callable> */
     private array $subscriberCallbacks = [];
     /** @var array<int, callable> */
@@ -989,9 +990,10 @@ class StreamConnection
     }
 
     /**
-     * Register (or clear) a connection-lost observer (#1156 metrics). Unlike
-     * the per-id handlers it survives losses, runs even when no handler is
-     * registered, and its exceptions are logged and never propagated.
+     * Register (or clear) a connection-lost observer (#1156 metrics). It runs
+     * once when an established connection fails, never for a deliberate close().
+     * Unlike the per-id handlers it survives losses, runs even when no handler
+     * is registered, and its exceptions are logged and never propagated.
      *
      * @param null|callable(string): void $observer Receives the loss reason.
      */
@@ -1006,6 +1008,21 @@ class StreamConnection
         unset($this->connectionLostHandlers[$handlerId]);
     }
 
+    /** Tell the metrics observer about a failure (#1156); it never propagates. */
+    private function observeConnectionLost(string $reason): void
+    {
+        if ($this->connectionLostObserver === null) {
+            return;
+        }
+        try {
+            ($this->connectionLostObserver)($reason);
+        } catch (Throwable $exception) {
+            $this->logger->error('Connection-lost observer failed', [
+                'exception' => $exception,
+            ]);
+        }
+    }
+
     /**
      * Notify every active producer once, before discarding the callbacks.
      *
@@ -1014,15 +1031,10 @@ class StreamConnection
      */
     private function notifyConnectionLost(string $reason): void
     {
-        // Metrics observer (#1156): runs even with no handlers, never propagates.
-        if ($this->connectionLostObserver !== null) {
-            try {
-                ($this->connectionLostObserver)($reason);
-            } catch (\Throwable $exception) {
-                $this->logger->error('Connection-lost observer failed', [
-                    'exception' => $exception,
-                ]);
-            }
+        // Set by closeAfterFailure(): a deliberate close() is not a lost connection.
+        if ($this->closingAfterFailure) {
+            $this->closingAfterFailure = false;
+            $this->observeConnectionLost('Connection was closed after a failure');
         }
         if ($this->connectionLostHandlers === []) {
             return;
@@ -1061,7 +1073,10 @@ class StreamConnection
      */
     private function markDisconnected(string $reason): ?Throwable
     {
-        $this->connected = false;
+        if ($this->connected) {
+            $this->connected = false;
+            $this->observeConnectionLost($reason);
+        }
         try {
             $this->notifyConnectionLost($reason);
         } catch (Throwable $exception) {
@@ -1085,10 +1100,13 @@ class StreamConnection
      */
     private function closeAfterFailure(): ?Throwable
     {
+        $this->closingAfterFailure = true;
         try {
             $this->close();
         } catch (Throwable $exception) {
             return $exception;
+        } finally {
+            $this->closingAfterFailure = false;
         }
 
         return null;

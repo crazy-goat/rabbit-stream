@@ -3515,16 +3515,37 @@ class StreamConnectionTest extends TestCase
 
     public function testConnectionLostObserverRunsWithoutHandlersAndNeverPropagates(): void
     {
-        // GitHub #1156: the metrics observer runs on every loss, even
-        // with no per-id handlers, and a throwing observer is logged,
+        // GitHub #1156: the metrics observer runs once per failed connection,
+        // even with no per-id handlers, and a throwing observer is logged,
         // not propagated into the transport failure.
-        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        $this->assertNotFalse($pair);
-        [$client, $server] = $pair;
+        $reasons = [];
+        $observer = static function (string $reason) use (&$reasons): void {
+            $reasons[] = $reason;
+            throw new \RuntimeException('observer boom');
+        };
+        foreach (['markDisconnected', 'closeAfterFailure'] as $failurePath) {
+            [$client, $server] = $this->socketPair();
+            $connection = new StreamConnection('127.0.0.1', 5552);
+            $this->injectSocket($connection, $client);
+            $connection->setConnectionLostObserver($observer);
 
+            $method = new \ReflectionMethod($connection, $failurePath);
+            $arguments = $failurePath === 'markDisconnected' ? ['socket gone'] : [];
+            $this->assertNull($method->invoke($connection, ...$arguments));
+            $method->invoke($connection, ...$arguments);
+            $connection->close();
+
+            fclose($server);
+        }
+
+        $this->assertSame(['socket gone', 'Connection was closed after a failure'], $reasons);
+    }
+
+    public function testDeliberateCloseIsNotReportedAsALostConnection(): void
+    {
+        [$client, $server] = $this->socketPair();
         $connection = new StreamConnection('127.0.0.1', 5552);
         $this->injectSocket($connection, $client);
-
         $reasons = [];
         $connection->setConnectionLostObserver(
             static function (string $reason) use (&$reasons): void {
@@ -3532,20 +3553,19 @@ class StreamConnectionTest extends TestCase
             }
         );
 
-        $notify = new \ReflectionMethod($connection, 'notifyConnectionLost');
-        $notify->invoke($connection, 'socket gone');
-        $this->assertSame(['socket gone'], $reasons);
+        $connection->close();
 
-        $connection->setConnectionLostObserver(
-            static function (string $reason): void {
-                throw new \RuntimeException('observer boom');
-            }
-        );
-        $notify->invoke($connection, 'socket gone again');
-        $this->assertSame(['socket gone'], $reasons, 'the throwing observer was swallowed after logging');
-
-        fclose($client);
+        $this->assertSame([], $reasons);
         fclose($server);
+    }
+
+    /** @return array{resource, resource} */
+    private function socketPair(): array
+    {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertNotFalse($pair);
+
+        return [$pair[0], $pair[1]];
     }
 
 

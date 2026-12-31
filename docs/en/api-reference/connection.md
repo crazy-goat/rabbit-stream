@@ -1560,15 +1560,13 @@ Set (or clear) the metrics collector for this connection (#1156).
 public function setMetricsCollector(?MetricsCollectorInterface $collector): void
 ```
 
-The collector is propagated to every producer and consumer this connection has
-already created and to those created later (including super-stream partitions).
-Calls are synchronous from the publish/confirm/delivery/reconnect paths:
-`messagePublished()`, `messageConfirmed()` and `publishFailed()` fire
-per publishing id, `messageDelivered()` per delivered offset, and
-`connectionLost()`/`connectionReconnected()` around automatic reconnects.
-A throwing collector is caught and logged at error level; it never changes
-publish or consume behaviour. `null` (default) disables metrics.
+The collector is passed to every open producer and consumer of this connection
+and to those created later, including super-stream partitions. `null` (the
+default) disables metrics. A throwing collector is caught and logged at error
+level; it never changes publish or consume behaviour. The
+[Metrics guide](../guide/metrics.md) says when each hook fires.
 
+---
 
 ### getAdvertisedHost()
 

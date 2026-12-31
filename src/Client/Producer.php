@@ -341,11 +341,6 @@ class Producer implements ProducerInterface
     }
 
     /**
-     * Report and account for every publish whose outcome is now unknowable.
-     * Clearing the set before callbacks prevents re-entrant notifications from
-     * reporting an id twice.
-     */
-    /**
      * Set (or clear) the metrics collector reported to by this producer (#1156).
      *
      * @param MetricsCollectorInterface|null $collector The collector, or null to disable.
@@ -358,7 +353,7 @@ class Producer implements ProducerInterface
 
     private function notifyMessagePublished(int $publishingId): void
     {
-        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
             return;
         }
         try {
@@ -373,7 +368,7 @@ class Producer implements ProducerInterface
 
     private function notifyMessageConfirmed(int $publishingId): void
     {
-        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
             return;
         }
         try {
@@ -391,7 +386,7 @@ class Producer implements ProducerInterface
         int $errorCode,
         string $errorMessage
     ): void {
-        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
             return;
         }
         try {
@@ -403,6 +398,12 @@ class Producer implements ProducerInterface
             ]);
         }
     }
+
+    /**
+     * Report and account for every publish whose outcome is now unknowable.
+     * Clearing the set before callbacks prevents re-entrant notifications from
+     * reporting an id twice.
+     */
     private function failAllPending(int $code, string $reason): void
     {
         // Ids a close() drain timeout already reported (#989) stay visible in
@@ -461,15 +462,11 @@ class Producer implements ProducerInterface
      *                         rethrow (or ignore, when the loss is not an error
      *                         of the operation that triggered it).
      */
-    private function notifyLost(array $lost, int $code, string $reason = ''): ?\Throwable
+    private function notifyLost(array $lost, int $code, string $reason): ?\Throwable
     {
         $failure = null;
         foreach ($lost as $id) {
-            $this->notifyPublishFailed(
-                $id,
-                $code,
-                $reason !== '' ? $reason : sprintf('publish lost (error 0x%04x)', $code)
-            );
+            $this->notifyPublishFailed($id, $code, $reason);
         }
         if (!$this->onConfirm instanceof \Closure) {
             return null;
@@ -522,7 +519,9 @@ class Producer implements ProducerInterface
                             continue;
                         }
                         unset($this->pendingConfirms[$linkedId]);
-                        $this->notifyMessageConfirmed($linkedId);
+                        if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                            $this->notifyMessageConfirmed($linkedId);
+                        }
                         if ($this->onConfirm instanceof \Closure) {
                             try {
                                 ($this->onConfirm)(new ConfirmationStatus(true, publishingId: $linkedId));
@@ -716,7 +715,9 @@ class Producer implements ProducerInterface
             new PublishedMessage($this->publishingId, AmqpMessageEncoder::encodeDataSection($message))
         ), $timeout);
         $this->pendingConfirms[$this->publishingId] = true;
-        $this->notifyMessagePublished($this->publishingId);
+        if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+            $this->notifyMessagePublished($this->publishingId);
+        }
         $this->publishingId++;
     }
 
@@ -788,7 +789,9 @@ class Producer implements ProducerInterface
             ), $timeout);
         }
         $this->pendingConfirms[$this->publishingId] = true;
-        $this->notifyMessagePublished($this->publishingId);
+        if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+            $this->notifyMessagePublished($this->publishingId);
+        }
         $this->publishingId++;
     }
 
@@ -880,7 +883,9 @@ class Producer implements ProducerInterface
         $this->connection->sendMessage(new PublishRequestV1($this->publisherId, ...$published), $timeout);
         for ($id = $this->publishingId; $id < $publishingId; $id++) {
             $this->pendingConfirms[$id] = true;
-            $this->notifyMessagePublished($id);
+            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                $this->notifyMessagePublished($id);
+            }
         }
         $this->publishingId = $publishingId;
     }
@@ -1018,7 +1023,9 @@ class Producer implements ProducerInterface
         for ($offset = 0; $offset < $count; $offset++) {
             $id = $leadId + $offset;
             $this->pendingConfirms[$id] = true;
-            $this->notifyMessagePublished($id);
+            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                $this->notifyMessagePublished($id);
+            }
             $linkedIds[] = $id;
         }
         if ($count > 1) {
@@ -1274,7 +1281,7 @@ class Producer implements ProducerInterface
         foreach ($lost as $lostId) {
             $this->drainTimeoutReportedIds[$lostId] = true;
         }
-        $this->notifyLost($lost, self::DRAIN_TIMEOUT_ERROR_CODE);
+        $this->notifyLost($lost, self::DRAIN_TIMEOUT_ERROR_CODE, 'close confirm drain timeout');
     }
 
     /**

@@ -31,6 +31,7 @@ class Consumer
         ?float $autoCommitIntervalSeconds = null,
         ?LoggerInterface $logger = null,
         int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
+        ?MetricsCollectorInterface $metricsCollector = null,
     );
     
     // Reading methods
@@ -249,7 +250,8 @@ $messages = $consumer->read(timeout: 10.0);
 ### setMetricsCollector()
 
 Set (or clear) the metrics collector reported to by this consumer (#1156):
-`messageDelivered()` fires per buffered message offset.
+`messageDelivered()` fires for each message that enters the buffer (see the
+[Metrics guide](../guide/metrics.md)).
 
 ```php
 public function setMetricsCollector(?MetricsCollectorInterface $collector): void

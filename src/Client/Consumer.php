@@ -742,7 +742,9 @@ class Consumer implements ConsumerInterface
                         foreach ($messagesToBuffer as $message) {
                             $this->buffer[] = $message;
                             $this->unreadCount++;
-                            $this->notifyMessageDelivered($message->getOffset());
+                            if ($this->metricsCollector instanceof MetricsCollectorInterface) {
+                                $this->notifyMessageDelivered($message->getOffset());
+                            }
                         }
                     }
                     $this->observeChunkSize($chunkLength);
@@ -1291,7 +1293,7 @@ class Consumer implements ConsumerInterface
 
     private function notifyMessageDelivered(int $offset): void
     {
-        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
             return;
         }
         try {

@@ -8,6 +8,7 @@ use CrazyGoat\RabbitStream\Client\ConfirmationStatus;
 use CrazyGoat\RabbitStream\Client\Connection;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
 use CrazyGoat\RabbitStream\Exception\ConnectionException;
+use CrazyGoat\RabbitStream\Tests\Support\RecordingMetricsCollector;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
 
@@ -96,6 +97,10 @@ final class ReconnectE2ETest extends E2ETestCase
             ),
         );
         $this->plain = $this->createConnection();
+        $metrics = new RecordingMetricsCollector();
+        $this->recovering->setMetricsCollector($metrics);
+        $plainMetrics = new RecordingMetricsCollector();
+        $this->plain->setMetricsCollector($plainMetrics);
 
         $this->recovering->createStream($stream);
 
@@ -165,6 +170,20 @@ final class ReconnectE2ETest extends E2ETestCase
         $afterRestart = [];
         $this->collect($consumer, $afterRestart, 'after-restart', timeout: 10.0);
         self::assertSame(['after-restart'], $afterRestart, 'Resume after the last processed offset, no duplicate');
+
+        // Metrics (#1156): one loss and one reconnect for the recovering
+        // connection, one loss and no reconnect for the plain one.
+        $events = static fn(RecordingMetricsCollector $collector, string $prefix): int => count(array_filter(
+            $collector->events,
+            static fn(string $event): bool => str_starts_with($event, $prefix)
+        ));
+        self::assertSame(1, $events($metrics, 'lost '));
+        self::assertSame(1, $events($metrics, 'reconnected'));
+        self::assertSame(2, $events($metrics, 'published '));
+        self::assertSame(2, $events($metrics, 'confirmed '));
+        self::assertSame(2, $events($metrics, 'delivered '));
+        self::assertSame(1, $events($plainMetrics, 'lost '));
+        self::assertSame(0, $events($plainMetrics, 'reconnected'));
     }
 
     /**

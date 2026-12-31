@@ -110,6 +110,9 @@ class Connection implements ConnectionInterface
     private array $consumers = [];
     private ?MetricsCollectorInterface $metricsCollector = null;
 
+    /** True while reconnect() dials: the loss of an attempt's socket is not a lost session (#1156). */
+    private bool $dialing = false;
+
     /** @var array<int, \WeakReference<SuperStreamProducer>> Super-stream producers to mark partition-stale after a reconnect (#1131) */
     private array $superStreamProducers = [];
 
@@ -648,7 +651,7 @@ class Connection implements ConnectionInterface
 
     private function notifyMetricsConnectionLost(string $reason): void
     {
-        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+        if ($this->dialing || !$this->metricsCollector instanceof MetricsCollectorInterface) {
             return;
         }
         try {
@@ -662,7 +665,7 @@ class Connection implements ConnectionInterface
 
     private function notifyMetricsReconnected(): void
     {
-        if (!$this->metricsCollector instanceof \CrazyGoat\RabbitStream\Contract\MetricsCollectorInterface) {
+        if (!$this->metricsCollector instanceof MetricsCollectorInterface) {
             return;
         }
         try {
@@ -700,6 +703,7 @@ class Connection implements ConnectionInterface
         // An absolute limit for the handshake reads: with heartbeats on, a peer
         // that sends slowly would otherwise restart the read timeout (#1000).
         $this->streamConnection->setReadDeadline($deadline);
+        $this->dialing = true;
 
         try {
             while ($attempt < $settings->maxAttempts) {
@@ -766,6 +770,7 @@ class Connection implements ConnectionInterface
                     throw $exception;
                 }
 
+                $this->dialing = false;
                 $this->logger->info('Connection re-established', [
                     'attempt' => $attempt,
                     'maxAttempts' => $settings->maxAttempts,
@@ -835,6 +840,7 @@ class Connection implements ConnectionInterface
                 $lastFailure
             );
         } finally {
+            $this->dialing = false;
             $this->streamConnection->setSocketTimeout($observedSocketTimeout);
             $this->streamConnection->setReadDeadline(null);
         }
@@ -1897,9 +1903,9 @@ class Connection implements ConnectionInterface
             verifyCrc: $verifyCrc,
             postFilter: $postFilter,
             autoCommitIntervalSeconds: $autoCommitIntervalSeconds,
-            metricsCollector: $this->metricsCollector,
             logger: $this->logger,
             maxUncompressedChunkSize: $maxUncompressedChunkSize,
+            metricsCollector: $this->metricsCollector,
         );
         $this->consumers[$subscriptionId] = $consumer;
         return $consumer;
