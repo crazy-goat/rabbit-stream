@@ -1496,6 +1496,9 @@ public function supportsCommandVersion(KeyEnum $key, int $version): bool;
 When the handshake was unavailable (or the broker did not list the command),
 the v1 baseline is assumed: `true` for version 1, `false` for anything higher.
 
+The broker never lists `Deliver`. The result for `KeyEnum::DELIVER` and version 2 is
+therefore `false`, although RabbitMQ 3.11 and newer send version 2 frames.
+
 #### Parameters
 
 | Parameter | Type | Required | Description |

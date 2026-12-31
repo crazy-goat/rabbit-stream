@@ -153,7 +153,7 @@ final class HandshakeNegotiation
      * Deliver in its own reply, so supportsCommandVersion() cannot gate it: the
      * version gate of this exchange is the guard. Every admitted release parses
      * the Deliver key (`0x0008`) and switches the connection to version 2 when
-     * the advertised range ends at 2 (3.11 also requires that it starts at 1).
+     * the advertised range ends at 2 (early 3.11 releases also require that it starts at 1).
      *
      * @return list<CommandVersion> Ranges to advertise.
      */
