@@ -433,6 +433,7 @@ public function close(): void
 - `DeserializationException` - If an Unsubscribe response frame cannot be deserialized
 - `TimeoutException` - If an Unsubscribe response does not arrive in time
 - `InvalidArgumentException` - If an Unsubscribe or auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
+- `UnexpectedResponseException` - If a `ConsumerUpdate` handler throws
 
 #### Notes
 

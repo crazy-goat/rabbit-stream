@@ -401,6 +401,7 @@ class ContractDocblockTest extends TestCase
             'DeserializationException',
             'TimeoutException',
             'InvalidArgumentException',
+            'UnexpectedResponseException',
         ],
 
         // SuperStreamProducerInterface

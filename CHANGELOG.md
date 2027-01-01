@@ -1,3 +1,4 @@
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
@@ -5,6 +6,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+
+### Fixed
+
+- **SuperStreamConsumer::close() attempts all partitions (#1274)** - first exception rethrown after every partition is attempted.
+
 
 ## [2.1.0] - 2027-01-01
 

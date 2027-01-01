@@ -175,6 +175,7 @@ interface SuperStreamConsumerInterface
      * @throws TimeoutException If an Unsubscribe response does not arrive in time.
      * @throws InvalidArgumentException If an Unsubscribe (or an auto-commit StoreOffset)
      *                            frame exceeds the negotiated outgoing frame size.
+     * @throws UnexpectedResponseException If a ConsumerUpdate handler throws.
      */
     public function close(): void;
 }

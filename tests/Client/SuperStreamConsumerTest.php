@@ -9,6 +9,7 @@ use CrazyGoat\RabbitStream\Client\Consumer;
 use CrazyGoat\RabbitStream\Client\Message;
 use CrazyGoat\RabbitStream\Client\SuperStreamConsumer;
 use CrazyGoat\RabbitStream\Contract\ConsumerInterface;
+use CrazyGoat\RabbitStream\Exception\ConnectionException;
 use PHPUnit\Framework\TestCase;
 
 class SuperStreamConsumerTest extends TestCase
@@ -218,5 +219,20 @@ class SuperStreamConsumerTest extends TestCase
 
         $this->assertSame(['p0', 'p1'], $consumer->getPartitions());
         $this->assertSame(['p0' => $p0, 'p1' => $p1], $consumer->getConsumers());
+    }
+
+    public function testCloseAttemptsAllPartitionsAndRethrowsFirstException(): void
+    {
+        $p0Exception = new ConnectionException('p0 failed');
+        $p1Exception = new ConnectionException('p1 failed');
+        $p0 = $this->createMock(ConsumerInterface::class);
+        $p0->expects($this->once())->method('close')->willThrowException($p0Exception);
+        $p1 = $this->createMock(ConsumerInterface::class);
+        $p1->expects($this->once())->method('close')->willThrowException($p1Exception);
+        $readLoop = fn (): int => 0;
+        $consumer = new SuperStreamConsumer(['p0', 'p1'], ['p0' => $p0, 'p1' => $p1], Closure::fromCallable($readLoop));
+        $this->expectException(ConnectionException::class);
+        $this->expectExceptionMessage('p0 failed');
+        $consumer->close();
     }
 }

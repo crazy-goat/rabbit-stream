@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use Throwable;
 
 /**
  * Consumes from every partition of a super stream through one object.
@@ -423,11 +424,25 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      * @throws TimeoutException If an Unsubscribe response does not arrive in time.
      * @throws InvalidArgumentException If an Unsubscribe or auto-commit StoreOffset frame
      *                                  exceeds the negotiated outgoing frame size.
+     * @throws UnexpectedResponseException If a ConsumerUpdate handler throws while waiting
+     *                                     for an Unsubscribe reply.
      */
     public function close(): void
     {
-        foreach ($this->consumers as $consumer) {
-            $consumer->close();
+        $firstThrowable = null;
+        try {
+            foreach ($this->consumers as $consumer) {
+                try {
+                    $consumer->close();
+                } catch (Throwable $throwable) {
+                    $firstThrowable ??= $throwable;
+                }
+            }
+        } finally {
+            $this->consumers = [];
+        }
+        if ($firstThrowable instanceof Throwable) {
+            throw $firstThrowable;
         }
     }
 }
