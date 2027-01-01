@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-## [2.1.0] - 2026-12-31
+## [2.1.0] - 2027-01-01
 
 ### Added (BREAKING)
 - **Connection: renew the credentials of an open connection (#1157)** — `Connection::renewCredentials(string $password, float $timeout = 10.0)` sends a new `SaslAuthenticate` (PLAIN, the original username), so an OAuth 2 token can be replaced before it expires (RabbitMQ 3.13.0 or later). A rejected password closes the socket and throws `AuthenticationException`. `Connection::create()` gains an appended optional `$credentialsProvider`, asked on every connect and reconnect. The new method is also on `ConnectionInterface` (both recorded in `api-breaks.txt`). The automatic reconnect no longer keeps the password where `var_dump()` of the connection shows it.
