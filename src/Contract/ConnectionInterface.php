@@ -491,7 +491,7 @@ interface ConnectionInterface
      *                                 all subscription ids are in use.
      * @throws InvalidArgumentException If the connection already has maxSubscribers live
      *                                 consumers, $maxBufferSize is not positive, $initialCredit is
-     *                                 outside 1..Consumer::MAX_CREDIT, $creditWindowBytes is
+     *                                 outside 1..Consumer::MAX_CREDIT, $autoCommit or $creditWindowBytes is
      *                                 negative, $maxDecodeDepth is below 1,
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
@@ -626,7 +626,7 @@ interface ConnectionInterface
      *                                 all subscription ids are in use.
      * @throws InvalidArgumentException If the connection would exceed maxSubscribers live
      *                                 consumers (counting every partition), or a Consumer argument is out of range
-     *                                 (including a non-positive $maxBufferSize),
+     *                                 (including a non-positive $maxBufferSize or a negative $autoCommit),
      *                                 $singleActiveConsumer is set without $name, $name is
      *                                 longer than 255 bytes while $singleActiveConsumer is set
      *                                 or auto-commit is enabled, or a partitions() request

@@ -32,6 +32,12 @@ class StreamMetadata implements FromStreamBufferInterface, ToArrayInterface, Fro
         return $this->responseCode;
     }
 
+    /**
+     * Broker reference of the stream leader.
+     *
+     * 65535 (0xFFFF) means no leader is available, even when the response
+     * code is OK; no broker in the metadata has that reference.
+     */
     public function getLeaderReference(): int
     {
         return $this->leaderReference;

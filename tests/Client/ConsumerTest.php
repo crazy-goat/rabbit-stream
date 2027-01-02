@@ -1260,6 +1260,16 @@ class ConsumerTest extends TestCase
         );
     }
 
+    public function testNegativeAutoCommitFailsAtCreation(): void
+    {
+        $connection = $this->createMock(StreamConnection::class);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('autoCommit must be >= 0');
+
+        new Consumer($connection, 'test-stream', 1, OffsetSpec::first(), name: 'my-consumer', autoCommit: -1);
+    }
+
     public function testAutoCommitIntervalMustBePositive(): void
     {
         $connection = $this->createMock(StreamConnection::class);
