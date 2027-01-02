@@ -45,11 +45,11 @@ $connection->createStream('my-stream', [
 |----------|------|-------------|---------|
 | `max-length-bytes` | string | Maximum total size of stream in bytes | `'1000000000'` (1 GB) |
 | `max-age` | string | Maximum age of messages | `'24h'`, `'7D'` |
-
-The `max-age` unit is case-sensitive: days are written `D` (for example `'7D'`); the broker rejects lowercase `'7d'`.
 | `stream-max-segment-size-bytes` | string | Maximum size of segment files | `'500000000'` (500 MB) |
 | `initial-cluster-size` | string | Initial number of replicas | `'3'` |
 | `queue-leader-locator` | string | Policy for leader placement | `'client-local'`, `'balanced'` |
+
+The `max-age` unit is case-sensitive: days are written `D` (for example `'7D'`); the broker rejects lowercase `'7d'`.
 
 ### Error Handling: STREAM_ALREADY_EXISTS
 
