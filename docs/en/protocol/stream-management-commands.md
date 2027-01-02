@@ -164,7 +164,7 @@ port:      uint32 (broker port)
 ```
 stream:            string (stream name)
 responseCode:      uint16 (0x0001 = OK, or error code)
-leaderReference:   uint16 (broker ID of leader)
+leaderReference:   uint16 (broker ID of leader; 65535 = no leader available, also with response code OK)
 replicaReferences: uint16[] (broker IDs of replicas)
 ```
 

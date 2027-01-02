@@ -643,8 +643,8 @@ public function __construct(
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `$streamName` | `string` | Yes | Name of the stream |
-| `$responseCode` | `int` | Yes | Response code (0 for success) |
-| `$leaderReference` | `int` | Yes | Reference ID of the leader broker |
+| `$responseCode` | `int` | Yes | Response code (1, `ResponseCodeEnum::OK`, for success) |
+| `$leaderReference` | `int` | Yes | Reference ID of the leader broker; 65535 (0xFFFF) means no leader is available |
 | `$replicasReferences` | `array<int, int>` | Yes | Array of replica broker reference IDs |
 
 ### Getters
@@ -663,7 +663,7 @@ Returns the stream name.
 public function getResponseCode(): int
 ```
 
-Returns the response code (0 indicates success).
+Returns the response code (1, `ResponseCodeEnum::OK`, indicates success).
 
 #### getLeaderReference()
 
@@ -671,7 +671,7 @@ Returns the response code (0 indicates success).
 public function getLeaderReference(): int
 ```
 
-Returns the leader broker reference ID.
+Returns the leader broker reference ID. 65535 (0xFFFF) means no leader is available, even when the response code is OK; no broker in the metadata has that reference.
 
 #### getReplicasReferences()
 
@@ -704,20 +704,20 @@ use CrazyGoat\RabbitStream\VO\StreamMetadata;
 // Create stream metadata
 $metadata = new StreamMetadata(
     streamName: 'my-stream',
-    responseCode: 0,
+    responseCode: 1,
     leaderReference: 1,
     replicasReferences: [2, 3]
 );
 
 // Get metadata
 echo $metadata->getStreamName();        // "my-stream"
-echo $metadata->getResponseCode();    // 0
+echo $metadata->getResponseCode();    // 1
 echo $metadata->getLeaderReference(); // 1
 print_r($metadata->getReplicasReferences()); // [2, 3]
 
 // Convert to array
 $array = $metadata->toArray();
-// ['stream' => 'my-stream', 'responseCode' => 0, 'leaderReference' => 1, 'replicasReferences' => [2, 3]]
+// ['stream' => 'my-stream', 'responseCode' => 1, 'leaderReference' => 1, 'replicasReferences' => [2, 3]]
 ```
 
 ---
