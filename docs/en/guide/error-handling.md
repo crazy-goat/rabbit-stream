@@ -398,8 +398,7 @@ $response = $stream->readMessage(timeout: 5.0);
 > when a reply they must send cannot be written within the socket timeout
 > (heartbeat echo, server-close acknowledgement and ConsumerUpdate reply for
 > all three; credit and auto-commit `StoreOffset` for `read()`/`readOne()`
-> only), or, for `read()`/`readOne()`, when a re-subscribe request gets no
-> reply in time. An empty result is therefore not an error and not
+> only). A re-subscribe request without a reply is retried, not thrown. An empty result is therefore not an error and not
 > end-of-stream.
 >
 > **Other sources of `TimeoutException`:**

@@ -81,6 +81,9 @@ class Connection
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = 1000,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): ConsumerInterface;
     
     public function createSuperStreamProducer(
@@ -103,6 +106,9 @@ class Connection
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = 1000,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): SuperStreamConsumerInterface;
     
     // Lifecycle

@@ -7,8 +7,10 @@ namespace CrazyGoat\RabbitStream\Internal;
 use Closure;
 use CrazyGoat\RabbitStream\Enum\ResponseCodeEnum;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
+use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
 use CrazyGoat\RabbitStream\Request\StreamStatsRequestV1;
+use CrazyGoat\RabbitStream\Request\UnsubscribeRequestV1;
 use CrazyGoat\RabbitStream\Response\StreamStatsResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
@@ -47,6 +49,46 @@ final class ConsumerSubscription
      * timeout can be overrun by up to this value.
      */
     private const STREAM_IDENTITY_PROBE_TIMEOUT = 5.0;
+
+    /**
+     * Bounds of the StreamStats and Unsubscribe requests of a re-subscribe (#1256).
+     * The wait is what is left of the caller's read, but at least the floor, so
+     * that a short read() can still make progress, and at most the maximum. The
+     * floor doubles after a request without a reply, up to 30 s (the default of
+     * StreamConnection::request()), so a slow broker is not asked with a too
+     * short wait for ever.
+     */
+    private float $minRequestTimeout = 1.0;
+    private float $maxRequestTimeout = 5.0;
+    private float $maxRequestFloor = 30.0;
+
+    /**
+     * Timeout of the Subscribe of a re-subscribe. It does not follow the caller's
+     * read timeout: a Subscribe that is given up is removed and sent again, so a
+     * short wait would loop on a slow but healthy broker. A local broker answers
+     * in milliseconds; 10 s also covers a member lookup during a leader election.
+     * It doubles after a Subscribe without a reply, up to the 30 s that
+     * StreamConnection::request() waits by default.
+     */
+    private float $initialSubscribeTimeout = 10.0;
+    private float $maxSubscribeTimeout = 30.0;
+
+    private int $requestTimeouts = 0;
+    private int $subscribeTimeouts = 0;
+
+    /** End of the caller's read, or null when there is none. */
+    private ?float $readDeadline = null;
+
+    /** True while resubscribeIfLost() runs, to stop a nested call (#1282). */
+    private bool $resubscribing = false;
+
+    /**
+     * True from the moment a Subscribe is sent until the broker's answer to it is
+     * read. While it stays true after the request ended (no reply in time, or a
+     * handler threw during the wait), the broker may or may not have the
+     * subscription, so it is removed before the id is used again (#1256).
+     */
+    private bool $subscribeOutcomeUnknown = false;
 
     /**
      * Set by a MetadataUpdate for the stream: the broker dropped the
@@ -161,6 +203,52 @@ final class ConsumerSubscription
         return $this->nextResubscribeAt;
     }
 
+    public function isResubscribing(): bool
+    {
+        return $this->resubscribing;
+    }
+
+    public function isSubscribeOutcomeUnknown(): bool
+    {
+        return $this->subscribeOutcomeUnknown;
+    }
+
+    public function markSubscribeSent(): void
+    {
+        $this->subscribeOutcomeUnknown = true;
+    }
+
+    /** The broker accepted or rejected the Subscribe. Must not do I/O. */
+    public function markSubscribeAnswered(): void
+    {
+        $this->subscribeOutcomeUnknown = false;
+    }
+
+    public function setReadDeadline(?float $deadline): void
+    {
+        $this->readDeadline = $deadline;
+    }
+
+    public function getReadDeadline(): ?float
+    {
+        return $this->readDeadline;
+    }
+
+    public function getSubscribeTimeout(): float
+    {
+        return min($this->maxSubscribeTimeout, $this->initialSubscribeTimeout * 2 ** $this->subscribeTimeouts);
+    }
+
+    private function requestTimeout(): float
+    {
+        $remaining = $this->readDeadline === null
+            ? $this->maxRequestTimeout
+            : $this->readDeadline - microtime(true);
+        $floor = min($this->maxRequestFloor, $this->minRequestTimeout * 2 ** $this->requestTimeouts);
+
+        return max($floor, min($this->maxRequestTimeout, $remaining));
+    }
+
     /**
      * @param bool $hasProcessedMessage Whether the consumer already read a message.
      * @param object|null $update The MetadataUpdate frame that reported the loss.
@@ -193,6 +281,8 @@ final class ConsumerSubscription
     public function markLostForReconnect(): void
     {
         $this->subscriptionLost = true;
+        // The new socket never saw a Subscribe of this consumer.
+        $this->subscribeOutcomeUnknown = false;
         // $streamRecreated is deliberately left as it is: a MetadataUpdate may
         // already have proven that the stream was deleted and recreated, and
         // that evidence must survive until the resubscribe consumes it (#933).
@@ -230,8 +320,9 @@ final class ConsumerSubscription
      *                   is live again, false when it was lost again while the
      *                   Subscribe was waited for, the stream is still
      *                   missing/unavailable, or its statistics are not settled
-     *                   after a leader election, and the next attempt is scheduled
-     *                   (back-off).
+     *                   after a leader election, or a request got no reply in time,
+     *                   and the next attempt is scheduled (back-off). Also false,
+     *                   without a request, for a nested call.
      * @throws ProtocolException If the broker rejects the re-subscribe with any
      *                            error other than STREAM_NOT_EXIST / STREAM_NOT_AVAILABLE.
      * @throws UnexpectedResponseException If the StreamStats reply used to pick the
@@ -240,7 +331,8 @@ final class ConsumerSubscription
      *                            write/read fails.
      * @throws \CrazyGoat\RabbitStream\Exception\DeserializationException If a re-subscribe response frame cannot be
      *                            deserialized.
-     * @throws \CrazyGoat\RabbitStream\Exception\TimeoutException If a re-subscribe response does not arrive in time.
+     * @throws TimeoutException If a write cannot start in time, or a handler that runs during the wait
+     *                            throws it. A re-subscribe request without a reply is retried, not thrown.
      * @throws InvalidArgumentException If the re-subscribe Subscribe frame exceeds the
      *                            negotiated outgoing frame size.
      */
@@ -249,12 +341,45 @@ final class ConsumerSubscription
         if (!$this->subscriptionLost) {
             return null;
         }
-        if (microtime(true) < $this->nextResubscribeAt) {
+        // A handler run by a re-subscribe (also by the reconnect inside it) can
+        // read this consumer: a second Subscribe with the same id would be rejected.
+        if ($this->resubscribing || microtime(true) < $this->nextResubscribeAt) {
             return false;
         }
 
-        $resubscribedBefore = $this->resubscribeCount;
+        $this->resubscribing = true;
         try {
+            return $this->resubscribe($hasProcessedMessage, $lastOffset, $sendSubscribe);
+        } finally {
+            $this->resubscribing = false;
+        }
+    }
+
+    /**
+     * The reconnect of ensureConnected(), when there is one to do. A request does
+     * it too, but too late for the callers of this method: see Consumer::sendSubscribe().
+     */
+    public function reconnectIfLost(): void
+    {
+        if ($this->connection->isReconnectEnabled() && !$this->connection->isConnected()) {
+            $this->connection->ensureConnected();
+        }
+    }
+
+    /**
+     * @param callable(OffsetSpec, bool, Closure(): void): void $sendSubscribe
+     */
+    private function resubscribe(bool $hasProcessedMessage, int $lastOffset, callable $sendSubscribe): bool
+    {
+        // Outside the try below: a failed reconnect is not a request without a reply.
+        $this->reconnectIfLost();
+
+        $resubscribedBefore = $this->resubscribeCount;
+        $subscribing = false;
+        try {
+            if ($this->subscribeOutcomeUnknown) {
+                $this->removeUnconfirmedSubscription();
+            }
             $resume = $this->resumeOffset($hasProcessedMessage, $lastOffset);
             if (!$resume instanceof OffsetSpec) {
                 $this->scheduleRetry();
@@ -263,11 +388,34 @@ final class ConsumerSubscription
             if ($this->streamRecreated && $hasProcessedMessage) {
                 $this->replacedStreamOffset = $lastOffset;
             }
+            $subscribing = true;
             $sendSubscribe($resume, $this->streamRecreated, $this->confirmResubscribed(...));
+        } catch (TimeoutException $e) {
+            // Only a request of this method that got no reply is retried here.
+            // A write that could not start is thrown, as is a handler's timeout.
+            if (
+                $this->resubscribeCount !== $resubscribedBefore
+                || !$this->connection->isReplyTimeout($e)
+                || $this->connection->wasThrownByHandler($e)
+            ) {
+                throw $e;
+            }
+            if ($subscribing) {
+                $this->subscribeTimeouts++;
+            } else {
+                $this->requestTimeouts++;
+            }
+            $this->logger->warning('No reply while re-subscribing, retrying', [
+                'subscriptionId' => $this->subscriptionId,
+                'stream' => $this->stream,
+                'exception' => $e,
+            ]);
+            $this->scheduleRetry();
+            return false;
         } catch (ProtocolException $e) {
             // Once the Subscribe is accepted, the error comes from a later frame
             // and says nothing about this subscription.
-            if ($this->resubscribeCount !== $resubscribedBefore) {
+            if ($this->resubscribeCount !== $resubscribedBefore || $this->connection->wasThrownByHandler($e)) {
                 throw $e;
             }
             $retryable = in_array(
@@ -290,6 +438,28 @@ final class ConsumerSubscription
         }
 
         return !$this->subscriptionLost;
+    }
+
+    /**
+     * Unsubscribe the id of a Subscribe whose answer never arrived. The broker
+     * reads the frames in order, so it has handled that Subscribe by now, and
+     * "no such subscription" means that it did not create it.
+     */
+    private function removeUnconfirmedSubscription(): void
+    {
+        try {
+            $this->connection->request(new UnsubscribeRequestV1($this->subscriptionId), $this->requestTimeout());
+        } catch (ProtocolException $e) {
+            if (
+                $e->getResponseCode() !== ResponseCodeEnum::SUBSCRIPTION_ID_NOT_EXIST
+                || $this->connection->wasThrownByHandler($e)
+            ) {
+                throw $e;
+            }
+        }
+        $this->subscribeOutcomeUnknown = false;
+        // A ConsumerUpdate of the removed subscription may have activated the member.
+        ($this->resetDeliveryState)();
     }
 
     /**
@@ -316,6 +486,8 @@ final class ConsumerSubscription
         // a later loss is judged on its own evidence.
         $this->streamRecreated = false;
         $this->resubscribeCount++;
+        $this->requestTimeouts = 0;
+        $this->subscribeTimeouts = 0;
     }
 
     /**
@@ -412,7 +584,7 @@ final class ConsumerSubscription
         if ($this->streamRecreated) {
             return $this->offset;
         }
-        $response = $this->connection->request(new StreamStatsRequestV1($this->stream));
+        $response = $this->connection->request(new StreamStatsRequestV1($this->stream), $this->requestTimeout());
         if (!$response instanceof StreamStatsResponseV1) {
             throw UnexpectedResponseException::create(StreamStatsResponseV1::class, $response);
         }
@@ -470,7 +642,8 @@ final class ConsumerSubscription
      * probe a stream that is recreated and grows past lastOffset before that
      * read is missed and messages are skipped; no consumer gets an earlier
      * probe of its own. It backs off while the stream is unavailable or its
-     * statistics are not settled; a timeout or an unexpected reply is thrown.
+     * statistics are not settled, or the request gets no reply; an unexpected
+     * reply is thrown.
      *
      * The answers were verified on RabbitMQ 4.4. A broker that does not report
      * `committed_offset` (before RabbitMQ 4.3) leaves the answer inconclusive.

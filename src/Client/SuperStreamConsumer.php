@@ -174,6 +174,16 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
         }
     }
 
+    private function anyIsResubscribing(): bool
+    {
+        foreach ($this->consumers as $consumer) {
+            if ($consumer instanceof Consumer && $consumer->isResubscribing()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Block until some partition has a buffered message or $timeout elapses.
      * Non-Deliver frames (ConsumerUpdate handovers, heartbeats, confirms) are
@@ -190,12 +200,23 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
             !$this->anyHasUnread() && $timeout > 0
             && ($this->creditErrorThrown || !$this->hasDueCreditError())
         ) {
+            // A read nested in a partition's re-subscribe must not read frames: that
+            // would discard the reply that the re-subscribe waits for (#1282).
+            if ($this->anyIsResubscribing()) {
+                return;
+            }
             // A partition dropped by the broker (MetadataUpdate) re-subscribes
             // here, with back-off while it is being recreated.
             $allSubscribed = true;
             foreach ($this->consumers as $consumer) {
-                if ($consumer instanceof Consumer && !$consumer->resubscribeIfLost()) {
-                    $allSubscribed = false;
+                if (!$consumer instanceof Consumer) {
+                    continue;
+                }
+                $consumer->setReadDeadline($deadline);
+                try {
+                    $allSubscribed = $consumer->resubscribeIfLost() && $allSubscribed;
+                } finally {
+                    $consumer->setReadDeadline(null);
                 }
             }
             // A new subscription can deliver before its Subscribe returns (#1270).
