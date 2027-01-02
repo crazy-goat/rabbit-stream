@@ -217,7 +217,7 @@ public function read(float $timeout = 5.0): array
   - a ConsumerUpdate reply
   - a re-subscribe request
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe or offset query request gets no reply in time
+- `TimeoutException` - If a write does not start within the socket timeout, or an offset query request gets no reply in time (a re-subscribe request without a reply is retried, see [`resubscribeIfLost()`](#resubscribeiflost))
 - `InvalidArgumentException` - If the re-subscribe `Subscribe` frame or the auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
 
 A `$timeout` that elapses is not an exception. The method returns an empty array.
@@ -290,7 +290,7 @@ public function readOne(float $timeout = 5.0): ?Message
   - a ConsumerUpdate reply
   - a re-subscribe request
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a re-subscribe or offset query request gets no reply in time
+- `TimeoutException` - If a write does not start within the socket timeout, or an offset query request gets no reply in time (a re-subscribe request without a reply is retried, see [`resubscribeIfLost()`](#resubscribeiflost))
 - `InvalidArgumentException` - If the re-subscribe `Subscribe` frame or the auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
 
 A `$timeout` that elapses is not an exception. The method returns `null`.
@@ -590,6 +590,33 @@ Not part of the public API; do not call it from application code.
 
 ---
 
+### isResubscribing()
+
+```php
+public function isResubscribing(): bool
+```
+
+Internal. `SuperStreamConsumer` uses it to not read frames while a partition
+re-subscribes.
+
+Not part of the public API; do not call it from application code.
+
+---
+
+### setReadDeadline()
+
+```php
+public function setReadDeadline(?float $deadline): void
+```
+
+Internal. `SuperStreamConsumer` calls it around `resubscribeIfLost()`, so that
+the requests of a partition's re-subscribe are bounded by the end of the
+caller's read (a `microtime(true)` value), or `null` for no bound.
+
+Not part of the public API; do not call it from application code.
+
+---
+
 ### getResubscribeCount()
 
 ```php
@@ -646,8 +673,8 @@ public function resubscribeIfLost(): bool
 
 Attempts one re-subscribe when it is due, instead of waiting for the next
 `read()`/`readOne()`. During the back-off it returns `false` without a request. Returns `true` when the subscription is live (or was
-never lost) and `false` when the stream is still missing, or its statistics are not
-settled after a leader election, and the next attempt has been scheduled (back-off
+never lost) and `false` when the stream is still missing, its statistics are not
+settled after a leader election, or a request got no reply, and the next attempt has been scheduled (back-off
 grows from 50 ms to 1 s). It also returns `false`
 when a `MetadataUpdate` that follows the `SubscribeResponse` lost the new
 subscription before the call returned; the next attempt is then due at once,
@@ -668,7 +695,7 @@ answer to its own progress. A probe without a clear answer is not repeated; the
 re-subscribe asks for the statistics again at the next `read()`/`readOne()`, so a
 stream that is recreated and grows past the last offset before that is not
 detected. That request backs off only while the stream is unavailable or not
-settled; a timeout or an unexpected reply is thrown. A recreate that is
+settled, or when the request gets no reply; an unexpected reply is thrown. A recreate that is
 already repopulated when the frame is serviced looks like a healthy stream and
 is not detected.
 
@@ -681,6 +708,16 @@ mistake skips messages. This restart also sets `wasStreamRecreated()` and logs t
 warning. Brokers before RabbitMQ 4.3 do not report `committed_offset`:
 only `STREAM_NOT_EXIST` proves a recreate there.
 
+A request without a reply is retried, not thrown. Without a read around it, the
+call waits up to 5 s for `StreamStats` or `Unsubscribe` and 10 s for `Subscribe`
+(each up to 30 s after unanswered ones). A closed consumer returns `true` without
+a request. After a `Subscribe` without a reply, or a
+handler exception during that wait, the next attempt first sends `Unsubscribe`,
+because the broker may have created the subscription. A nested call from a
+handler that runs during a re-subscribe of this consumer returns `false` without
+a request. Inside `read()`/`readOne()` these waits can make the call run past its
+`$timeout`; see the [bounds in the guide](../guide/consuming.md#a-re-subscribe-without-a-reply).
+
 See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-stream-deleted-or-leader-moved-metadataupdate).
 
 #### Exceptions
@@ -689,7 +726,7 @@ See [Consuming → Stream Deleted or Leader Moved](../guide/consuming.md#9-strea
 - `UnexpectedResponseException` - If the StreamStats reply used to pick the resume offset is not a StreamStats response
 - `ConnectionException` - If the socket is not connected, or a re-subscribe write or read fails
 - `DeserializationException` - If a re-subscribe response frame cannot be deserialized
-- `TimeoutException` - If a re-subscribe response does not arrive in time
+- `TimeoutException` - If a write does not start within the socket timeout, or a handler that runs during the re-subscribe throws it
 - `InvalidArgumentException` - If the re-subscribe `Subscribe` frame exceeds the negotiated outgoing frame size
 
 ---
@@ -705,7 +742,8 @@ public function close(): void
 ```
 
 `close()` never redials. A subscription the broker already dropped is released
-locally without an `Unsubscribe`, and with automatic reconnect enabled a
+locally without an `Unsubscribe` (except after a `Subscribe` that got no reply,
+where the broker may still have it), and with automatic reconnect enabled a
 transport already known to be lost is not reopened just to say goodbye **or to
 persist the final auto-commit offset**. Skipping that store means the last
 partial auto-commit batch is not persisted, so a resume redelivers from the last

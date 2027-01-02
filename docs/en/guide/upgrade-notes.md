@@ -20,6 +20,19 @@ Check the requirements of the new version before you upgrade. The library needs 
 |---|---|---|
 | 2.1.0 | `ConnectionInterface` declares `setMetricsCollector()`. (#1156) | If your own class implements `ConnectionInterface`, add the method. |
 | 2.1.0 | `ConnectionInterface` declares `renewCredentials()`, and `Connection::create()` appends the optional `?callable $credentialsProvider`. (#1157) | If your own class implements `ConnectionInterface`, add `renewCredentials()` to it. Callers of `Connection::create()` need no change. |
+| 2.1.0 | `ProducerInterface` declares `flush()`. (#1165) | If your own class implements the interface, add `flush()` to it. It can do nothing when the class does not buffer. |
+| 2.1.0 | `ConnectionInterface` declares `streamStatus()`. (#1103) | If your own class implements the interface, add `streamStatus()` to it. |
+| 2.1.0 | `SuperStreamProducerInterface` declares `sendBatchCompressed()`. (#1134) | If your own class implements the interface, add `sendBatchCompressed()` to it. |
+| 2.1.0 | `SuperStreamConsumerInterface` declares `markPartitionsStale()`, `isPartitionsStale()` and `refreshPartitions()`. (#1131) | If your own class implements the interface, add the three methods to it. |
+| 2.1.0 | `createProducer()` of `Connection` and `ConnectionInterface` appends the optional `$batchSize`, `$lingerSeconds` and `$maxUncompressedBatchSize`, and `createSuperStreamProducer()` appends `$maxUncompressedBatchSize`. (#1165, #1154, #1069) | Callers need no change. If your own class implements the interface or overrides the methods, add the parameters. |
+| 2.1.0 | `createConsumer()` and `createSuperStreamConsumer()` of `Connection` and `ConnectionInterface` append the optional `$postFilter`, `$autoCommitIntervalSeconds` and `$maxUncompressedChunkSize`. (#1155, #1158, #1069) | Callers need no change. If your own class implements the interface or overrides the methods, add the parameters. |
+| 2.1.0 | `Connection::create()` appends the optional `$saslMechanism`, `$maxPublishers`, `$maxSubscribers` and `$connectionName`. (#1153, #1160, #1162) | Callers need no change: the new arguments are last, and their defaults keep the behaviour. If your own class overrides `create()`, add the parameters. |
+| 2.1.0 | `OsirisChunkParser::parse()`, `parseEntries()` and `parseMessages()` append the optional `$maxUncompressedChunkSize`. (#1069) | Callers need no change. If your own class overrides the methods, add the parameter. |
+| 2.1.0 | `Message::getContentType()`, `getSubject()` and `getGroupId()` return `null` for a value that is not an AMQP string. They returned the value cast to a string. (#1008) | Read a value of another type with `getProperties()`. |
+| 2.1.0 | The publish methods of `Producer` throw `ClosedProducerException` after `close()`. They wrote a frame for a deleted publisher. (#1100) | Do not publish after `close()`, or catch the exception. |
+| 2.1.0 | `StreamConnection::connect()` throws `ConnectionException` when the connection is already open. It opened a second socket. (#1130) | Call `close()` before you connect again. |
+| 2.1.0 | `Producer::sendBatchCompressed()` throws `InvalidArgumentException` for a producer with a name. The broker cannot deduplicate the messages inside a compressed batch. (#1135) | Use a producer without a name for compressed batches, or use `sendBatch()`. |
+| 2.1.0 | `StreamConnection::abandonCorrelation()` is private. (#1198) | Remove the call. The library does this itself. |
 | 2.0.0 | `ConnectionInterface` declares `getAdvertisedHost()` and `getAdvertisedPort()`, and `Connection::create()` appends the optional `?AddressResolverInterface $addressResolver`. (#914) | If your own class implements `ConnectionInterface`, add both getters. Callers of `Connection::create()` need no change: the new argument is last and defaults to `null`, which dials the address you pass unchanged. |
 | 2.0.0 | `Connection::create()` appends the optional `?ReconnectSettings $reconnect`. (#916) | Callers need no change: the new argument is last and defaults to `null`, which keeps the previous single-use connection. Pass a `ReconnectSettings` to opt in to automatic reconnect; see [Reconnect](reconnect.md#automatic-reconnect-opt-in). |
 | 2.0.0 | `ConnectionInterface` declares `resolveOffsetSpec()`. (#922) | If your own class implements `ConnectionInterface`, add `resolveOffsetSpec()` to it. |
@@ -140,4 +153,4 @@ Migration rule:
 
 ## Release Lines
 
-The 1.x line takes fixes that keep the public API. The next major version takes breaking changes. Some past 1.x releases contain a change that breaks a call, for example 1.13.1 and 1.14.0. The table lists them. Read the changelog heading of your target version before you upgrade.
+The 1.x and 2.0 lines take fixes that keep the public API. A 2.x minor release, for example 2.1.0, can contain incompatible changes. The table lists them. Some past 1.x releases contain a change that breaks a call, for example 1.13.1 and 1.14.0. The table lists them too. Read the changelog heading of your target version before you upgrade.
