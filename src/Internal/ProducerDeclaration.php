@@ -98,14 +98,15 @@ final class ProducerDeclaration
 
     /**
      * Mark the publisher as forgotten by the broker and report every
-     * outstanding publish as lost through the Producer.
+     * outstanding publish as lost through the Producer, with $reason as the
+     * cause.
      */
-    public function markStale(int $code): void
+    public function markStale(int $code, string $reason = 'the broker forgot the publisher'): void
     {
         $this->stale = true;
         $this->staleCode = $code;
         // Reporting only outstanding ids avoids replaying confirms already handled.
-        ($this->failAllPending)($code, 'the broker forgot the publisher');
+        ($this->failAllPending)($code, $reason);
     }
 
     /**
@@ -162,7 +163,7 @@ final class ProducerDeclaration
                     // makes the next publish re-declare the same name, and keeps
                     // close() from redialling just to delete a publisher the
                     // broker no longer knows. Nothing is resent here.
-                    $this->markStale($this->connectionLostErrorCode);
+                    $this->markStale($this->connectionLostErrorCode, 'the connection was lost: ' . $reason);
 
                     return;
                 }

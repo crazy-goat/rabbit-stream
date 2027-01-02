@@ -104,7 +104,7 @@ $connection->createSuperStream(
 | Argument | Type | Description | Example |
 |----------|------|-------------|---------|
 | `max-length-bytes` | string | Maximum total size per partition | `'1000000000'` (1 GB) |
-| `max-age` | string | Maximum age of messages | `'24h'`, `'7d'` |
+| `max-age` | string | Maximum age of messages | `'24h'`, `'7D'` |
 | `stream-max-segment-size-bytes` | string | Maximum size of segment files | `'500000000'` (500 MB) |
 | `initial-cluster-size` | string | Initial number of replicas | `'3'` |
 

@@ -29,6 +29,7 @@ use CrazyGoat\RabbitStream\Response\SaslHandshakeResponseV1;
 use CrazyGoat\RabbitStream\StreamConnection;
 use CrazyGoat\RabbitStream\Tests\Support\CapturedClosures;
 use CrazyGoat\RabbitStream\Tests\Support\CapturedObjects;
+use CrazyGoat\RabbitStream\Tests\Util\RecordingLogger;
 use CrazyGoat\RabbitStream\VO\OffsetSpec;
 use CrazyGoat\RabbitStream\VO\ReconnectSettings;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -602,6 +603,7 @@ final class ReconnectTest extends TestCase
         $lostHandlers = new CapturedClosures();
         /** @var CapturedObjects<PublishRequestV1> $publishes */
         $publishes = new CapturedObjects();
+        $logger = new RecordingLogger();
 
         $connection = $this->createMock(StreamConnection::class);
         $connection->method('request')->willReturn(new stdClass());
@@ -624,6 +626,7 @@ final class ReconnectTest extends TestCase
             onConfirm: function (ConfirmationStatus $status) use ($statuses): void {
                 $statuses->add($status);
             },
+            logger: $logger,
         );
 
         $producer->send('in-flight');
@@ -637,6 +640,10 @@ final class ReconnectTest extends TestCase
         self::assertFalse($statuses->at(0)->isConfirmed());
         self::assertSame(Producer::CONNECTION_LOST_ERROR_CODE, $statuses->at(0)->getErrorCode());
         self::assertSame(0, $statuses->at(0)->getPublishingId());
+        self::assertSame(
+            'the connection was lost: peer closed the connection',
+            $logger->warningContexts()[0]['reason']
+        );
         self::assertTrue($producer->isStale(), 'The publisher lived on the lost socket');
 
         $producer->onConnectionReestablished();

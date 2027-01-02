@@ -259,7 +259,7 @@ class Consumer implements ConsumerInterface
      *                            value allows more memory per chunk.
      * @param MetricsCollectorInterface|null $metricsCollector Optional metrics hooks (#1156).
      * @throws InvalidArgumentException If $maxBufferSize is not positive, $initialCredit
-     *                            is outside 1..MAX_CREDIT, $creditWindowBytes is
+     *                            is outside 1..MAX_CREDIT, $autoCommit or $creditWindowBytes is
      *                            negative, $maxDecodeDepth or $maxUncompressedChunkSize is below 1,
      *                            $singleActiveConsumer is set without $name, $name is
      *                            longer than 255 bytes while $singleActiveConsumer is set
@@ -307,6 +307,9 @@ class Consumer implements ConsumerInterface
         }
         if ($this->initialCredit <= 0 || $this->initialCredit > self::MAX_CREDIT) {
             throw new InvalidArgumentException('initialCredit must be between 1 and ' . self::MAX_CREDIT);
+        }
+        if ($this->autoCommit < 0) {
+            throw new InvalidArgumentException('autoCommit must be >= 0');
         }
         if ($this->creditWindowBytes < 0) {
             throw new InvalidArgumentException('creditWindowBytes must be >= 0');

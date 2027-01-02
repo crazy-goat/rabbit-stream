@@ -198,7 +198,7 @@ class AmqpDecoderDecimalTest extends TestCase
     public function testRejectsDecimalInDataSection(): void
     {
         $this->expectException(DeserializationException::class);
-        $this->expectExceptionMessage('Data section (0x75) must carry binary data, got decimal');
+        $this->expectExceptionMessage('Data section (0x75) must carry binary data, got format code 0x74');
 
         AmqpDecoder::decodeMessage("\x00\x53\x75\x74" . hex2bin('31800064'));
     }
