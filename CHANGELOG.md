@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 - **Consumer: a negative `autoCommit` is rejected (#1258)** — a value such as `-1` was accepted and turned auto-commit off without a word. `Consumer`, `createConsumer()` and `createSuperStreamConsumer()` now throw `InvalidArgumentException`; `0` still disables the count trigger.
+- `AmqpDecoder` now requires the AMQP `vbin8` or `vbin32` format in Data sections. Other types, including char, symbol and string, raise a `DeserializationException` that names the format code (#1278).
 
 ## [2.1.0] - 2027-01-01
 

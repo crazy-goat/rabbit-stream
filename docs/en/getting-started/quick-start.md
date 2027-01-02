@@ -188,8 +188,8 @@ Streams are append-only logs. Common options:
 | Option | Description | Example |
 |--------|-------------|---------|
 | `max-length-bytes` | Maximum stream size in bytes | `'1000000000'` (1GB) |
-| `max-age` | Maximum message age | `'24h'`, `'7d'` |
-| `max-segment-size-bytes` | Segment file size | `'500000000'` (500MB) |
+| `max-age` | Maximum message age | `'24h'`, `'7D'` |
+| `stream-max-segment-size-bytes` | Segment file size | `'500000000'` (500MB) |
 
 ### 3. Publish Messages
 
