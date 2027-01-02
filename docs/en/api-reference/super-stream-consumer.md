@@ -129,7 +129,7 @@ public function read(float $timeout = 5.0): array
 - `UnexpectedResponseException` - If a Partitions, StreamStats, QueryOffset or automatic reconnect reply has the wrong type
 - `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time
+- `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time (a re-subscribe request without a reply is retried instead)
 - `InvalidArgumentException` - If a frame exceeds the negotiated outgoing frame size, or a partition refresh would exceed `maxSubscribers`
 
 A `$timeout` that elapses is not an exception. The method returns an empty array.
@@ -177,7 +177,7 @@ public function readOne(float $timeout = 5.0): ?Message
 - `UnexpectedResponseException` - If a Partitions, StreamStats, QueryOffset or automatic reconnect reply has the wrong type
 - `ConnectionException` - If the socket is not connected, a read or write fails, or a partition refresh finds no free subscription id
 - `DeserializationException` - If a delivered chunk or a frame cannot be deserialized
-- `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time
+- `TimeoutException` - If a write does not start within the socket timeout, or a request gets no reply in time (a re-subscribe request without a reply is retried instead)
 - `InvalidArgumentException` - If a frame exceeds the negotiated outgoing frame size, or a partition refresh would exceed `maxSubscribers`
 
 A `$timeout` that elapses is not an exception. The method returns `null`.
