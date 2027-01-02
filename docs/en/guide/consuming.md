@@ -739,8 +739,8 @@ recovers on its own:
   consumer that has processed a message asks for the statistics again on its next
   `read()`/`readOne()`. While the stream is unavailable or its statistics are not
   settled, it tries again with the 50 ms to 1 s back-off. Each attempt is one
-  `StreamStats` request per consumer. A timeout or an unexpected reply at this
-  step is not retried with back-off: `read()`/`readOne()` throws it.
+  `StreamStats` request per consumer. A request without a reply is retried in the
+  same way; an unexpected reply is thrown by `read()`/`readOne()`.
   **Limit:** this retry detects a recreate only if the stream is still missing,
   empty or shorter than what was consumed at that next read. If a new stream has
   grown past the consumer's last offset by then, the consumer resumes at
@@ -793,10 +793,45 @@ After a restart the consumer forgets its position in the old stream. Another los
 before the first read starts from the initial `OffsetSpec` again, and auto-commit
 does not store the old offset on the new stream.
 
+### A re-subscribe without a reply
+
+A re-subscribe can get no reply, for example on a cluster without a leader.
+`read()`/`readOne()` do not throw then: the request is sent again with the 50 ms
+to 1 s back-off, and the call ends at its timeout.
+
+- After a `Subscribe` without a reply the broker may or may not have the
+  subscription. The consumer sends `Unsubscribe` for the id before the next
+  `Subscribe`, and accepts "subscription does not exist" as the answer. It does
+  the same when a handler throws while the reply is waited for; that exception
+  reaches the caller. `close()` also sends this `Unsubscribe`.
+- A `read()` of the same consumer, or of the `SuperStreamConsumer` it belongs
+  to, from a handler that runs during its re-subscribe returns at once, without
+  a request. So a handler must not loop on `read()`/`readOne()` of that consumer
+  until a message arrives: the loop never ends.
+- A request that cannot be written within the socket timeout is not retried:
+  `TimeoutException` is thrown.
+- `close()` from a handler during a re-subscribe ends it: no `Subscribe` is sent
+  after it, and a closed consumer never re-subscribes.
+
+A call can still run past its `$timeout` while it waits for one reply:
+
+| Request | Longest wait for the reply |
+|---|---|
+| `StreamStats` probe in the `MetadataUpdate` dispatch | 5 s |
+| `StreamStats` and `Unsubscribe` of a re-subscribe | the rest of `$timeout`, at least 1 s and at most 5 s; the 1 s doubles after each unanswered request, up to 30 s, and then also exceeds the 5 s |
+| `Subscribe` of a re-subscribe | 10 s; it doubles after each unanswered `Subscribe`, up to 30 s |
+
+The `Subscribe` wait does not follow `$timeout`, because a `Subscribe` that is
+given up is removed and sent again: a short wait would never succeed on a slow
+broker. A request that gets no reply ends the attempt, so these waits add up only
+when the broker answers slowly. A `SuperStreamConsumer` re-subscribes its
+partitions one after another, so each lost partition can add its own wait.
+
 `isSubscriptionLost()` reports whether the subscription is currently down, and
 `resubscribeIfLost()` attempts one re-subscribe when it is due (returning `false`
 without a request during the back-off, when the stream is still gone, or when its
-statistics are not settled after a leader election). It also returns `false` when
+statistics are not settled after a leader election, or when a request got no
+reply). It also returns `false` when
 the new subscription was lost again before the call returned; the next attempt is
 then due at once. Any broker error other than
 `STREAM_NOT_EXIST`/`STREAM_NOT_AVAILABLE` is rethrown as a `ProtocolException`
