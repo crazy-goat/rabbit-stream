@@ -31,6 +31,7 @@ class Connection
         int $maxPublishers = self::MAX_CONCURRENT_PUBLISHERS,
         int $maxSubscribers = self::MAX_CONCURRENT_SUBSCRIPTIONS,
         ?string $connectionName = null,
+        ?callable $credentialsProvider = null,
     ): self;
     
     // Stream management
@@ -65,6 +66,9 @@ class Connection
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
         float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        ?int $batchSize = null,
+        ?float $lingerSeconds = null,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): ProducerInterface;
     
     public function createConsumer(
@@ -93,6 +97,8 @@ class Connection
         ?callable $onConfirm = null,
         int $maxPendingConfirms = Producer::DEFAULT_MAX_PENDING_CONFIRMS,
         float $redeclareTimeout = Producer::DEFAULT_REDECLARE_TIMEOUT,
+        float $closeConfirmDrainTimeout = Producer::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        int $maxUncompressedBatchSize = Producer::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     ): SuperStreamProducerInterface;
     
     public function createSuperStreamConsumer(

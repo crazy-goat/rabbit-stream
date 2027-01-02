@@ -8,8 +8,9 @@
  * Every *.md page must be mapped to a class in $classes or listed in $nonClassPages.
  * Each public method that the class declares must be documented. Each documented method must
  * exist and be public: a `##`-`######` heading that starts with `name(`, or a `function name(`
- * signature in the Overview section. A `## <Name> Class` heading makes the headings below it
- * belong to that project class. Pages in $nonClassPages are not checked.
+ * signature in the Overview section. A documented `function name(...)` signature must list the
+ * method's parameters in the same order, with none missing or extra. A `## <Name> Class` heading
+ * makes the headings below it belong to that project class. Pages in $nonClassPages are not checked.
  */
 
 declare(strict_types=1);
@@ -162,6 +163,93 @@ foreach ($classes as $page => $className) {
                 $target?->getName() ?? $documented[2] ?? '',
                 $name
             );
+        }
+    }
+
+    // The documented `function name(...)` signatures in the Overview must list the parameters
+    // of the method in the same order, with no parameter missing or extra.
+    $fences = preg_match_all('/^\s*(```|~~~)[^\r\n]*\R(.*?)^\s*\1/ms', $overview, $matches)
+        ? $matches[2]
+        : [];
+    foreach ($fences as $fence) {
+        // Comments are removed, but string literals are kept whole so that a `//` inside one
+        // (for example in a URL default value) does not cut the parameter list short.
+        $code = (string) preg_replace_callback(
+            '~("(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\')|//[^\r\n]*|/\*.*?\*/~s',
+            static fn (array $literal): string => $literal[1] ?? '',
+            $fence
+        );
+        preg_match_all(
+            '/\bfunction\s+(\w+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)/',
+            $code,
+            $signatures,
+            PREG_SET_ORDER
+        );
+        foreach ($signatures as [, $methodName, $list]) {
+            if (!$reflection->hasMethod($methodName)) {
+                continue;
+            }
+            $declared = array_map(
+                static fn (ReflectionParameter $parameter): string => $parameter->getName(),
+                $reflection->getMethod($methodName)->getParameters()
+            );
+            // Split the parameter list on commas outside brackets, then take each parameter's name.
+            $parts = [];
+            $part = '';
+            $depth = 0;
+            foreach (str_split($list) as $char) {
+                $depth += match ($char) {
+                    '(', '[', '{' => 1,
+                    ')', ']', '}' => -1,
+                    default => 0,
+                };
+                if ($char === ',' && $depth === 0) {
+                    $parts[] = $part;
+                    $part = '';
+                } else {
+                    $part .= $char;
+                }
+            }
+            $parts[] = $part;
+            $documented = [];
+            foreach ($parts as $part) {
+                if (preg_match('/\$(\w+)/', strstr($part, '=', true) ?: $part, $parameterMatch) === 1) {
+                    $documented[] = $parameterMatch[1];
+                }
+            }
+            if ($documented === $declared) {
+                continue;
+            }
+
+            $signature = sprintf('%s: documented signature %s::%s()', $page, $className, $methodName);
+            $missing = array_diff($declared, $documented);
+            $extra = array_diff($documented, $declared);
+            foreach ($missing as $parameter) {
+                $errors[] = sprintf('%s is missing parameter $%s', $signature, $parameter);
+            }
+            foreach ($extra as $parameter) {
+                $errors[] = sprintf(
+                    '%s documents parameter $%s that the method does not declare',
+                    $signature,
+                    $parameter
+                );
+            }
+            if ($missing === [] && $extra === [] && count($documented) !== count($declared)) {
+                $errors[] = sprintf('%s repeats a parameter', $signature);
+            } elseif ($missing === [] && $extra === []) {
+                $position = 0;
+                while ($documented[$position] === $declared[$position]) {
+                    $position++;
+                }
+                $errors[] = sprintf(
+                    '%s has parameters in the wrong order: $%s is documented at position %d, '
+                    . 'but the method declares $%s there',
+                    $signature,
+                    $documented[$position],
+                    $position + 1,
+                    $declared[$position]
+                );
+            }
         }
     }
 }
