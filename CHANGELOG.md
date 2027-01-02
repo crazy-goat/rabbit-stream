@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `AmqpDecoder` now requires the AMQP `vbin8` or `vbin32` format in Data sections. Other types, including char, symbol and string, raise a `DeserializationException` that names the format code (#1278).
+
 ## [2.1.0] - 2027-01-01
 
 ### Added (BREAKING)
