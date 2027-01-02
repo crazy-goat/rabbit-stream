@@ -2189,7 +2189,8 @@ class ProducerTest extends TestCase
         $onConfirm = function (ConfirmationStatus $s) use ($statuses): void {
             $statuses->add($s);
         };
-        $producer = new Producer($connection, 'test-stream', 1, onConfirm: $onConfirm);
+        $logger = new RecordingLogger();
+        $producer = new Producer($connection, 'test-stream', 1, onConfirm: $onConfirm, logger: $logger);
         $producer->send('a'); // publishingId 0
         $producer->send('b'); // publishingId 1
         $this->assertSame(2, $producer->getPendingConfirms());
@@ -2204,6 +2205,7 @@ class ProducerTest extends TestCase
         $this->assertSame(0, $statuses->at(0)->getPublishingId());
         $this->assertSame(1, $statuses->at(1)->getPublishingId());
         $this->assertSame(ResponseCodeEnum::STREAM_NOT_AVAILABLE->value, $statuses->at(1)->getErrorCode());
+        $this->assertSame('the broker forgot the publisher', $logger->warningContexts()[0]['reason']);
         // waitForConfirms() has nothing left to wait for — no TimeoutException.
         $producer->waitForConfirms(0.01);
     }

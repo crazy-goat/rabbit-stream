@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **Producer: messages lost with the connection name the lost connection as the cause (#1283)** — with automatic reconnect, the log and `MetricsCollectorInterface::publishFailed()` said "the broker forgot the publisher" for them. They now say "the connection was lost: " and the cause. The text for a `MetadataUpdate` and the error codes stay the same.
 - **Consumer: a negative `autoCommit` is rejected (#1258)** — a value such as `-1` was accepted and turned auto-commit off without a word. `Consumer`, `createConsumer()` and `createSuperStreamConsumer()` now throw `InvalidArgumentException`; `0` still disables the count trigger.
 - `AmqpDecoder` now requires the AMQP `vbin8` or `vbin32` format in Data sections. Other types, including char, symbol and string, raise a `DeserializationException` that names the format code (#1278).
 
