@@ -48,6 +48,67 @@ class CheckApiReferenceTest extends TestCase
         );
     }
 
+    public function testFailsOnDocumentedSignatureWithWrongParameterOrder(): void
+    {
+        $page = (string) file_get_contents($this->docs . '/consumer.md');
+        $swapped = str_replace(
+            "        int \$initialCredit = 10,\n        int \$maxBufferSize = 1000,\n",
+            "        int \$maxBufferSize = 1000,\n        int \$initialCredit = 10,\n",
+            $page,
+            $count
+        );
+        $this->assertSame(1, $count);
+        file_put_contents($this->docs . '/consumer.md', $swapped);
+
+        [$exit, , $stderr] = $this->runGate();
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString(
+            'Consumer::__construct() has parameters in the wrong order: $maxBufferSize',
+            $stderr
+        );
+    }
+
+    public function testFailsOnDocumentedSignatureWithMissingParameter(): void
+    {
+        $page = (string) file_get_contents($this->docs . '/consumer.md');
+        $without = str_replace(
+            "        ?callable \$postFilter = null,\n",
+            '',
+            $page,
+            $count
+        );
+        $this->assertSame(1, $count);
+        file_put_contents($this->docs . '/consumer.md', $without);
+
+        [$exit, , $stderr] = $this->runGate();
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString(
+            'Consumer::__construct() is missing parameter $postFilter',
+            $stderr
+        );
+    }
+
+    public function testFailsOnDocumentedSignatureThatRepeatsAParameter(): void
+    {
+        $page = (string) file_get_contents($this->docs . '/consumer.md');
+        $repeated = str_replace(
+            "        ?callable \$postFilter = null,\n",
+            "        ?callable \$postFilter = null,\n        ?callable \$postFilter = null,\n",
+            $page,
+            $count
+        );
+        $this->assertSame(1, $count);
+        file_put_contents($this->docs . '/consumer.md', $repeated);
+
+        [$exit, , $stderr] = $this->runGate();
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Consumer::__construct() repeats a parameter', $stderr);
+        $this->assertStringNotContainsString('Warning', $stderr);
+    }
+
     public function testFailsOnMissingMethodUnderAnotherClassSectionAndInOverview(): void
     {
         $this->append('producer.md', "\n## ConfirmationStatus Class\n\n#### send()\n");

@@ -23,6 +23,12 @@ class Message
         array $properties = [],
         array $applicationProperties = [],
         array $messageAnnotations = [],
+        ?string $rawData = null,
+        ?string $chunk = null,
+        int $chunkStart = 0,
+        int $chunkLength = 0,
+        ?string $stream = null,
+        int $maxDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
     );
     
     // Core getters
