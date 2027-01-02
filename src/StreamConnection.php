@@ -115,6 +115,8 @@ class StreamConnection
     private bool $stopRequested = false;
     /** @var WeakReference<Throwable>|null The latest exception of a server-push handler. */
     private ?WeakReference $handlerFailure = null;
+    /** @var WeakReference<TimeoutException>|null The latest timeout of a request() that waited for its reply. */
+    private ?WeakReference $replyTimeout = null;
     private readonly bool $debugLogging;
 
     /** @var array<int, array{onConfirm: callable, onError: callable}> */
@@ -1043,6 +1045,19 @@ class StreamConnection
     }
 
     /**
+     * Whether this exception is the latest one that ended the wait of a request()
+     * for its reply, so the request was written. It is false for a write that could
+     * not start. A handler that runs during the wait can also end it: see
+     * wasThrownByHandler().
+     *
+     * @internal Called by the consumer re-subscribe (#1256).
+     */
+    public function isReplyTimeout(Throwable $exception): bool
+    {
+        return $this->replyTimeout?->get() === $exception;
+    }
+
+    /**
      * Whether a failed connection is still running its per-id loss handlers, so
      * the observer has not been told yet.
      *
@@ -1580,6 +1595,7 @@ class StreamConnection
             // abandoned: the request did not reach the broker. A read timeout
             // can still leave a reply in flight, which must be discarded.
             $this->abandonCorrelation($correlationId);
+            $this->replyTimeout = WeakReference::create($exception);
 
             throw $exception;
         } finally {

@@ -491,6 +491,10 @@ class Consumer implements ConsumerInterface
      * still missing/unavailable and the next attempt is scheduled (back-off). It is
      * also false when a MetadataUpdate that follows the SubscribeResponse lost the
      * new subscription before this call returned; the next attempt is then due at once.
+     * A request without a reply also returns false; a Subscribe that was not answered
+     * is removed with an Unsubscribe before the next one. A nested call, made by a
+     * handler while this consumer re-subscribes, returns false without a request.
+     * On a closed consumer there is nothing to do: it returns true without a request.
      *
      * @return bool True when the subscription is live again (or was never lost),
      *                            false when the stream is still unavailable, or its
@@ -505,12 +509,17 @@ class Consumer implements ConsumerInterface
      *                            write/read fails.
      * @throws DeserializationException If a re-subscribe response frame cannot be
      *                            deserialized.
-     * @throws TimeoutException If a re-subscribe response does not arrive in time.
+     * @throws TimeoutException If a write cannot start in time, or a handler that runs during the
+     *                            re-subscribe throws it.
      * @throws InvalidArgumentException If the re-subscribe Subscribe frame exceeds the
      *                            negotiated outgoing frame size.
      */
     public function resubscribeIfLost(): bool
     {
+        // The subscription id is released and can belong to another consumer.
+        if ($this->closed) {
+            return true;
+        }
         $resubscribed = $this->subscription->resubscribeIfLost(
             $this->hasProcessedMessage,
             $this->lastOffset,
@@ -523,10 +532,18 @@ class Consumer implements ConsumerInterface
                     $this->lastOffset = 0;
                     $this->messagesProcessed = 0;
                 }
-                $this->sendSubscribe($offset, $confirm);
+                // Reconnect now, not inside the Subscribe request: the reconnect
+                // would clear the "Subscribe sent" mark of the request it precedes.
+                $this->subscription->reconnectIfLost();
+                // A handler run since the start of this re-subscribe can have closed the consumer.
+                if ($this->closed) {
+                    return;
+                }
+                $this->sendSubscribe($offset, $confirm, $this->subscription->getSubscribeTimeout());
             },
         );
-        if ($resubscribed === null) {
+        // Also when a handler closed the consumer during the re-subscribe: no Credit then.
+        if ($resubscribed === null || $this->closed) {
             return true;
         }
         if (!$resubscribed) {
@@ -534,6 +551,29 @@ class Consumer implements ConsumerInterface
         }
         $this->sendPendingCredits();
         return true;
+    }
+
+    /**
+     * Whether resubscribeIfLost() of this consumer is running now.
+     *
+     * @internal For SuperStreamConsumer; not part of the public API.
+     *
+     * @return bool True while a re-subscribe is in progress.
+     */
+    public function isResubscribing(): bool
+    {
+        return $this->subscription->isResubscribing();
+    }
+
+    /**
+     * Bound the requests of the next re-subscribe by the end of the caller's read.
+     *
+     * @param float|null $deadline microtime(true) at which the read ends, or null for none.
+     * @internal Called by SuperStreamConsumer around resubscribeIfLost().
+     */
+    public function setReadDeadline(?float $deadline): void
+    {
+        $this->subscription->setReadDeadline($deadline);
     }
 
     /**
@@ -797,7 +837,8 @@ class Consumer implements ConsumerInterface
 
         try {
             // A MetadataUpdate read before the response is about an earlier subscription.
-            $this->sendSubscribe($this->offset, $this->subscription->confirmSubscribed(...));
+            // 30 s: the default of StreamConnection::request().
+            $this->sendSubscribe($this->offset, $this->subscription->confirmSubscribed(...), 30.0);
         } catch (Throwable $e) {
             try {
                 $this->connection->unregisterSubscriber($this->subscriptionId);
@@ -825,7 +866,7 @@ class Consumer implements ConsumerInterface
      * @param Closure(): void $onAccepted Runs when the acceptance is read, before any later
      *                                    frame (see ResponseListeners).
      */
-    private function sendSubscribe(OffsetSpec $offset, Closure $onAccepted): void
+    private function sendSubscribe(OffsetSpec $offset, Closure $onAccepted, float $timeout): void
     {
         $this->setDeliveryOffsetFilter($offset);
 
@@ -842,6 +883,7 @@ class Consumer implements ConsumerInterface
             }
             $accepted = true;
             $this->awaitingSubscribeResponse = false;
+            $this->subscription->markSubscribeAnswered();
             // Chunks can arrive from here on, so the credit accounting starts now. The
             // initial credit is in the Subscribe; the rest grows it back to the adaptive
             // target of a previous subscription.
@@ -858,14 +900,23 @@ class Consumer implements ConsumerInterface
                 $this->subscription->buildSubscribeProperties(),
             );
             // A rejection is not an acceptance: request() throws it.
-            ResponseListeners::listen($request, static function (object $reply) use ($accept): void {
+            ResponseListeners::listen($request, function (object $reply) use ($accept): void {
                 if ($reply instanceof SubscribeResponseV1) {
                     $accept();
+                } else {
+                    $this->subscription->markSubscribeAnswered();
                 }
             });
-            $this->connection->request($request);
+            $this->subscription->markSubscribeSent();
+            $this->connection->request($request, $timeout);
             // Already run by the connection; a test double of it does not do that.
             $accept();
+        } catch (ProtocolException $e) {
+            // A rejection is an answer. A test double of the connection does not tell the listener.
+            if (!$this->connection->wasThrownByHandler($e)) {
+                $this->subscription->markSubscribeAnswered();
+            }
+            throw $e;
         } finally {
             $this->awaitingSubscribeResponse = false;
         }
@@ -883,6 +934,11 @@ class Consumer implements ConsumerInterface
      * waits up to $timeout for the broker to activate this consumer, then returns
      * an empty array.
      *
+     * A lost subscription is re-established inside the wait. A request without a
+     * reply is retried, so the call can run past $timeout by up to the wait of
+     * one re-subscribe request (see the consuming guide). A read nested in a
+     * re-subscribe of the same consumer returns at once.
+     *
      * @param float $timeout Seconds to wait for at least one message before
      *                            returning whatever the buffer holds; `0` returns
      *                            immediately with whatever is already buffered — it
@@ -899,8 +955,8 @@ class Consumer implements ConsumerInterface
      * @throws ConnectionException If the socket is not connected, or a read or write fails.
      * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
      * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
-     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or a
-     *                             re-subscribe or offset query request gets no reply.
+     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or an
+     *                             offset query request gets no reply.
      * @throws InvalidArgumentException If a re-subscribe or auto-commit StoreOffset frame exceeds the
      *                             negotiated outgoing frame size.
      */
@@ -979,6 +1035,17 @@ class Consumer implements ConsumerInterface
     private function waitForMessages(float $timeout): void
     {
         $deadline = microtime(true) + $timeout;
+        $outerDeadline = $this->subscription->getReadDeadline();
+        $this->subscription->setReadDeadline($deadline);
+        try {
+            $this->waitUntil($deadline, $timeout);
+        } finally {
+            $this->subscription->setReadDeadline($outerDeadline);
+        }
+    }
+
+    private function waitUntil(float $deadline, float $timeout): void
+    {
         while (!$this->hasUnread() && $timeout > 0) {
             // Credit held back while the buffer was full or the member was inactive
             // must reach the broker before the wait, or nothing is delivered.
@@ -989,6 +1056,12 @@ class Consumer implements ConsumerInterface
                 break;
             }
             if (!$resubscribed) {
+                // A read nested in a re-subscribe of this consumer gets no message
+                // before that ends, and reading frames here would discard the reply
+                // that the re-subscribe waits for.
+                if ($this->subscription->isResubscribing()) {
+                    return;
+                }
                 // Stream still gone: keep servicing the socket until the next
                 // attempt is due (or the caller's deadline passes).
                 $slice = min($timeout, max(0.0, $this->subscription->getNextResubscribeAt() - microtime(true)));
@@ -1087,8 +1160,8 @@ class Consumer implements ConsumerInterface
      * @throws ConnectionException If the socket is not connected, or a read or write fails.
      * @throws DeserializationException If a delivered chunk or a frame cannot be deserialized.
      * @throws TimeoutException If a write (credit, auto-commit StoreOffset, heartbeat echo, close
-     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or a
-     *                             re-subscribe or offset query request gets no reply.
+     *                             acknowledgement, ConsumerUpdate reply) does not start in time, or an
+     *                             offset query request gets no reply.
      * @throws InvalidArgumentException If a re-subscribe or auto-commit StoreOffset frame exceeds the
      *                             negotiated outgoing frame size.
      */
@@ -1276,12 +1349,26 @@ class Consumer implements ConsumerInterface
 
             // A lost subscription is already gone on the broker: Unsubscribe
             // would only earn SUBSCRIPTION_ID_NOT_EXIST.
-            if (!$this->subscription->isLost() && $canSend) {
-                $this->connection->request(
-                    new UnsubscribeRequestV1($this->subscriptionId)
-                );
+            // Not so after an unanswered Subscribe: the broker may have the subscription.
+            $unknown = $this->subscription->isSubscribeOutcomeUnknown();
+            if ((!$this->subscription->isLost() || $unknown) && $canSend) {
+                try {
+                    $this->connection->request(
+                        new UnsubscribeRequestV1($this->subscriptionId)
+                    );
+                } catch (ProtocolException $e) {
+                    if (
+                        !$unknown
+                        || $e->getResponseCode() !== ResponseCodeEnum::SUBSCRIPTION_ID_NOT_EXIST
+                        || $this->connection->wasThrownByHandler($e)
+                    ) {
+                        throw $e;
+                    }
+                }
             }
         } finally {
+            // Nothing is sent for the released id from here on.
+            $this->subscription->markSubscribeAnswered();
             $this->buffer = [];
             $this->bufferHead = 0;
             $this->unreadCount = 0;

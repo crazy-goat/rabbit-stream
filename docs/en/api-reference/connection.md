@@ -81,6 +81,9 @@ class Connection
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = 1000,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): ConsumerInterface;
     
     public function createSuperStreamProducer(
@@ -103,6 +106,9 @@ class Connection
         int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH,
         bool $verifyCrc = true,
         int $maxBufferSize = 1000,
+        ?callable $postFilter = null,
+        ?float $autoCommitIntervalSeconds = null,
+        int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE,
     ): SuperStreamConsumerInterface;
     
     // Lifecycle
@@ -684,7 +690,7 @@ public function getMetadata(array $streams): MetadataResponseV1
 - Each `StreamMetadata` has:
   - `getStreamName()` - Stream name
   - `getResponseCode()` - Response code (OK or error)
-  - `getLeaderReference()` - Leader broker reference
+  - `getLeaderReference()` - Leader broker reference; 65535 (0xFFFF) means no leader is available, even when the response code is OK
   - `getReplicasReferences()` - Replica broker references
 
 #### Exceptions

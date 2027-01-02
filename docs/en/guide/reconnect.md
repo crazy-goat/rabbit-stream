@@ -347,7 +347,7 @@ The loop never ends. It reads the messages of the `orders` stream, and it starts
 Every retry loop inside the client is bounded and backs off between attempts (#1164):
 
 - Producer re-declare after the broker drops a publisher: exponential back-off from 0.05s doubling to 1.0s, bounded by the publish re-declare timeout. A response code other than stream-not-exist or stream-not-available stops at once.
-- Consumer re-subscribe after the broker drops a subscription: attempts are scheduled with the same 0.05s-to-1.0s exponential back-off. Between attempts, reads service the socket until the next attempt is due or the caller deadline passes.
+- Consumer re-subscribe after the broker drops a subscription: attempts are scheduled with the same 0.05s-to-1.0s exponential back-off. Between attempts, reads service the socket until the next attempt is due or the caller deadline passes. A re-subscribe request without a reply is retried the same way (see [the wait bounds](consuming.md#a-re-subscribe-without-a-reply)).
 - Automatic reconnect: the attempt count, wall-clock budget and back-off come from the reconnect settings, and every handshake read is capped by the remaining budget.
 - Socket waits (reads, writes, confirm drains, back-pressure): a signal interruption retries with whatever is left of the caller deadline; the unbounded frame loop counts consecutive interruptions and fails loudly instead of spinning.
 
