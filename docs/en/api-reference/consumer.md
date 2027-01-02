@@ -91,7 +91,7 @@ $consumer = $connection->createConsumer(
 | `$stream` | `string` | Yes | Name of the stream to consume from |
 | `$offset` | `OffsetSpec` | Yes | Starting offset specification. Use `OffsetSpec::first()`, `OffsetSpec::last()`, `OffsetSpec::offset()`, etc. |
 | `$name` | `?string` | No | Unique consumer name for offset tracking. Required for `storeOffset()` and `queryOffset()`, and for `singleActiveConsumer`. Maximum 255 bytes. A longer name throws `InvalidArgumentException` at creation when `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set), and at `storeOffset()`/`queryOffset()` otherwise. |
-| `$autoCommit` | `int` | No | Number of messages between automatic stores of the last processed offset. `0` disables the count trigger. |
+| `$autoCommit` | `int` | No | Number of messages between automatic stores of the last processed offset. `0` disables the count trigger. A negative value throws `InvalidArgumentException`. |
 | `$initialCredit` | `int` | No | Initial number of flow control credits. **Chunk-granular**: 1 credit = 1 future chunk delivery, and this is the starting and **minimum** in-flight chunk target; `$creditWindowBytes` may raise it when chunks turn out to be small. Must be 1–32767. |
 | `$filterValues` | `array<int, string>` | No | Broker-side stream filtering values (sent as `filter.0`, `filter.1`, ... properties). Filtering is **chunk-granular** (bloom filter per chunk) — see [Stream Filtering](../guide/consuming.md#7-stream-filtering). |
 | `$matchUnfiltered` | `bool` | No | When `$filterValues` is non-empty, also deliver chunks containing messages published with no filter value. |

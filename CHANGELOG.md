@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Consumer: a negative `autoCommit` is rejected (#1258)** — a value such as `-1` was accepted and turned auto-commit off without a word. `Consumer`, `createConsumer()` and `createSuperStreamConsumer()` now throw `InvalidArgumentException`; `0` still disables the count trigger.
+
 ## [2.1.0] - 2027-01-01
 
 ### Added (BREAKING)
