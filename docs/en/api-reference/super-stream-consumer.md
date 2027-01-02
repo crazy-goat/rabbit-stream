@@ -56,6 +56,13 @@ $consumer = $connection->createSuperStreamConsumer(
     int $autoCommit = 0,                 // Optional: auto-commit interval (messages)
     int $initialCredit = 10,             // Optional: initial flow control credits
     bool $singleActiveConsumer = false,  // Optional: single active consumer per partition
+    int $creditWindowBytes = Consumer::DEFAULT_CREDIT_WINDOW_BYTES, // Optional: adaptive credit window in bytes
+    int $maxDecodeDepth = AmqpDecoder::MAX_RECURSION_DEPTH, // Optional: max AMQP nesting depth when decoding
+    bool $verifyCrc = true,              // Optional: verify CRC-32 for every delivered chunk
+    int $maxBufferSize = Consumer::DEFAULT_MAX_BUFFER_SIZE, // Optional: target buffer bound (messages)
+    ?callable $postFilter = null,        // Optional: drop delivered messages the predicate rejects
+    ?float $autoCommitIntervalSeconds = null, // Optional: time-based auto-commit interval in seconds
+    int $maxUncompressedChunkSize = OsirisChunkParser::DEFAULT_MAX_UNCOMPRESSED_CHUNK_SIZE, // Optional: per chunk
 ): SuperStreamConsumerInterface
 ```
 
@@ -69,6 +76,13 @@ $consumer = $connection->createSuperStreamConsumer(
 | `$autoCommit` | `int` | No | Auto-commit interval (messages), passed through to every partition's `Consumer` |
 | `$initialCredit` | `int` | No | Initial flow control credits, passed through to every partition's `Consumer` |
 | `$singleActiveConsumer` | `bool` | No | Enables single active consumer per partition. Requires `$name`. |
+| `$creditWindowBytes` | `int` | No | Adaptive credit window in bytes, passed through to every partition's `Consumer`. See [connection.md](connection.md) for the full description. |
+| `$maxDecodeDepth` | `int` | No | Maximum AMQP nesting depth accepted when decoding, passed through to every partition's `Consumer`. |
+| `$verifyCrc` | `bool` | No | Verify the CRC-32 in each delivered chunk header, passed through to every partition's `Consumer`. |
+| `$maxBufferSize` | `int` | No | Target ceiling, in messages, on unread messages held in each partition consumer's buffer. |
+| `$postFilter` | `?callable` | No | Client-side predicate called with each delivered `Message` before buffering; returning `false` drops the message. |
+| `$autoCommitIntervalSeconds` | `?float` | No | Time-based auto-commit interval in seconds, passed through to every partition's `Consumer`. |
+| `$maxUncompressedChunkSize` | `int` | No | Maximum total uncompressed size of the compressed sub-batches of one chunk. |
 
 ### Examples
 
@@ -198,6 +212,14 @@ while (($message = $consumer->readOne(timeout: 1.0)) !== null) {
 - A due credit error can be thrown before any frame is read, see [Credit errors](#credit-errors)
 
 ---
+
+## Failed writes
+
+`read()` and `readOne()` can write a withheld credit or an auto-commit
+`StoreOffset` after they took messages from a buffer. When such a write fails, or
+one partition fails while `read()` collects from the others, the call still
+returns its messages. The next `read()` or `readOne()` throws the exception. When
+the writes of several partitions failed, it throws the first one only.
 
 ## Credit errors
 
@@ -428,12 +450,12 @@ public function close(): void
 
 #### Exceptions
 
-- `ProtocolException` - If the broker rejects an Unsubscribe with a non-OK response code
+- `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code, or a `ConsumerUpdate` handler of a sibling consumer, run while `close()` waits for the reply, fails with it
 - `ConnectionException` - If the socket is not connected, or an exchange fails
 - `DeserializationException` - If an Unsubscribe response frame cannot be deserialized
 - `TimeoutException` - If an Unsubscribe response does not arrive in time
 - `InvalidArgumentException` - If an Unsubscribe or auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
-- `UnexpectedResponseException` - If a `ConsumerUpdate` handler throws
+- `UnexpectedResponseException` - If such a sibling handler gets a reply of the wrong type
 
 #### Notes
 

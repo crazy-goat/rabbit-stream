@@ -704,15 +704,30 @@ class AmqpDecoderMessageTest extends TestCase
         $this->assertSame(['message-id' => 'x'], $sections['properties']);
     }
 
-    // ========== Tolerated Data and body forms (issue #944, cases 1 and 2) ==========
-
-    public function testDataSectionWithStr8BodyIsAcceptedAsBodyTolerantly(): void
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function nonBinaryDataProvider(): iterable
     {
-        // Case 1: AMQP 1.0 defines Data as binary. str8 is accepted and the string is the body.
-        $sections = AmqpDecoder::decodeMessage("\x00\x53\x75\xa1\x02ab");
-
-        $this->assertSame('ab', $sections['body']);
+        yield 'char' => ["\x73\x00\x00\x00A"];
+        yield 'sym8' => ["\xa3\x01A"];
+        yield 'sym32' => ["\xb3\x00\x00\x00\x01A"];
+        yield 'str8' => ["\xa1\x01A"];
+        yield 'str32' => ["\xb1\x00\x00\x00\x01A"];
     }
+
+    /**
+     * @dataProvider nonBinaryDataProvider
+     */
+    public function testDataSectionWithNonBinaryValueThrows(string $value): void
+    {
+        $this->expectException(DeserializationException::class);
+        $this->expectExceptionMessage('Data section (0x75) must carry binary data');
+
+        AmqpDecoder::decodeMessage("\x00\x53\x75" . $value);
+    }
+
+    // ========== Tolerated body mixes (issue #944, case 2) ==========
 
     public function testAmqpValueThenDataJoinsStringBodiesTolerantly(): void
     {

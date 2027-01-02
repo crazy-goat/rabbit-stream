@@ -745,7 +745,7 @@ try {
     
     // Ensure stream exists
     $wasCreated = $manager->ensureStream('managed-stream', [
-        'max-age' => '7d'
+        'max-age' => '7D'
     ]);
     echo "Stream " . ($wasCreated ? "created" : "already existed") . "\n";
     

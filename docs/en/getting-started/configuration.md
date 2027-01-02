@@ -370,7 +370,7 @@ When creating streams, you can specify various options:
 $connection->createStream('my-stream', [
     'max-length-bytes' => '1000000000',      // 1GB max size
     'max-age' => '24h',                       // Messages expire after 24 hours
-    'max-segment-size-bytes' => '500000000', // 500MB segment files
+    'stream-max-segment-size-bytes' => '500000000', // 500MB segment files
     'initial-cluster-size' => '3',            // Replication factor (cluster mode)
 ]);
 ```
@@ -380,8 +380,8 @@ $connection->createStream('my-stream', [
 | Option | Type | Description |
 |--------|------|-------------|
 | `max-length-bytes` | string | Maximum stream size in bytes |
-| `max-age` | string | Maximum message age (e.g., '24h', '7d') |
-| `max-segment-size-bytes` | string | Size of individual segment files |
+| `max-age` | string | Maximum message age (e.g., '24h', '7D') |
+| `stream-max-segment-size-bytes` | string | Size of individual segment files |
 | `initial-cluster-size` | string | Number of replicas (cluster mode) |
 
 ## Best Practices
