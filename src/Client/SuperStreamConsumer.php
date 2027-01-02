@@ -450,17 +450,34 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
     /**
      * Close every underlying partition consumer and release its subscription id.
      *
-     * @throws ProtocolException If the broker rejects an Unsubscribe with a non-OK response code.
+     * Every partition is attempted; the first exception is rethrown at the end.
+     *
+     * @throws ProtocolException If the broker rejects an Unsubscribe with a non-OK response code, or
+     *                            a ConsumerUpdate handler of a sibling consumer, run while close()
+     *                            waits for the reply, fails with it.
      * @throws ConnectionException If the socket is not connected or an exchange fails.
      * @throws DeserializationException If an Unsubscribe response frame cannot be deserialized.
      * @throws TimeoutException If an Unsubscribe response does not arrive in time.
      * @throws InvalidArgumentException If an Unsubscribe or auto-commit StoreOffset frame
      *                                  exceeds the negotiated outgoing frame size.
+     * @throws UnexpectedResponseException If such a sibling handler gets a reply of the wrong type.
      */
     public function close(): void
     {
-        foreach ($this->consumers as $consumer) {
-            $consumer->close();
+        $firstThrowable = null;
+        try {
+            foreach ($this->consumers as $consumer) {
+                try {
+                    $consumer->close();
+                } catch (Throwable $throwable) {
+                    $firstThrowable ??= $throwable;
+                }
+            }
+        } finally {
+            $this->consumers = [];
+        }
+        if ($firstThrowable instanceof Throwable) {
+            throw $firstThrowable;
         }
     }
 }

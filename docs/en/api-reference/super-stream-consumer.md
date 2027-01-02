@@ -450,11 +450,12 @@ public function close(): void
 
 #### Exceptions
 
-- `ProtocolException` - If the broker rejects an Unsubscribe with a non-OK response code
+- `ProtocolException` - If the broker rejects the Unsubscribe with a non-OK response code, or a `ConsumerUpdate` handler of a sibling consumer, run while `close()` waits for the reply, fails with it
 - `ConnectionException` - If the socket is not connected, or an exchange fails
 - `DeserializationException` - If an Unsubscribe response frame cannot be deserialized
 - `TimeoutException` - If an Unsubscribe response does not arrive in time
 - `InvalidArgumentException` - If an Unsubscribe or auto-commit `StoreOffset` frame exceeds the negotiated outgoing frame size
+- `UnexpectedResponseException` - If such a sibling handler gets a reply of the wrong type
 
 #### Notes
 
