@@ -213,6 +213,14 @@ while (($message = $consumer->readOne(timeout: 1.0)) !== null) {
 
 ---
 
+## Failed writes
+
+`read()` and `readOne()` can write a withheld credit or an auto-commit
+`StoreOffset` after they took messages from a buffer. When such a write fails, or
+one partition fails while `read()` collects from the others, the call still
+returns its messages. The next `read()` or `readOne()` throws the exception. When
+the writes of several partitions failed, it throws the first one only.
+
 ## Credit errors
 
 When the broker rejects a credit grant of one partition, that partition gets no

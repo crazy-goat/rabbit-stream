@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **Consumer: a failed credit or auto-commit write no longer loses messages (#1298)** — `read()`, `readOne()` and `drain()` took the messages from the buffer first and threw when the write after it failed. With auto-commit, the consumer already counted these messages as processed, so a re-subscribe skipped them. On a super stream, `read()` also lost the messages of the partitions before the failing one. The messages are now returned, the next call throws the exception once, and the write is tried again with the next messages.
 - **Producer: messages lost with the connection name the lost connection as the cause (#1283)** — with automatic reconnect, the log and `MetricsCollectorInterface::publishFailed()` said "the broker forgot the publisher" for them. They now say "the connection was lost: " and the cause. The text for a `MetadataUpdate` and the error codes stay the same.
 - **Consumer: a negative `autoCommit` is rejected (#1258)** — a value such as `-1` was accepted and turned auto-commit off without a word. `Consumer`, `createConsumer()` and `createSuperStreamConsumer()` now throw `InvalidArgumentException`; `0` still disables the count trigger.
 - `AmqpDecoder` now requires the AMQP `vbin8` or `vbin32` format in Data sections. Other types, including char, symbol and string, raise a `DeserializationException` that names the format code (#1278).

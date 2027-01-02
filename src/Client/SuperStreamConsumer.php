@@ -13,6 +13,7 @@ use CrazyGoat\RabbitStream\Exception\InvalidArgumentException;
 use CrazyGoat\RabbitStream\Exception\ProtocolException;
 use CrazyGoat\RabbitStream\Exception\TimeoutException;
 use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
+use Throwable;
 
 /**
  * Consumes from every partition of a super stream through one object.
@@ -31,6 +32,9 @@ use CrazyGoat\RabbitStream\Exception\UnexpectedResponseException;
  * ProtocolException that names the partition, after the buffered messages of that
  * partition were returned. The error stays, as on a plain Consumer, and the other
  * partitions keep delivering between two reports: see read() and readOne().
+ *
+ * A failed credit or auto-commit write after messages were taken from a buffer never
+ * costs a message: the call returns them, and the next read() or readOne() throws.
  */
 class SuperStreamConsumer implements SuperStreamConsumerInterface
 {
@@ -40,6 +44,8 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
     private bool $creditErrorThrown = false;
     /** The previous read() returned messages while a credit error was due. */
     private bool $creditErrorNext = false;
+    /** A partition that failed while the previous read() collected messages (#1298). */
+    private ?Throwable $drainError = null;
 
     /**
      * Create a consumer that aggregates reads across all super-stream partitions.
@@ -174,6 +180,25 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
         }
     }
 
+    /**
+     * Throw a failure that the previous call held back to return its messages. One
+     * write failure usually hits several partitions, so they are reported once.
+     */
+    private function throwHeldBackError(): void
+    {
+        $error = $this->drainError;
+        $this->drainError = null;
+        foreach ($this->consumers as $consumer) {
+            if ($consumer instanceof Consumer) {
+                $writeError = $consumer->takeWriteError();
+                $error ??= $writeError;
+            }
+        }
+        if ($error instanceof Throwable) {
+            throw $error;
+        }
+    }
+
     private function anyIsResubscribing(): bool
     {
         foreach ($this->consumers as $consumer) {
@@ -258,6 +283,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      */
     public function read(float $timeout = 5.0): array
     {
+        $this->throwHeldBackError();
         $this->ensureFreshPartitions();
         if ($this->creditErrorNext) {
             $this->throwDueCreditError();
@@ -267,12 +293,18 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
 
         $messages = [];
         foreach ($this->consumers as $consumer) {
-            foreach ($consumer->drain() as $message) {
-                $messages[] = $message;
+            // A failing partition must not cost the messages of the others.
+            try {
+                foreach ($consumer->drain() as $message) {
+                    $messages[] = $message;
+                }
+            } catch (Throwable $e) {
+                $this->drainError ??= $e;
             }
         }
 
         if ($messages === []) {
+            $this->throwHeldBackError();
             $this->throwDueCreditError();
         }
         $this->creditErrorNext = $this->hasDueCreditError();
@@ -306,6 +338,7 @@ class SuperStreamConsumer implements SuperStreamConsumerInterface
      */
     public function readOne(float $timeout = 5.0): ?Message
     {
+        $this->throwHeldBackError();
         $this->ensureFreshPartitions();
         $this->waitForMessages($timeout);
         $this->creditErrorThrown = false;

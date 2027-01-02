@@ -93,6 +93,8 @@ interface ConsumerInterface
      * Non-blocking drain of whatever messages are already buffered, without
      * reading any incoming frames (no readLoop() call; it may still send a
      * withheld-credit frame). Returns an empty array if nothing is buffered.
+     * When a write fails after messages were taken from the buffer, this call
+     * returns them and the next one throws the failure.
      *
      * @return Message[] Every buffered unread message, oldest first; an empty
      *                            array when the buffer is empty.

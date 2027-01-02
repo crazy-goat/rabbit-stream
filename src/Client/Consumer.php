@@ -105,6 +105,12 @@ class Consumer implements ConsumerInterface
     private ?ProtocolException $creditError = null;
 
     /**
+     * A credit or auto-commit write that failed after messages were taken from the
+     * buffer (#1298). The messages are returned first, and the next call throws it.
+     */
+    private ?Throwable $writeError = null;
+
+    /**
      * True from the moment a Subscribe of this consumer is sent until its
      * SubscribeResponse is read from the socket (#1270). A chunk seen in this window
      * belongs to an earlier subscription with the same id. The broker answers a
@@ -965,6 +971,7 @@ class Consumer implements ConsumerInterface
      */
     public function read(float $timeout = 5.0): array
     {
+        $this->throwWriteError();
         $this->throwCreditError();
         $this->awaitMessages($timeout);
         $this->throwCreditError();
@@ -1102,6 +1109,11 @@ class Consumer implements ConsumerInterface
      * mirrors the tail of read() exactly, so read() itself is defined in terms
      * of this method.
      *
+     * A write that fails after messages were taken from the buffer does not cost
+     * them: this call returns them, and the next drain(), read() or readOne()
+     * throws the failure once, before it takes anything from the buffer. The write
+     * itself is tried again with the next messages.
+     *
      * @return Message[] Every buffered unread message, oldest first; an empty array
      *                            when the buffer is empty.
      * @throws ConnectionException If the socket is not connected or a write fails while
@@ -1111,6 +1123,7 @@ class Consumer implements ConsumerInterface
      */
     public function drain(): array
     {
+        $this->throwWriteError();
         if ($this->unreadCount === 0 || !$this->active) {
             $this->sendPendingCredits();
             return [];
@@ -1124,14 +1137,24 @@ class Consumer implements ConsumerInterface
         $this->bufferHead = 0;
         $this->unreadCount = 0;
 
-        $this->sendPendingCredits();
+        // The messages are out of the buffer, so a failing write must not throw here:
+        // they would be lost (#1298).
+        try {
+            $this->sendPendingCredits();
+        } catch (Throwable $e) {
+            $this->writeError = $e;
+        }
 
         if ($messages !== []) {
             $lastMsg = end($messages);
             $this->lastOffset = $lastMsg->getOffset();
             $this->hasProcessedMessage = true;
             $this->messagesProcessed += count($messages);
-            $this->maybeAutoCommit();
+            try {
+                $this->maybeAutoCommit();
+            } catch (Throwable $e) {
+                $this->writeError ??= $e;
+            }
         }
 
         return $messages;
@@ -1170,6 +1193,7 @@ class Consumer implements ConsumerInterface
      */
     public function readOne(float $timeout = 5.0): ?Message
     {
+        $this->throwWriteError();
         $this->throwCreditError();
         $this->awaitMessages($timeout);
         $this->throwCreditError();
@@ -1181,10 +1205,13 @@ class Consumer implements ConsumerInterface
      * The part of readOne() after the wait: take the oldest buffered message, also when
      * a credit error is stored.
      *
+     * As in drain(), a write that fails after the message was taken does not throw
+     * here: the next readOne() does, or takeWriteError() returns it.
+     *
      * @internal For SuperStreamConsumer; not part of the public API.
      *
-     * @throws ConnectionException If the socket is not connected or a write fails while
-     *                            sending withheld credit or auto-commit StoreOffset.
+     * @throws ConnectionException If nothing is buffered, and the socket is not connected
+     *                            or withheld credit cannot be written.
      * @throws TimeoutException If such a write does not start within the socket timeout.
      * @return Message|null The oldest unread message, or null when the buffer is empty or
      *                            the consumer is not active.
@@ -1213,8 +1240,13 @@ class Consumer implements ConsumerInterface
         $this->lastOffset = $message->getOffset();
         $this->hasProcessedMessage = true;
         $this->messagesProcessed++;
-        $this->maybeAutoCommit();
-        $this->sendPendingCredits();
+        // As in drain(): the message must be returned, also when a write fails.
+        try {
+            $this->maybeAutoCommit();
+            $this->sendPendingCredits();
+        } catch (Throwable $e) {
+            $this->writeError = $e;
+        }
 
         return $message;
     }
@@ -1517,6 +1549,29 @@ class Consumer implements ConsumerInterface
     public function getCreditError(): ?ProtocolException
     {
         return $this->creditError;
+    }
+
+    private function throwWriteError(): void
+    {
+        $error = $this->takeWriteError();
+        if ($error instanceof Throwable) {
+            throw $error;
+        }
+    }
+
+    /**
+     * Return the write failure that the next call would throw, and forget it.
+     *
+     * @internal For SuperStreamConsumer; not part of the public API.
+     *
+     * @return Throwable|null The stored failure, or null when no write failed.
+     */
+    public function takeWriteError(): ?Throwable
+    {
+        $error = $this->writeError;
+        $this->writeError = null;
+
+        return $error;
     }
 
     private function throwCreditError(): void

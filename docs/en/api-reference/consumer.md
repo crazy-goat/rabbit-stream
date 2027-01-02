@@ -361,6 +361,7 @@ public function drain(): array
 
 - Does not read frames from the socket (no `readLoop()` call)
 - Can write withheld credit and auto-commit `StoreOffset` frames, so it can raise `ConnectionException` or `TimeoutException`
+- When a write fails after messages were taken from the buffer, this call returns them, and the next `drain()`, `read()` or `readOne()` throws the exception once. No message is lost, and the write is tried again with the next messages
 - Mirrors the tail of `read()` exactly
 - Used internally by `SuperStreamConsumer::read()` to collect each partition's buffered messages after one shared wait
 
@@ -574,6 +575,18 @@ public function readBuffered(): ?Message
 Returns the oldest buffered message without waiting, also when the broker
 rejected a credit grant. `SuperStreamConsumer` uses it to return the buffered
 messages of a partition before it throws the credit error.
+
+Not part of the public API; do not call it from application code.
+
+### takeWriteError()
+
+```php
+public function takeWriteError(): ?Throwable
+```
+
+Returns the credit or auto-commit write failure that the next call would throw,
+and forgets it. `SuperStreamConsumer` uses it to report a failure of several
+partitions once.
 
 Not part of the public API; do not call it from application code.
 
