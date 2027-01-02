@@ -1241,7 +1241,7 @@ public function createConsumer(
 - `ConnectionException` - If the socket is not connected, a write or read fails, or all 256 subscription ids of this connection are in use
 - `InvalidArgumentException` - If one of these cases occurs:
   - `$maxBufferSize` is not positive, or `$initialCredit` is outside 1 to 32767
-  - `$creditWindowBytes` is negative, or `$maxDecodeDepth` is below 1
+  - `$autoCommit` or `$creditWindowBytes` is negative, or `$maxDecodeDepth` is below 1
   - `$singleActiveConsumer` is set without `$name`
   - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set)
   - the serialized request exceeds the negotiated outgoing frame size
@@ -1403,7 +1403,7 @@ public function createSuperStreamConsumer(
 - `UnexpectedResponseException` - If a `partitions()` response has an unexpected type
 - `ConnectionException` - If the socket is not connected, a write or read fails, or all 256 subscription ids of this connection are in use
 - `InvalidArgumentException` - If one of these cases occurs:
-  - a Consumer argument is out of range, including a non-positive `$maxBufferSize`
+  - a Consumer argument is out of range, including a non-positive `$maxBufferSize` or a negative `$autoCommit`
   - `$singleActiveConsumer` is set without `$name`
   - `$name` is longer than 255 bytes while `$singleActiveConsumer` is set or auto-commit is enabled (`$autoCommit` above 0, or `$autoCommitIntervalSeconds` set)
   - a `partitions()` request or a per-partition `Subscribe` request exceeds the negotiated outgoing frame size
